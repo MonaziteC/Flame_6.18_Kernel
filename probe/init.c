@@ -56,11 +56,21 @@ static int guard(void) {
     globfree(&g);
     return n;
 }
+static char statefile[256];
+static void usb_state(char *buf, size_t size) {
+    int fd=open(statefile,O_RDONLY|O_CLOEXEC);
+    ssize_t n=fd<0 ? -1 : read(fd,buf,size-1);
+    if (fd>=0) close(fd);
+    if (n<=0) { snprintf(buf,size,"waiting"); return; }
+    buf[n]=0;
+    buf[strcspn(buf,"\r\n")]=0;
+}
 static int bind_usb(void) {
     glob_t g = {0};
     int rc=glob("/sys/class/udc/*",0,NULL,&g);
     if (rc==GLOB_NOMATCH) return 0;
     if (rc || g.gl_pathc!=1) stop();
+    snprintf(statefile,sizeof statefile,"%s/state",g.gl_pathv[0]);
     put("UDC",strrchr(g.gl_pathv[0],'/')+1);
     globfree(&g);
     return 1;
@@ -75,14 +85,15 @@ int main(void) {
     must(chdir("/sys/kernel/config/usb_gadget"));
     must(mkdir("flame",0700));
     must(chdir("flame"));
-    put("idVendor","0x1d6b");
-    put("idProduct","0x0104");
-    put("bDeviceClass","0xef");
+    put("idVendor","0x0525");
+    put("idProduct","0xa4a7");
+    put("bDeviceClass","0x02");
     put("bDeviceSubClass","0x02");
-    put("bDeviceProtocol","0x01");
+    put("bDeviceProtocol","0x00");
     must(mkdir("strings/0x409",0700));
     put("strings/0x409/manufacturer","Flame Lab");
     put("strings/0x409/product","Pixel 4 RAM diagnostics");
+    put("strings/0x409/serialnumber","FLAME-RAM-03");
     must(mkdir("configs/c.1",0700));
     must(mkdir("functions/acm.usb0",0700));
     must(symlink("/sys/kernel/config/usb_gadget/flame/functions/acm.usb0","configs/c.1/acm.usb0"));
@@ -99,6 +110,14 @@ int main(void) {
             previous=count;
         }
         if (!usb) usb=bind_usb();
+        char state[48];
+        usb_state(state,sizeof state);
+        if (i%5==0 || i==1) {
+            char summary[256];
+            snprintf(summary,sizeof summary,"v3 Linux %s | USB %s | sd=%d RO=%s | WDT=%s | reboot %ds",
+                u.release,state,count,count>0?"yes":"pending",wd>=0?"active":"missing",120-i);
+            logline(summary);
+        }
         if (usb && tty<0) {
             tty=open("/dev/ttyGS0",O_RDWR|O_NONBLOCK|O_NOCTTY);
             if (tty>=0) {
@@ -111,8 +130,8 @@ int main(void) {
         }
         if (tty>=0) {
             char msg[384];
-            int len=snprintf(msg,sizeof msg,"FLAME RAM kernel=%s elapsed=%ds sd_nodes=%d ro=%s wdt=%s reboot_in=%ds\r\n",
-                u.release,i,count,count>0?"verified":"pending",wd>=0?"active":"missing",120-i);
+            int len=snprintf(msg,sizeof msg,"FLAME RAM kernel=%s usb=%s elapsed=%ds sd_nodes=%d ro=%s wdt=%s reboot_in=%ds\r\n",
+                u.release,state,i,count,count>0?"verified":"pending",wd>=0?"active":"missing",120-i);
             if (write(tty,msg,len)<0 && errno!=EAGAIN) {close(tty); tty=-1;}
         }
         sleep(1);

@@ -32,15 +32,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in {1..75}; do
-            result=$(gh api repos/$GITHUB_REPOSITORY/actions/runs/50143482146 --jq '.conclusion // "waiting"')
+            result=$(gh api repos/$GITHUB_REPOSITORY/actions/runs/50151505114 --jq '.conclusion // "waiting"')
             case "$result" in success) exit 0;; waiting) sleep 30;; *) echo "$result"; exit 1;; esac
           done
           exit 1
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50143482146
-          name: flame-6.18-experimental-50143482146
+          run-id: 50151505114
+          name: flame-6.18-experimental-50151505114
           path: kernel
       - uses: actions/download-artifact@v4
         with:

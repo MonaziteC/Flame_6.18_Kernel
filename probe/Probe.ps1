@@ -11,7 +11,7 @@ function Save-UsbState([string]$Phase) {
     $rows = @("$(Get-Date -Format o) $Phase")
     try {
         $devs = @(Get-CimInstance Win32_PnPEntity -Filter "Present = TRUE" -OperationTimeoutSec 4 |
-          Where-Object { $_.PNPDeviceID -like 'USB\*' -and ($_.PNPDeviceID -match 'VID_(18D1|0000|1D6B)' -or $_.ConfigManagerErrorCode -ne 0 -or $_.Name -match 'Fastboot|U-Boot|Android') })
+          Where-Object { $_.PNPDeviceID -like 'USB\*' -and ($_.PNPDeviceID -match 'VID_(18D1|0000|1D6B|0525)' -or $_.ConfigManagerErrorCode -ne 0 -or $_.Name -match 'Fastboot|U-Boot|Android') })
         foreach ($dev in $devs) {
             $hw = ($dev.PNPDeviceID -split '\\')[1]
             $rows += "$hw status=$($dev.Status) code=$($dev.ConfigManagerErrorCode) service=$($dev.Service)"
@@ -84,11 +84,25 @@ Write-Host 'Sending Linux RAM image.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
 $limit = (Get-Date).AddSeconds(145)
 $found = $false
+$nextUsb = (Get-Date).AddSeconds(4)
 while ((Get-Date) -lt $limit) {
     Start-Sleep -Milliseconds 500
+    if ((Get-Date) -gt $nextUsb) {
+        Save-UsbState 'Linux CDC 0525:A4A7'
+        $nextUsb = (Get-Date).AddSeconds(12)
+    }
     $new = @(Get-CimInstance Win32_SerialPort | Where-Object {
-        $_.PNPDeviceID -match 'VID_1D6B&PID_0104' -and $_.DeviceID -notin $ports
+        $_.PNPDeviceID -match 'VID_0525&PID_A4A7' -and $_.DeviceID -notin $ports
     })
+    if ($new.Count -eq 0) {
+        $new = @(Get-CimInstance Win32_PnPEntity -Filter "Present = TRUE" | Where-Object {
+            $_.PNPDeviceID -match 'VID_0525&PID_A4A7' -and $_.Name -match '\(COM\d+\)'
+        } | ForEach-Object {
+            if ($_.Name -match '\((COM\d+)\)' -and $Matches[1] -notin $ports) {
+                [pscustomobject]@{ DeviceID=$Matches[1] }
+            }
+        })
+    }
     if ($new.Count -ne 1) { continue }
     $serial = New-Object System.IO.Ports.SerialPort($new[0].DeviceID,115200)
     $serial.ReadTimeout = 3000
