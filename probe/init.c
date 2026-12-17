@@ -18,6 +18,10 @@
 #include <termios.h>
 #include <time.h>
 
+static void logline(const char *msg) {
+    int fd=open("/dev/kmsg", O_WRONLY|O_CLOEXEC);
+    if (fd>=0) { dprintf(fd,"<5>FLAME-PROBE %s\n",msg); close(fd); }
+}
 static void stop(void) {
     reboot(RB_AUTOBOOT);
     for (;;) sleep(1);
@@ -84,11 +88,13 @@ int main(void) {
     must(symlink("/sys/kernel/config/usb_gadget/flame/functions/acm.usb0","configs/c.1/acm.usb0"));
     struct utsname u;
     must(uname(&u));
+    logline("PID1_READY");
     int wd=-1, usb=0, tty=-1;
     for (int i=0; i<120; ++i) {
         if (wd<0) wd=open("/dev/watchdog0", O_WRONLY|O_CLOEXEC);
         if (wd>=0) must(ioctl(wd,WDIOC_KEEPALIVE,0));
         int count=guard();
+        if (i==0) logline(count>0 ? "STORAGE_RO" : "STORAGE_PENDING");
         if (!usb) usb=bind_usb();
         if (usb && tty<0) {
             tty=open("/dev/ttyGS0",O_RDWR|O_NONBLOCK|O_NOCTTY);
@@ -108,5 +114,6 @@ int main(void) {
         }
         sleep(1);
     }
+    logline("TIMER_REBOOT");
     stop();
 }
