@@ -1,0 +1,30 @@
+name: Flame V4 sensor modules
+on:
+  push:
+    branches: [develop]
+    paths: ['board/**','.github/workflows/board.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  modules:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50151505114
+          name: flame-6.18-experimental-50151505114
+          path: kernel
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld flex bison libelf-dev libssl-dev bc dwarves libdw-dev libzstd-dev device-tree-compiler kmod
+          bash board/modules.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flame-sensors
+          path: drivers/
+          retention-days: 30
