@@ -9,6 +9,11 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-flame
+      CCACHE_MAXSIZE: 4G
+      CCACHE_COMPILERCHECK: content
+      CCACHE_COMPRESS: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -16,7 +21,18 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm lld flex bison libelf-dev libssl-dev bc cmake zlib1g-dev libdw-dev libzstd-dev zstd lz4 libcap-dev device-tree-compiler
+          sudo apt-get install -y ccache clang llvm lld flex bison libelf-dev libssl-dev bc cmake zlib1g-dev libdw-dev libzstd-dev zstd lz4 libcap-dev device-tree-compiler
+      - name: Identify compiler
+        id: toolchain
+        run: |
+          echo "key=flame-ack618-v1-$(clang -dumpversion)-$(sha256sum "$(command -v clang)" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: restore
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.toolchain.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.toolchain.outputs.key }}-
       - name: Build pinned pahole 1.30 for BTF
         run: |
           set -euo pipefail
@@ -32,7 +48,18 @@ jobs:
       - name: Compile flame probe kernel
         run: |
           set -o pipefail
-          bash scripts/build.sh 2>&1 | tee build.log
+          ccache --zero-stats
+          USE_CCACHE=1 bash scripts/build.sh 2>&1 | tee build.log
+      - name: Report cache statistics
+        if: always()
+        run: |
+          mkdir -p artifacts
+          ccache --show-stats --verbose | tee artifacts/ccache.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache/save@v4
+        if: success()
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.restore.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

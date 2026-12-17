@@ -13,7 +13,12 @@ shopt -s nullglob
 for patch in patches/{android,sm8150,flame,drivers}/*.patch; do
   git -C common apply "$root/$patch"
 done
-build() { make -C common O="$out" ARCH=arm64 LLVM=1 -j"$(nproc)" "$@"; }
+compiler=()
+if [[ ${USE_CCACHE:-0} == 1 ]]; then
+  command -v ccache >/dev/null
+  compiler=('CC=ccache clang')
+fi
+build() { make -C common O="$out" ARCH=arm64 LLVM=1 "${compiler[@]}" -j"$(nproc)" "$@"; }
 bash scripts/board.sh
 build gki_defconfig
 cp out/.config artifacts/gki.config
