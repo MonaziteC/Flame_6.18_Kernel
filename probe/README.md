@@ -1,0 +1,19 @@
+# Pixel 4 6.18 临时引导测试
+
+仅限小屏 Google Pixel 4（flame）。这是实验性诊断，不会启动 PixelOS 桌面。未完成真机验证。测试前备份重要数据，备好当前 ROM 原包和恢复方式。使用已解锁设备、足够电量、可靠数据线和最新 Android Platform Tools。锁定设备请停止，不要为了本次测试执行解锁。不要在过热、充电异常或无法接受启动失败风险的设备上测试。
+
+## Windows
+
+解压整个包，断开其他手机。手机关机后按住音量下和电源进入原厂引导程序的 Fastboot Mode。不要进入 fastbootd。电脑在本目录打开 Windows PowerShell。
+
+1. 运行 `.\Probe.ps1`。默认仅校验文件和设备，检查通过也不会发送镜像。
+2. 确认准备好后运行 `.\Probe.ps1 -Boot`。不要插拔其他 USB 设备。脚本仅使用 fastboot devices、getvar、boot。不会主动刷写分区、切换槽位或执行解锁。
+3. 第一阶段为临时 U-Boot，可能需要单独的 Windows fastboot 驱动。只有识别到 U-Boot 才会发送第二阶段。第二阶段使用独立 RAM 根文件系统，无交互终端。屏幕可能无显示。Windows 若没有自动捕获，可以在设备管理器查看新 USB 串口，使用 115200 8N1 读取。
+4. 若成功，当前目录 probe.log 会收到 FLAME RAM 行。内核版本应为 6.18.x。sd_nodes 大于零且 ro=verified 代表当次扫描到的 sd 块设备全部报告只读。wdt=active 代表看门狗已打开并成功喂狗。pending 或 missing 要保留日志，不能判定成功。
+5. 诊断程序运行约 120 秒后请求重启。早期引导挂起时计时不会生效。若 3 分钟仍未恢复，长按电源约 30 秒尝试强制重启，必要时音量下加电源回原厂引导程序，选 Start。异常发热立即停止。不要选择擦除或重置。回到 PixelOS 后确认数据和系统正常。
+
+只需反馈 probe.log 或失败阶段与报错，隐去设备序列号。不能将这两个镜像写入 boot、dtbo 或其他分区。第一阶段为 v0，第二阶段为 v2，仅供前者加载。
+
+## 验证范围
+
+未挂载用户分区。只读标志由 PID 1 启动后逐个设置，无法保证引导程序、固件或内核早期绝无写入。USB 仅输出诊断，无 ADB、SSH 或存储导出。不要把虚拟机结果当成手机验证。参考 [flame 引导记录](https://github.com/derekross/omarchy-mobile/blob/main/device/flame/BRINGUP-M1.md)。完整构建脚本与上游版本见 [开发仓库](https://github.com/MonaziteC/Flame_6.18_Kernel/tree/develop/probe)。
