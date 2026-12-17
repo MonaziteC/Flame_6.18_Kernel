@@ -82,6 +82,8 @@ if (-not $ready) {
 Save-UsbState 'U-Boot verified'
 Write-Host 'Sending Linux RAM image.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
+$logfile = 'probe-v4-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
+Write-Host "Saving diagnostic samples to $logfile"
 $limit = (Get-Date).AddSeconds(145)
 $found = $false
 $nextUsb = (Get-Date).AddSeconds(4)
@@ -114,7 +116,7 @@ while ((Get-Date) -lt $limit) {
             if ($msg -match '^FLAME RAM kernel=') {
                 $found = $true
                 Write-Host $msg
-                Add-Content -Encoding ASCII -Path probe.log -Value $msg
+                Add-Content -Encoding ASCII -Path $logfile -Value $msg
             }
         }
     } catch { if ($found) { break } } finally { $serial.Dispose() }

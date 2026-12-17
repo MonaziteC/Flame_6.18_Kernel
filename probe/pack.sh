@@ -11,6 +11,9 @@ for addr in 2400000 4080000 8300000 17300000; do
   test "$(fdtget sm8150-google-flame.dtb /soc@0/remoteproc@$addr status)" = disabled
 done
 cd ../..
+(cd drivers && sha256sum -c SHA256SUMS)
+mkdir -p root/drivers
+cp drivers/*.ko root/drivers/
 aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -static -s probe/init.c -o root/init
 aarch64-linux-gnu-readelf -h root/init | grep AArch64
 (cd root && find . -print0 | sort -z | cpio --null -o -H newc --owner=0:0) | gzip -9n > ramdisk.gz

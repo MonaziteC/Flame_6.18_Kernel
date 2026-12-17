@@ -48,6 +48,12 @@ jobs:
           run-id: 50150033231
           name: temporary-loader
           path: stage1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50160884837
+          name: flame-sensors
+          path: drivers
       - run: bash probe/pack.sh
       - run: bash probe/smoke.sh
       - uses: actions/upload-artifact@v4
@@ -59,6 +65,6 @@ jobs:
       - run: cp probe/Probe.ps1 kit/
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-6.18-RAM-Probe
+          name: Flame-6.18-RAM-Probe-v4
           path: kit/
           retention-days: 30
