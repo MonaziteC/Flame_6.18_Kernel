@@ -1,0 +1,31 @@
+name: ACK 6.18 arm64 baseline
+on:
+  push:
+    branches: [develop]
+    paths: ['scripts/**', 'patches/**', '.github/workflows/ack.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld flex bison libelf-dev libssl-dev bc dwarves libdw-dev libzstd-dev zstd lz4 libcap-dev
+      - name: Compile generic kernel
+        run: |
+          set -o pipefail
+          bash scripts/build.sh 2>&1 | tee build.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ack-arm64-experimental-${{ github.run_id }}
+          path: |
+            build.log
+            artifacts/
+          retention-days: 7
