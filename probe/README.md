@@ -17,3 +17,7 @@
 ## 验证范围
 
 未挂载用户分区。只读标志由 PID 1 启动后逐个设置，无法保证引导程序、固件或内核早期绝无写入。USB 仅输出诊断，无 ADB、SSH 或存储导出。不要把虚拟机结果当成手机验证。参考 [flame 引导记录](https://github.com/derekross/omarchy-mobile/blob/main/device/flame/BRINGUP-M1.md)。完整构建脚本与上游版本见 [开发仓库](https://github.com/MonaziteC/Flame_6.18_Kernel/tree/develop/probe)。
+
+## 第二版 USB 诊断
+
+临时引导器使用 18D1:4EE0。若无法识别，保留 usb.log。不要在第一阶段失败时直接发送第二阶段镜像。Windows 驱动匹配与真机重新枚举仍需测试。

@@ -2,7 +2,7 @@ name: Two-stage RAM probe and ARM64 smoke test
 on:
   push:
     branches: [develop]
-    paths: ['probe/**', '.github/workflows/probe.yml']
+    paths: ['probe/**', '!probe/uboot.sh', '.github/workflows/probe.yml']
 permissions:
   contents: read
   actions: read
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50143633579
+          run-id: 50150033231
           name: temporary-loader
           path: stage1
       - run: bash probe/pack.sh

@@ -3,7 +3,24 @@
 param([switch]$Boot)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-$fastboot = (Get-Command fastboot.exe -CommandType Application).Source
+$fastboot = Join-Path $PSScriptRoot 'fastboot.exe'
+if (-not (Test-Path -LiteralPath $fastboot)) {
+    $fastboot = (Get-Command fastboot.exe -CommandType Application).Source
+}
+function Save-UsbState([string]$Phase) {
+    $rows = @("$(Get-Date -Format o) $Phase")
+    try {
+        $devs = @(Get-CimInstance Win32_PnPEntity -Filter "Present = TRUE" -OperationTimeoutSec 4 |
+          Where-Object { $_.PNPDeviceID -like 'USB\*' -and ($_.PNPDeviceID -match 'VID_(18D1|0000|1D6B)' -or $_.ConfigManagerErrorCode -ne 0 -or $_.Name -match 'Fastboot|U-Boot|Android') })
+        foreach ($dev in $devs) {
+            $hw = ($dev.PNPDeviceID -split '\\')[1]
+            $rows += "$hw status=$($dev.Status) code=$($dev.ConfigManagerErrorCode) service=$($dev.Service)"
+        }
+        if ($devs.Count -eq 0) { $rows += 'No matching USB device visible.' }
+    } catch { $rows += 'USB device query unavailable.' }
+    $rows | Add-Content -Path usb.log -Encoding UTF8
+    $rows | ForEach-Object { Write-Host $_ }
+}
 function Read-Fastboot([string]$Arguments, [int]$Seconds = 8) {
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = $fastboot
@@ -43,11 +60,14 @@ if ((Read-Fastboot "-s $id getvar version-bootloader") -match 'U-Boot') { throw 
 Write-Host 'Image and device checks passed.'
 if (-not $Boot) { Write-Host 'Check only. No image sent.'; return }
 $ports = @([System.IO.Ports.SerialPort]::GetPortNames())
+Save-UsbState 'Original fastboot'
+Write-Host 'Sending temporary loader v2 (18D1:4EE0).'
 Read-Fastboot "-s $id boot 1-loader.img" 45
 Start-Sleep -Seconds 4
 $ready = $false
-for ($i=0; $i -lt 40; $i++) {
+for ($i=0; $i -lt 60; $i++) {
     Start-Sleep -Seconds 1
+    if ($i -in @(3,18,38)) { Save-UsbState 'Waiting for U-Boot' }
     if ((Read-Fastboot 'devices') -notmatch '\sfastboot') { continue }
     $loader = Get-OnlyDevice
     if ((Read-Fastboot "-s $loader getvar version-bootloader") -match 'version-bootloader:\s*U-Boot') {
@@ -55,7 +75,12 @@ for ($i=0; $i -lt 40; $i++) {
         break
     }
 }
-if (-not $ready) { throw 'U-Boot not detected. Second image withheld. Check Windows USB drivers.' }
+if (-not $ready) {
+    Save-UsbState 'Timeout'
+    throw 'U-Boot not detected. Second image withheld. See usb.log.'
+}
+Save-UsbState 'U-Boot verified'
+Write-Host 'Sending Linux RAM image.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
 $limit = (Get-Date).AddSeconds(145)
 $found = $false
