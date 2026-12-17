@@ -89,12 +89,15 @@ int main(void) {
     struct utsname u;
     must(uname(&u));
     logline("PID1_READY");
-    int wd=-1, usb=0, tty=-1;
+    int wd=-1, usb=0, tty=-1, previous=-2;
     for (int i=0; i<120; ++i) {
         if (wd<0) wd=open("/dev/watchdog0", O_WRONLY|O_CLOEXEC);
         if (wd>=0) must(ioctl(wd,WDIOC_KEEPALIVE,0));
         int count=guard();
-        if (i==0) logline(count>0 ? "STORAGE_RO" : "STORAGE_PENDING");
+        if (count!=previous) {
+            logline(count>0 ? "STORAGE_RO" : "STORAGE_PENDING");
+            previous=count;
+        }
         if (!usb) usb=bind_usb();
         if (usb && tty<0) {
             tty=open("/dev/ttyGS0",O_RDWR|O_NONBLOCK|O_NOCTTY);
