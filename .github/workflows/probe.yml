@@ -1,0 +1,64 @@
+name: Two-stage RAM probe and ARM64 smoke test
+on:
+  push:
+    branches: [develop]
+    paths: ['probe/**', '.github/workflows/probe.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross fdisk device-tree-compiler cpio qemu-system-arm
+          git init -q mkbootimg
+          git -C mkbootimg fetch --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
+          git -C mkbootimg checkout --detach FETCH_HEAD
+      - name: Check Windows script syntax
+        shell: pwsh
+        run: |
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile("$PWD/probe/Probe.ps1",[ref]$null,[ref]$errors)
+          if ($errors) { throw "$errors" }
+      - name: Wait for pinned kernel build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..75}; do
+            result=$(gh api repos/$GITHUB_REPOSITORY/actions/runs/50143482146 --jq '.conclusion // "waiting"')
+            case "$result" in success) exit 0;; waiting) sleep 30;; *) echo "$result"; exit 1;; esac
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50143482146
+          name: flame-6.18-experimental-50143482146
+          path: kernel
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50143633579
+          name: temporary-loader
+          path: stage1
+      - run: bash probe/pack.sh
+      - run: bash probe/smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: virtual-arm64-log
+          path: serial.txt
+          if-no-files-found: ignore
+      - run: cp probe/Probe.ps1 kit/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Flame-6.18-RAM-Probe
+          path: kit/
+          retention-days: 30
