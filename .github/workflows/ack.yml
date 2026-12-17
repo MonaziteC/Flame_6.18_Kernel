@@ -1,8 +1,8 @@
-name: ACK 6.18 arm64 baseline
+name: ACK 6.18 flame probe
 on:
   push:
     branches: [develop]
-    paths: ['scripts/**', 'patches/**', '.github/workflows/ack.yml']
+    paths: ['configs/**', 'dts/**', 'scripts/**', 'patches/**', '.github/workflows/ack.yml']
 permissions:
   contents: read
 jobs:
@@ -16,15 +16,15 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm lld flex bison libelf-dev libssl-dev bc dwarves libdw-dev libzstd-dev zstd lz4 libcap-dev
-      - name: Compile generic kernel
+          sudo apt-get install -y clang llvm lld flex bison libelf-dev libssl-dev bc dwarves libdw-dev libzstd-dev zstd lz4 libcap-dev device-tree-compiler
+      - name: Compile flame probe kernel
         run: |
           set -o pipefail
           bash scripts/build.sh 2>&1 | tee build.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ack-arm64-experimental-${{ github.run_id }}
+          name: flame-6.18-experimental-${{ github.run_id }}
           path: |
             build.log
             artifacts/

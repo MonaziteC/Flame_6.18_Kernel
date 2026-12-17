@@ -3,7 +3,7 @@ set -euo pipefail
 root=$PWD
 out=$root/out
 mkdir -p "$out" artifacts
-ref=${ACK_REF:-refs/heads/android17-6.18}
+ref=${ACK_REF:-3dd93d5f1d922d5aa97103f2322c46b724c62e17}
 [[ $ref == refs/heads/android17-6.18 || $ref =~ ^[0-9a-f]{40}$ ]] || exit 2
 git init -q common
 git -C common fetch --depth=1 --no-tags https://android.googlesource.com/kernel/common "$ref"
@@ -14,16 +14,28 @@ for patch in patches/{android,sm8150,flame,drivers}/*.patch; do
   git -C common apply "$root/$patch"
 done
 build() { make -C common O="$out" ARCH=arm64 LLVM=1 -j"$(nproc)" "$@"; }
+bash scripts/board.sh
 build gki_defconfig
+cp out/.config artifacts/gki.config
+bash common/scripts/kconfig/merge_config.sh -m -O out out/.config configs/flame.config
+build olddefconfig
+cp out/.config artifacts/flame.config
+while read -r setting; do
+  grep -Fxq "$setting" out/.config || echo "$setting"
+done < configs/flame.config | tee artifacts/missing-builtins.txt
 version=$(build -s --no-print-directory kernelversion)
 [[ $version == 6.18* ]]
-cp out/.config artifacts/gki.config
 grep 'sm8150-' common/arch/arm64/boot/dts/qcom/Makefile > artifacts/boards.txt || true
-build Image modules
-cp out/arch/arm64/boot/Image out/Module.symvers artifacts/
 if grep -q 'sm8150-google-flame\.dtb' artifacts/boards.txt; then
   build qcom/sm8150-google-flame.dtb
   cp out/arch/arm64/boot/dts/qcom/sm8150-google-flame.dtb artifacts/
 fi
+bash scripts/check-dtb.sh artifacts/sm8150-google-flame.dtb
+build Image Image.lz4 modules
+cp out/arch/arm64/boot/{Image,Image.lz4} out/Module.symvers artifacts/
 find out -name '*.ko' -print0 | tar -czf artifacts/modules.tar.gz --null -T -
 (cd artifacts && sha256sum * > ../sums && mv ../sums SHA256SUMS)
+if [[ -s artifacts/missing-builtins.txt ]]; then
+  echo "::error::Required built-ins missing, see missing-builtins.txt"
+  exit 1
+fi
