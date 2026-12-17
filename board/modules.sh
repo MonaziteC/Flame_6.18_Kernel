@@ -13,7 +13,7 @@ bash scripts/board.sh
 cp "$k/flame.config" out/.config
 build() { make -C common ARCH=arm64 LLVM=1 O="$root/out" -j4 "$@"; }
 build olddefconfig
-cmp "$k/flame.config" out/.config
+diff -u "$k/flame.config" out/.config
 build modules_prepare
 cp "$k/Module.symvers" out/
 cp common/drivers/dma/{dmaengine,virt-dma}.h ext/dma/
@@ -29,6 +29,7 @@ build M="$root/ext" modules
 find ext -name '*.ko' -exec cp {} drivers/ \;
 test "$(ls drivers/*.ko | wc -l)" -eq 5
 release=$(cat out/include/config/kernel.release)
+echo "Checking release $release"
 grep -aFq "Linux version $release " "$k/Image"
 for m in drivers/*.ko; do
   echo "$m $(modinfo -F depends "$m")"
