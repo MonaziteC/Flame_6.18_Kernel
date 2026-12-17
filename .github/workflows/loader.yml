@@ -1,0 +1,26 @@
+name: Flame temporary loader
+on:
+  push:
+    branches: [develop]
+    paths: ['probe/uboot.sh', '.github/workflows/loader.yml']
+permissions:
+  contents: read
+jobs:
+  loader:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu device-tree-compiler libssl-dev libgnutls28-dev swig python3-pyelftools python3-setuptools bison flex libncurses-dev uuid-dev
+          git init -q mkbootimg
+          git -C mkbootimg fetch --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
+          git -C mkbootimg checkout --detach FETCH_HEAD
+          bash probe/uboot.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: temporary-loader
+          path: stage1/
+          retention-days: 7
