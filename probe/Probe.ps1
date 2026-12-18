@@ -62,7 +62,7 @@ if (-not $Boot) { Write-Host 'Check only. No image sent.'; return }
 $slotInfo = Read-Fastboot "-s $id getvar current-slot"
 if ($slotInfo -notmatch '(?m)current-slot:\s*([ab])\s*$') { throw 'Cannot confirm current slot.' }
 $slot = $Matches[1]
-if ($slot -ne 'b') { throw 'V15 needs active slot b. Stop and report slot. Do not switch.' }
+if ($slot -ne 'b') { throw 'V16 needs active slot b. Stop and report slot. Do not switch.' }
 Write-Host "Original active slot: $slot"
 $ports = @([System.IO.Ports.SerialPort]::GetPortNames())
 Save-UsbState 'Original fastboot'
@@ -85,14 +85,20 @@ if (-not $ready) {
     throw 'U-Boot not detected. Second image withheld. See usb.log.'
 }
 Save-UsbState 'U-Boot verified'
-Write-Host 'V15: PixelOS startup attempt. USB may disconnect. No scheduled reboot. A panic may hold the screen for 30s.'
+Write-Host 'V16: PixelOS startup attempt. USB may disconnect. No scheduled reboot. A panic may hold the screen for 30s.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
-$logfile = 'boot-v15-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
-Write-Host "Saving early boot messages to $logfile"
-$limit = (Get-Date).AddSeconds(35)
+$logfile = 'boot-v16-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
+Write-Host "Saving boot messages to $logfile"
+$limit = (Get-Date).AddSeconds(315)
 $found = $false
+$live = $false
+$last = Get-Date
+$writer = [System.IO.StreamWriter]::new((Join-Path $PSScriptRoot $logfile),$false,[System.Text.Encoding]::UTF8)
+$writer.AutoFlush = $true
+try {
 $nextUsb = (Get-Date).AddSeconds(4)
 while ((Get-Date) -lt $limit) {
+    if ($found -and ((Get-Date)-$last).TotalSeconds -gt 35) { break }
     Start-Sleep -Milliseconds 500
     if ((Get-Date) -gt $nextUsb) {
         Save-UsbState 'Linux CDC 0525:A4A7'
@@ -112,21 +118,22 @@ while ((Get-Date) -lt $limit) {
     }
     if ($new.Count -ne 1) { continue }
     $serial = New-Object System.IO.Ports.SerialPort($new[0].DeviceID,115200)
-    $serial.ReadTimeout = 3000
+    $serial.ReadTimeout = 5000
+    $serial.ReadBufferSize = 131072
     $serial.DtrEnable = $true
     try {
         $serial.Open()
         while ((Get-Date) -lt $limit) {
             $msg = $serial.ReadLine().Trim()
-            if ($msg -match '^FLAME15 ') {
+            if ($msg -match '^FLAME16 ') {
                 $found = $true
-                $msg += " active_slot=$slot"
-                Write-Host $msg
-                Add-Content -Encoding ASCII -Path $logfile -Value $msg
-                if ($msg -match 'EARLY_END') { Write-Host 'Android handoff follows. USB disconnect is intentional.'; return }
+                $last = Get-Date
+                $writer.WriteLine($msg)
+                if ($msg -match 'LIVE .*V16 PID1 exec') { $live=$true }
+                if ($msg -match 'V16 t=|V16 cause|EARLY_END|PID1 exec|restart request') { Write-Host $msg }
             }
         }
     } catch [System.TimeoutException] { continue } catch { if ($found) { Start-Sleep -Milliseconds 300 } } finally { $serial.Dispose() }
 }
-if (-not $found) { Write-Warning 'Short-lived boot console missed. Check the phone screen. Do not flash.' }
-Write-Host 'Early capture ended. Check the phone screen for Android startup.'
+} finally { $writer.Dispose(); Write-Host "Saved $logfile" }
+if (!$live) { Write-Warning 'Android handoff not confirmed in serial log. Include usb.log.' }
