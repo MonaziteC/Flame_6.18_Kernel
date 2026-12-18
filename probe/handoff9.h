@@ -40,6 +40,43 @@ static void block_guard(void){
 }
 // Replace the two device-specific mount lists in RAM only. The logical partitions
 // are already mounted. Do not let mount_all format, check or mount physical storage.
+// RAM-only adaptation for the floral rc. Never claim secure services are ready.
+static void floral_rc(void){
+    const char *target="/android/vendor/etc/init/hw/init.sm8150.rc";
+    const char *src="/ram.floral.rc";
+    struct stat st;
+    if(lstat(target,&st)||!S_ISREG(st.st_mode)){notice("floral rc absent");return;}
+    FILE *in=fopen(target,"r"),*out=fopen(src,"wx");
+    REQUIRE(in&&out);
+    unsigned wait=0,ipa=0,svc=0,display=0,colors=0;
+    char line[4096],color[4][512];
+    while(fgets(line,sizeof line,in)){
+        char *p=line+strspn(line," \t");
+        if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n")){wait++;continue;}
+        if(!strcmp(p,"write /dev/ipa 1\n")){ipa++;continue;}
+        if(!strcmp(p,"wait_for_prop vendor.display.native_display_primaries_ready 1\n")){display++;continue;}
+        if(display && colors<4 && !strncmp(p,"setprop ro.surface_flinger.display_primary_",strlen("setprop ro.surface_flinger.display_primary_")) && strlen(line)<sizeof color[0]){
+            strcpy(color[colors++],line);continue;
+        }
+        REQUIRE(fputs(line,out)>=0);
+        if(!strcmp(p,"service vendor.qseecomd /vendor/bin/qseecomd\n")){
+            svc++;REQUIRE(fputs("    restart_period 60\n",out)>=0);
+        }
+    }
+    REQUIRE(!ferror(in));fclose(in);
+    REQUIRE(fputs("\non property:vendor.sys.listeners.registered=true\n    write /dev/ipa 1\n",out)>=0);
+    if(display){
+        REQUIRE(fputs("\non property:vendor.display.native_display_primaries_ready=1\n",out)>=0);
+        for(unsigned i=0;i<colors;i++)REQUIRE(fputs(color[i],out)>=0);
+    }
+    REQUIRE(!fclose(out));
+    if(wait!=1||ipa!=1||svc!=1||display>1||(display&&colors!=4)){
+        notice("unrecognized floral rc; unchanged");return;
+    }
+    REQUIRE(!mount(src,target,NULL,MS_BIND,NULL));
+    REQUIRE(!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
+    notice("floral readiness actions installed");
+}
 static void fstab9(const char *target,const char *src,int primary){
     struct stat st;
     if(lstat(target,&st)&&errno==ENOENT&&!primary)return;
@@ -194,6 +231,7 @@ static _Noreturn void handoff9(void){
         REQUIRE(ld>=0);close(ld);
     }
     close(initfd);close(root);
+    floral_rc();
     fstab9("/android/vendor/etc/fstab.sm8150","/ram.fstab",1);
     fstab9("/android/vendor/etc/fstab.persist","/ram.persist",0);
     REQUIRE(!chdir("/android"));

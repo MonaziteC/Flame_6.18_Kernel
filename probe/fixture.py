@@ -45,6 +45,8 @@ with open('scratch.raw','r+b') as disk:
     P('fixture/system/etc/init/hw').mkdir(parents=True)
     P('fixture/system/etc/init/hw/init.rc').write_text('# QEMU fixture')
     P('fixture/etc').mkdir()
+    P('fixture/etc/init/hw').mkdir(parents=True)
+    P('fixture/etc/init/hw/init.sm8150.rc').write_text("    start vendor.citadeld\n    wait_for_prop vendor.sys.listeners.registered true\n    write /dev/ipa 1\n    wait_for_prop vendor.display.native_display_primaries_ready 1\n    setprop ro.surface_flinger.display_primary_red ${vendor.display.primary_red}\n    setprop ro.surface_flinger.display_primary_green ${vendor.display.primary_green}\n    setprop ro.surface_flinger.display_primary_blue ${vendor.display.primary_blue}\n    setprop ro.surface_flinger.display_primary_white ${vendor.display.primary_white}\n    exec_start wait_for_strongbox\nservice vendor.qseecomd /vendor/bin/qseecomd\n")
     P('fixture/etc/fstab.sm8150').write_text(''.join(f'{part} /{part} ext4 ro first_stage_mount\n' for part in ('system','system_ext','product','vendor'))+'/dev/block/userdata /data f2fs rw formattable\n')
     P('fixture/etc/fstab.persist').write_text('# fixture')
     P('fixture/firmware').mkdir()

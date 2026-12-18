@@ -38,6 +38,13 @@ int main(int argc,char **argv){
     if(getpid()!=1||argc!=2||strcmp(argv[1],"selinux_setup"))return 1;
     char buf[2048]={0};int f=open("/vendor/etc/fstab.sm8150",O_RDONLY);
     if(read(f,buf,sizeof buf-1)<=0||strstr(buf,"formattable")||!strstr(buf,"system_ext"))return 2;
+    close(f);memset(buf,0,sizeof buf);
+    f=open("/vendor/etc/init/hw/init.sm8150.rc",O_RDONLY);
+    if(read(f,buf,sizeof buf-1)<=0||strstr(buf,"wait_for_prop")||
+       !strstr(buf,"on property:vendor.sys.listeners.registered=true\n    write /dev/ipa 1")||
+       !strstr(buf,"restart_period 60")||!strstr(buf,"exec_start wait_for_strongbox")||
+       !strstr(buf,"start vendor.citadeld")||!strstr(buf,"on property:vendor.display.native_display_primaries_ready=1"))return 14;
+    close(f);
     struct statfs st;
     if(statfs("/data",&st)||st.f_type!=TMPFS_MAGIC||statfs("/metadata",&st)||st.f_type!=TMPFS_MAGIC)return 3;
     struct statvfs v;

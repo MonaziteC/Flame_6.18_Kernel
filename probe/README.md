@@ -13,3 +13,5 @@ ARM64 CI uses synthetic partitions and a fixture instead of PixelOS. Desktop sta
 V17 keeps the four active read-only DM mappings under their Android slot names. The kernel repeats the first shutdown context when visible. No desktop or graphics validation on hardware yet.
 
 Citadel SPI and UAPI adapted from https://android.googlesource.com/kernel/msm/+/refs/heads/android-msm-coral-4.14-android13/ (drivers/misc/citadel-spi.c, include/uapi/linux/citadel.h, arch/arm64/boot/dts/google/sm8150-floral-citadel.dtsi). Hardware not validated. Qualcomm QSEECom userspace compatibility remains unresolved.
+
+RAM-only floral init changes defer IPA and display calibration until their real readiness properties. qseecomd restarts are spaced out. No success properties are forged. StrongBox readiness is still required.
