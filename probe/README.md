@@ -9,10 +9,10 @@
 1. 运行 `.\Probe.ps1`。默认仅校验文件和设备，检查通过也不会发送镜像。
 2. 确认准备好后运行 `.\Probe.ps1 -Boot`。不要插拔其他 USB 设备。脚本仅使用 fastboot devices、getvar、boot。不会主动刷写分区、切换槽位或执行解锁。
 3. 第一阶段为临时 U-Boot，可能需要单独的 Windows fastboot 驱动。只有识别到 U-Boot 才会发送第二阶段。第二阶段使用独立 RAM 根文件系统，无交互终端。屏幕可能无显示。Windows 若没有自动捕获，可以在设备管理器查看新 USB 串口，使用 115200 8N1 读取。
-4. 若成功，当前目录 probe-v4-*.log 会收到 FLAME RAM 行。内核版本应为 6.18.x。sd_nodes 大于零且 ro=verified 代表当次扫描到的 sd 块设备全部报告只读。wdt=active 代表看门狗已打开并成功喂狗。pending 或 missing 要保留日志，不能判定成功。
+4. 若成功，当前目录 probe-v5-*.log 会收到 FLAME RAM 行。内核版本应为 6.18.x。sd_nodes 大于零且 ro=verified 代表当次扫描到的 sd 块设备全部报告只读。wdt=active 代表看门狗已打开并成功喂狗。pending 或 missing 要保留日志，不能判定成功。
 5. 诊断程序运行约 120 秒后请求重启。早期引导挂起时计时不会生效。若 3 分钟仍未恢复，长按电源约 30 秒尝试强制重启，必要时音量下加电源回原厂引导程序，选 Start。异常发热立即停止。不要选择擦除或重置。回到 PixelOS 后确认数据和系统正常。
 
-只需反馈 probe-v4-*.log 或失败阶段与报错，隐去设备序列号。不能将这两个镜像写入 boot、dtbo 或其他分区。第一阶段为 v0，第二阶段为 v2，仅供前者加载。
+只需反馈 probe-v5-*.log 或失败阶段与报错，隐去设备序列号。不能将这两个镜像写入 boot、dtbo 或其他分区。第一阶段为 v0，第二阶段为 v2，仅供前者加载。
 
 ## 验证范围
 
@@ -28,10 +28,20 @@
 
 ## V4 传感器和总线
 
-沿用已在小屏真机验证的 V3 内核、DTB 和临时 U-Boot，只调整 RAM 根文件系统与 Windows 采集。正常情况下等待自动重启。无需按屏幕或插拔 USB。请回传本次新生成的 probe-v4-日期-时间.log。
+沿用已在小屏真机验证的 V3 内核、DTB 和临时 U-Boot，只调整 RAM 根文件系统与 Windows 采集。正常情况下等待自动重启。保持 USB 连接。请回传本次新生成的 probe-v5-日期-时间.log。
 
 - mods 按顺序记录 GPI DMA、GENI I²C、MAX17201、TSENS、GENI SPI 的模块加载 errno。零表示内核接受模块，仍需看驱动是否绑定及读数。
 - bat_pct 为电量百分比，uV 为电压微伏数，bat_dC 为电池温度十分之一摄氏度。NA 表示未读到。
 - zones 为读到有效温度的热区数量，hot_mC 为当次最高温热区和毫摄氏度。传感器约每两秒取样一次。
 - touch=spi 表示 SPI 设备已枚举，bound 表示已有驱动绑定，均不证明触摸事件已通过。此版不包含 FTS 固件更新。render 只检查渲染节点，GPU 与 GMU 保持关闭。
 - sensors=waiting/worker_exit/stale 分别表示尚未收到读数、进程退出或超过六个循环未更新。传感任务与存储检查、喂狗分开执行。
+
+## V5 一次测试
+
+看到 V5 诊断后等待约 15 秒，用单指连续划动，再用两指同时滑动数次，分别短按音量加和音量减。不要长按或组合按键。等待约 120 秒自动重启。请保存 probe-v5-*.log。只统计事件数量，不记录触摸坐标。出现异常发热则结束测试。
+
+- more 的顺序为 CPUFreq、PMIC 按键、RTC 和 ST FTM5。零仅表示模块加载成功。触摸沿用控制器现有固件，已将驱动自动升级路径改为感测初始化，并禁用 flashProcedure 与 flash_burn。
+- contacts 为新增接触累计，peak 为同时接触峰值，frames 为触摸同步帧数，drops 为同步丢失次数。vol_up 和 vol_down 统计按下次数。
+- cpu_mask 是实际调度到的核心位图；kHz 为 CPU 0、4、7 的策略报告频率，idle0 为 CPU0 第一个空闲状态累计次数。rtc 为硬件时钟秒数，未校准。binder 为独立 binderfs 上 ioctl 返回的协议版本。
+- uA 是电量计电流读数，full_uAh 和 design_uAh 是电量计报告的满充与设计容量。status 缺失时不判断充电状态。不改变充电策略。
+- fb 为帧缓冲尺寸和位深。render、wlan、bt、audio、camera 只做节点枚举，不能据此判断硬件功能正常。GPU 和基带未启用。未挂载 Android 分区。

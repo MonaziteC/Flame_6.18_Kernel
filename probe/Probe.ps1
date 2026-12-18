@@ -80,9 +80,9 @@ if (-not $ready) {
     throw 'U-Boot not detected. Second image withheld. See usb.log.'
 }
 Save-UsbState 'U-Boot verified'
-Write-Host 'Sending Linux RAM image.'
+Write-Host 'V5: After 15 seconds, swipe with two fingers, then tap Volume Up and Volume Down separately.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
-$logfile = 'probe-v4-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
+$logfile = 'probe-v5-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
 Write-Host "Saving diagnostic samples to $logfile"
 $limit = (Get-Date).AddSeconds(145)
 $found = $false
@@ -119,7 +119,7 @@ while ((Get-Date) -lt $limit) {
                 Add-Content -Encoding ASCII -Path $logfile -Value $msg
             }
         }
-    } catch { if ($found) { break } } finally { $serial.Dispose() }
+    } catch [System.TimeoutException] { continue } catch { if ($found) { break } } finally { $serial.Dispose() }
 }
 if (-not $found) { throw 'No diagnostic line received. Do not flash. Return to Android bootloader.' }
 Write-Host 'Serial capture ended. Confirm that Android starts normally.'

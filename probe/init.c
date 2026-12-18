@@ -79,7 +79,7 @@ static int bind_usb(void) {
 #include <sys/wait.h>
 
 static int sensorfd=-1;
-static char last_sample[240]="sensors=waiting";
+static char last_sample[1024]="sensors=waiting";
 
 static int readsys(const char *path,char *dst,size_t size) {
     int fd=open(path,O_RDONLY|O_CLOEXEC);
@@ -116,6 +116,101 @@ static int touch_state(void) {
     globfree(&g);
     return state;
 }
+
+#include <linux/input.h>
+#include <linux/android/binder.h>
+#include <linux/android/binderfs.h>
+#include <sched.h>
+static unsigned contacts,peak,up,down,power,frames,lost;
+static struct source {int fd,slot,mt;unsigned active;} inputs[32];
+static int ninput;
+static void event(struct source *s,const struct input_event *e){
+    if(e->type==EV_ABS && e->code==ABS_MT_SLOT) s->slot=e->value;
+    if(e->type==EV_ABS && e->code==ABS_MT_TRACKING_ID && (unsigned)s->slot<32){
+        unsigned b=1u<<s->slot;
+        if(e->value<0) s->active&=~b;
+        else { if(!(s->active&b)) ++contacts; s->active|=b; }
+        unsigned count=__builtin_popcount(s->active);
+        if(count>peak) peak=count;
+    }
+    if(e->type==EV_SYN && e->code==SYN_REPORT && s->mt) ++frames;
+    if(e->type==EV_SYN && e->code==SYN_DROPPED){++lost;s->active=0;}
+    if(e->type==EV_KEY && e->value==1){
+        if(e->code==KEY_VOLUMEUP) ++up;
+        if(e->code==KEY_VOLUMEDOWN) ++down;
+        if(e->code==KEY_POWER) ++power;
+    }
+}
+static void poll_input(int discover){
+    for(int i=0;i<32;i++){
+        struct source *s=inputs+i;
+        if(!s->fd){
+            if(!discover) continue;
+            char p[64]; snprintf(p,sizeof p,"/dev/input/event%d",i);
+            int fd=open(p,O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+            if(fd<0) continue;
+            s->fd=fd+1; ++ninput;
+            struct input_absinfo a;
+            s->mt=ioctl(fd,EVIOCGABS(ABS_MT_POSITION_X),&a)==0;
+        }
+        for(int j=0;j<16;j++){
+            struct input_event ev[64];
+            ssize_t n=read(s->fd-1,ev,sizeof ev);
+            if(n<=0) break;
+            for(size_t k=0;k<(size_t)n/sizeof *ev;k++) event(s,ev+k);
+        }
+    }
+}
+static int binder;
+static unsigned cores;
+static void basis(void){
+    if(mkdir("/binderfs",0700)==0 && !mount("binder","/binderfs","binder",MS_NOSUID|MS_NOEXEC,NULL)){
+        int ctl=open("/binderfs/binder-control",O_RDWR|O_CLOEXEC);
+        struct binderfs_device d={.name="diagnostic"};
+        if(ctl>=0 && !ioctl(ctl,BINDER_CTL_ADD,&d)){
+            int fd=open("/binderfs/diagnostic",O_RDWR|O_CLOEXEC);
+            struct binder_version v={0};
+            if(fd>=0 && !ioctl(fd,BINDER_VERSION,&v)) binder=v.protocol_version;
+            if(fd>=0) close(fd);
+        }
+        if(ctl>=0) close(ctl);
+    }
+    cpu_set_t all;
+    if(sched_getaffinity(0,sizeof all,&all)) return;
+    for(int i=0;i<32;i++) if(CPU_ISSET(i,&all)){
+        cpu_set_t one; CPU_ZERO(&one); CPU_SET(i,&one);
+        if(!sched_setaffinity(0,sizeof one,&one) && sched_getcpu()==i) cores|=1u<<i;
+    }
+    (void)sched_setaffinity(0,sizeof all,&all);
+}
+static int paths(const char *pattern){
+    glob_t g={0};
+    int n=glob(pattern,0,NULL,&g)==0 ? (int)g.gl_pathc : 0;
+    globfree(&g);
+    return n;
+}
+static void field(const char *p,char *dst,size_t size){
+    if(!readsys(p,dst,size)) snprintf(dst,size,"NA");
+    for(char *q=dst;*q;q++) if(*q==' '||*q=='\t') *q='_';
+}
+static void extras(char *out,size_t size){
+    char hz[3][24],path[256],rtc[32],fb[32],bpp[16],online[32],idle[32],link[32],speed[32];
+    for(int i=0;i<3;i++){
+        snprintf(path,sizeof path,"/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq",(int[]){0,4,7}[i]);
+        field(path,hz[i],24);
+    }
+    field("/sys/devices/system/cpu/online",online,sizeof online);
+    field("/sys/devices/system/cpu/cpu0/cpuidle/state0/usage",idle,sizeof idle);
+    field("/sys/class/rtc/rtc0/since_epoch",rtc,sizeof rtc);
+    field("/sys/class/graphics/fb0/virtual_size",fb,sizeof fb);
+    field("/sys/class/graphics/fb0/bits_per_pixel",bpp,sizeof bpp);
+    field("/sys/class/udc/a600000.usb/current_speed",speed,sizeof speed);
+    field("/sys/block/sda/size",link,sizeof link);
+    snprintf(out,size,"cpu_mask=%x online=%s kHz=%s,%s,%s idle0=%s rtc=%s binder=%d fb=%sx%s usb_speed=%s sda_sectors=%s inputs=%d contacts=%u peak=%u frames=%u drops=%u vol_up=%u vol_down=%u power=%u wlan=%d bt=%d audio=%d camera=%d",
+        cores,online,hz[0],hz[1],hz[2],idle,rtc,binder,fb,bpp,speed,link,ninput,contacts,peak,frames,lost,up,down,power,
+        paths("/sys/class/net/wlan*"),paths("/sys/class/bluetooth/hci*"),paths("/sys/class/sound/card*"),paths("/sys/class/video4linux/video*"));
+}
+
 static void sample(int fd,const int *rc){
     char cap[24]="NA",volt[24]="NA",temp[24]="NA",path[512],type[64],buf[64],hot[48]="NA";
     glob_t g={0};
@@ -151,10 +246,15 @@ static void sample(int fd,const int *rc){
     }
     globfree(&g);
     int ts=touch_state();
-    char line[240]={0};
-    snprintf(line,sizeof line,"mods=%d,%d,%d,%d,%d bat_pct=%.12s uV=%.12s bat_dC=%.10s zones=%d hot_mC=%s touch=%s render=%s",
+    char line[sizeof last_sample]={0}, detail[560],amps[24],status[32],full[24],design[24];
+    extras(detail,sizeof detail);
+    field("/sys/class/power_supply/max1720x/current_now",amps,sizeof amps);
+    field("/sys/class/power_supply/max1720x/status",status,sizeof status);
+    field("/sys/class/power_supply/max1720x/charge_full",full,sizeof full);
+    field("/sys/class/power_supply/max1720x/charge_full_design",design,sizeof design);
+    snprintf(line,sizeof line,"mods=%d,%d,%d,%d,%d bat_pct=%.12s uV=%.12s bat_dC=%.10s zones=%d hot_mC=%s touch=%s render=%s more=%d,%d,%d,%d uA=%s status=%s full_uAh=%s design_uAh=%s %s",
         rc[0],rc[1],rc[2],rc[3],rc[4],cap,volt,temp,zones,hot,
-        ts==2?"bound":ts?"spi":"absent",access("/sys/class/drm/renderD128",F_OK)?"none":"present");
+        ts==2?"bound":ts?"spi":"absent",access("/sys/class/drm/renderD128",F_OK)?"none":"present",rc[5],rc[6],rc[7],rc[8],amps,status,full,design,detail);
     if(write(fd,line,sizeof line)<0&&errno!=EAGAIN) _exit(2);
 }
 static void start_worker(void) {
@@ -163,15 +263,16 @@ static void start_worker(void) {
     pid_t pid=fork();
     if(pid==0){
         close(fds[0]);
-        const char *names[]={"gpi","i2c-qcom-geni","max1720x_battery","qcom_tsens","spi-geni-qcom"};
-        int rc[5]={-1,-1,-1,-1,-1};
-        for(int i=0;i<5;i++){
+        const char *names[]={"gpi","i2c-qcom-geni","max1720x_battery","qcom_tsens","spi-geni-qcom","qcom-cpufreq-hw","pm8941-pwrkey","rtc-pm8xxx","ftm5"};
+        int rc[9]={-1,-1,-1,-1,-1,-1,-1,-1,-1};
+        basis();
+        for(int i=0;i<9;i++){
             rc[i]=load_module(names[i]);
             char note[96];
             snprintf(note,sizeof note,"module %s errno=%d",names[i],rc[i]);
             logline(note);
         }
-        for(;;){ sample(fds[1],rc); sleep(2); }
+        for(;;){ poll_input(1); sample(fds[1],rc); for(int j=0;j<100;j++){ poll_input(0); usleep(20000); } }
     }
     close(fds[1]);
     sensorfd=fds[0];
@@ -229,10 +330,11 @@ int main(void) {
         usb_state(state,sizeof state);
         if (i%5==0 || i==1) {
             char summary[256];
-            snprintf(summary,sizeof summary,"v4 Linux %s | USB %s | sd=%d RO=%s | WDT=%s | reboot %ds",
+            snprintf(summary,sizeof summary,"v5 Linux %s | USB %s | sd=%d RO=%s | WDT=%s | reboot %ds",
                 u.release,state,count,count>0?"yes":"pending",wd>=0?"active":"missing",120-i);
             logline(summary);
             logline(last_sample);
+            if (i>=10 && i<=60) logline("Try two-finger swipe, then tap Vol+ and Vol- once");
         }
         if (usb && tty<0) {
             tty=open("/dev/ttyGS0",O_RDWR|O_NONBLOCK|O_NOCTTY);
@@ -245,7 +347,7 @@ int main(void) {
             }
         }
         if (tty>=0) {
-            char msg[640];
+            char msg[1536];
             int len=snprintf(msg,sizeof msg,"FLAME RAM kernel=%s usb=%s elapsed=%ds sd_nodes=%d ro=%s wdt=%s reboot_in=%ds %s\r\n",
                 u.release,state,i,count,count>0?"verified":"pending",wd>=0?"active":"missing",120-i,last_sample);
             if (write(tty,msg,len)<0 && errno!=EAGAIN) {close(tty); tty=-1;}

@@ -12,4 +12,7 @@ grep -F 'FLAME-PROBE STORAGE_RO' serial.txt
 grep -F 'FLAME-PROBE TIMER_REBOOT' serial.txt
 grep -F 'sda1' serial.txt
 grep -m1 -F 'mods=0,0,0,0,0' serial.txt
+grep -m1 -F 'more=0,0,0,0' serial.txt
+grep -m1 -F 'binder=8' serial.txt
+grep -m1 -F 'cpu_mask=3 ' serial.txt
 sha256sum -c scratch.sha
