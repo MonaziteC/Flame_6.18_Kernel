@@ -23,7 +23,10 @@ int main(int argc,char **argv){
     if(ioctl(-1,BLKROSET,NULL)!=-1||errno!=EPERM)return 5;
     if(access("/mnt/firmware/qcom/a640_gmu.bin",R_OK))return 6;
     if(statvfs("/",&v)||!(v.f_flag&ST_RDONLY))return 8;
-    dprintf(log,"<4>V11 CI PID1 HANDOFF OK\n");
+    gid_t group;
+    if(getgroups(1,&group)!=1||group!=3009||access("/dev/device-mapper",F_OK))return 9;
+    dprintf(log,"<4>init: V12 fixture reboot test\n");
+    dprintf(log,"<4>V12 CI PID1 HANDOFF OK\n");
     reboot(RB_AUTOBOOT);
     return 7;
 }

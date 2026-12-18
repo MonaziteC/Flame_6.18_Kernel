@@ -6,10 +6,10 @@
 #include <time.h>
 #include <signal.h>
 static int journal;
-static void notice(const char *s){dprintf(journal,"<5>V11 %s\n",s);}
+static void notice(const char *s){dprintf(journal,"<5>V12 %s\n",s);}
 static _Noreturn void fail9(const char *where){
     int e=errno;
-    dprintf(journal,"<3>V11 stop %s errno=%d\n",where,e);
+    dprintf(journal,"<3>V12 stop %s errno=%d\n",where,e);
     sleep(8);reboot(RB_AUTOBOOT);_exit(1);
 }
 #define REQUIRE(x) do{if(!(x))fail9(#x);}while(0)
@@ -82,12 +82,12 @@ static int linkcheck(const char *path,const char *libs){
     while((n=read(p[0],buf,sizeof buf-1))>0){
         buf[n]=0;
         for(int i=0;i<n;i++)if(buf[i]=='\n'||buf[i]=='\r')buf[i]=' ';
-        if(lines++<6)dprintf(journal,"<3>V11 ld: %s\n",buf);
+        if(lines++<6)dprintf(journal,"<3>V12 ld: %s\n",buf);
     }
     close(p[0]);int status;
     REQUIRE(waitpid(child,&status,0)==child);
     int rc=WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
-    dprintf(journal,"<4>V11 linker=%s search=%s exit=%d\n",path,libs?"explicit":"default",rc);
+    dprintf(journal,"<4>V12 linker=%s search=%s exit=%d\n",path,libs?"explicit":"default",rc);
     return rc==0;
 }
 static void stage10(const char *interp){
@@ -113,7 +113,7 @@ static int native_root(void){
     for(int i=0;dirs[i];++i){
         char path[160];snprintf(path,sizeof path,"/sys7/%s",dirs[i]);
         if(lstat(path,&st)||!S_ISDIR(st.st_mode)){
-            dprintf(journal,"<5>V11 no native mountpoint %s\n",dirs[i]);return 0;
+            dprintf(journal,"<5>V12 no native mountpoint %s\n",dirs[i]);return 0;
         }
     }
     if(lstat("/sys7/init",&st)||!S_ISLNK(st.st_mode))return 0;
@@ -190,7 +190,14 @@ static _Noreturn void handoff9(void){
     node("dev/kmsg",1,11,0600);node("dev/null",1,3,0666);node("dev/zero",1,5,0666);
     node("dev/random",1,8,0666);node("dev/urandom",1,9,0666);node("dev/ptmx",5,2,0666);
     node("dev/console",5,1,0600);
+    struct stat ctl;
+    if(!stat("/dev/mapper/control",&ctl)&&S_ISCHR(ctl.st_mode))
+        REQUIRE(!mknod("dev/device-mapper",S_IFCHR|0600,ctl.st_rdev));
     REQUIRE(!mount("proc","proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,"hidepid=2,gid=3009"));
+    gid_t groups[]={3009};
+    REQUIRE(!setgroups(1,groups));
+    REQUIRE(!chmod("proc/cmdline",0440));
+    if(chmod("proc/bootconfig",0440)&&errno!=ENOENT)fail9("bootconfig mode");
     REQUIRE(!mount("sysfs","sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
     REQUIRE(!mount("selinuxfs","sys/fs/selinux","selinuxfs",0,NULL));
     REQUIRE(!mount(".","/",NULL,MS_MOVE,NULL));
