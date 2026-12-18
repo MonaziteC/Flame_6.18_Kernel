@@ -38,6 +38,10 @@ int main(int argc,char **argv){
     if(getpid()!=1||argc!=2||strcmp(argv[1],"selinux_setup"))return 1;
     char buf[2048]={0};int f=open("/vendor/etc/fstab.sm8150",O_RDONLY);
     if(read(f,buf,sizeof buf-1)<=0||strstr(buf,"formattable")||!strstr(buf,"system_ext"))return 2;
+    const char *firmware=strstr(buf,"/dev/block/bootdevice/by-name/modem /vendor/firmware_mnt vfat ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait,slotselect\n");
+    if(!firmware||strstr(firmware+1,"/dev/block/bootdevice/by-name/modem")||strstr(buf,"rw,")||
+       strstr(buf,"/data ")||strstr(buf," extra"))return 17;
+    dprintf(log,"<4>V18 CI FIRMWARE FSTAB OK\n");
     close(f);memset(buf,0,sizeof buf);
     f=open("/vendor/etc/init/hw/init.sm8150.rc",O_RDONLY);
     if(read(f,buf,sizeof buf-1)<=0||strstr(buf,"wait_for_prop")||

@@ -20,3 +20,5 @@ grep -F 'V18 t=' serial.txt
 sha256sum -c scratch.sha
 
 grep -F 'V18 CI DM NAMES OK' serial.txt
+
+grep -F 'V18 CI FIRMWARE FSTAB OK' serial.txt

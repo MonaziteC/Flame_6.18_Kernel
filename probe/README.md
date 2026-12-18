@@ -9,3 +9,5 @@ This path releases early CDC before Android init. With previously authorized And
 The kernel includes the linear ABGR8888 simpledrm patch. The existing PixelOS vendor still needs a compatible graphics stack and functional QSEECom services. No desktop acceptance or on-device validation is implied.
 
 The workflow checks the generated DT, SPI modules and synthetic ARM64 PID1 transition. Neither the dummy HCD nor a replacement Keymaster is installed.
+
+Only the exact stock slot-selected read-only VFAT modem firmware rule is retained for Android mount_all. This does not start the modem remote processor or prove that firmware files or QSEECom are available.

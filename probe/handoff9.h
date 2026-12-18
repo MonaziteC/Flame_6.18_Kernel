@@ -39,7 +39,7 @@ static void block_guard(void){
     REQUIRE(syscall(SYS_seccomp,SECCOMP_SET_MODE_FILTER,0,&prog)==0);
 }
 // Replace the two device-specific mount lists in RAM only. The logical partitions
-// are already mounted. Do not let mount_all format, check or mount physical storage.
+// are already mounted. Only the stock slot-selected read-only firmware rule may reach mount_all.
 // RAM-only adaptation for the floral rc. Never claim secure services are ready.
 static void floral_rc(void){
     const char *target="/android/vendor/etc/init/hw/init.sm8150.rc";
@@ -77,6 +77,13 @@ static void floral_rc(void){
     REQUIRE(!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
     notice("floral readiness actions installed");
 }
+// Never pass arbitrary vendor fstab text or user-data entries to mount_all.
+static int stock_firmware(const char *s){
+    char d[128],m[128],t[16],o[256],f[64],extra;
+    return sscanf(s,"%127s %127s %15s %255s %63s %c",d,m,t,o,f,&extra)==5 &&
+        !strcmp(d,"/dev/block/bootdevice/by-name/modem") && !strcmp(m,"/vendor/firmware_mnt") &&
+        !strcmp(t,"vfat") && !strcmp(o,"ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0") && !strcmp(f,"wait,slotselect");
+}
 static void fstab9(const char *target,const char *src,int primary){
     struct stat st;
     if(lstat(target,&st)&&errno==ENOENT&&!primary)return;
@@ -84,16 +91,24 @@ static void fstab9(const char *target,const char *src,int primary){
     FILE *out=fopen(src,"wx");REQUIRE(out);
     if(primary){
         FILE *in=fopen(target,"r");REQUIRE(in);
-        char line[2048],dev[128],mountpoint[128];unsigned mask=0;
+        char line[2048],dev[128],mountpoint[128];unsigned mask=0,firmware=0;
         const char *parts[]={"system","system_ext","vendor","product"};
         while(fgets(line,sizeof line,in)){
+            if(!strchr(line,'\n')&&!feof(in))fail9("oversize fstab line");
+            if(stock_firmware(line)){
+                REQUIRE(!firmware);
+                firmware=1;
+                REQUIRE(fputs("/dev/block/bootdevice/by-name/modem /vendor/firmware_mnt vfat ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait,slotselect\n",out)>=0);
+                continue;
+            }
             if(sscanf(line,"%127s %127s",dev,mountpoint)!=2)continue;
             for(int i=0;i<4;i++)if(!strcmp(dev,parts[i])&&mountpoint[0]=='/'&&!strcmp(mountpoint+1,parts[i])){
                 fprintf(out,"%s /%s ext4 ro wait,slotselect,logical,first_stage_mount\n",dev,dev);
                 mask|=1u<<i;
             }
         }
-        fclose(in);REQUIRE(mask==15);
+        REQUIRE(!ferror(in));fclose(in);REQUIRE(mask==15);
+        notice(firmware?"stock firmware mount rule retained":"no exact stock firmware rule; skipped");
     }else fputs("# persist is not used for this RAM boot\n",out);
     REQUIRE(!fclose(out));
     REQUIRE(!mount(src,target,NULL,MS_BIND,NULL));
