@@ -27,7 +27,7 @@ def header(p, version):
         c=a+align(r)
         check(decompress(b[4096:4096+k])==read('kernel/artifacts/Image'),'kernel')
         check(b[a:a+r]==read('ramdisk.gz'),'ramdisk')
-        check(b[c:c+d]==read('kernel/artifacts/sm8150-google-flame.dtb'),'dtb')
+        check(b[c:c+d]==read('artifacts/probe.dtb'),'dtb')
         check(len(b)==c+align(d),'v2 size')
     print(p,len(b),'bytes checked')
 header('kit/1-loader.img',0)
