@@ -3,7 +3,12 @@
 #define _GNU_SOURCE
 #include <drm/drm.h>
 #include <drm/drm_fourcc.h>
+#ifdef FLAME_GBM
+#include <gbm.h>
+static struct gbm_device *device;
+#else
 #include <drm/msm_drm.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -43,6 +48,9 @@ struct pipe {
 struct buf {
     uint32_t source, imported, fb;
     int primefd;
+#ifdef FLAME_GBM
+    struct gbm_bo *bo;
+#endif
 };
 
 static int getprops(int fd, uint32_t obj, uint32_t type,
@@ -143,7 +151,28 @@ static int select_pipe(int fd, struct pipe *s) {
     errno=ENOENT; return -1;
 }
 
-static int prepare_buffer(int src, int kms, const struct pipe *s, struct buf *b, unsigned phase) {
+static int prepare_buffer(int src, int kms, struct pipe *s, struct buf *b, unsigned phase) {
+#ifdef FLAME_GBM
+    const uint64_t linear=DRM_FORMAT_MOD_LINEAR;
+    if (!device && !(device=gbm_create_device(src))) return -1;
+    if (s->format!=DRM_FORMAT_ABGR8888) { errno=ENOTSUP; return -1; }
+    b->bo=gbm_bo_create_with_modifiers(device,WIDTH,HEIGHT,s->format,&linear,1);
+    if (!b->bo) return -1;
+    uint32_t stride=gbm_bo_get_stride(b->bo);
+    if (gbm_bo_get_plane_count(b->bo)!=1 || gbm_bo_get_offset(b->bo,0)!=0 ||
+        gbm_bo_get_modifier(b->bo)!=linear || stride<WIDTH*4 || stride%4 ||
+        stride>UINT32_MAX/HEIGHT || (phase && s->pitch!=stride)) {
+        errno=EINVAL; return -1;
+    }
+    s->pitch=stride;
+    b->primefd=gbm_bo_get_fd(b->bo);
+    if (b->primefd<0) return -1;
+    const size_t bytes=(size_t)stride*HEIGHT;
+    off_t length=lseek(b->primefd,0,SEEK_END);
+    if (length<0 || lseek(b->primefd,0,SEEK_SET)<0) return -1;
+    if ((uint64_t)length<bytes) { errno=EINVAL; return -1; }
+    struct drm_prime_handle prime={.fd=b->primefd};
+#else
     struct drm_msm_gem_new n = {
         .size=(uint64_t)s->pitch * ALIGN(HEIGHT,64), .flags=MSM_BO_WC | MSM_BO_SCANOUT
     };
@@ -152,13 +181,15 @@ static int prepare_buffer(int src, int kms, const struct pipe *s, struct buf *b,
     struct drm_prime_handle prime = {.handle=n.handle, .flags=DRM_CLOEXEC|DRM_RDWR, .fd=-1};
     if (xioctl(src,DRM_IOCTL_PRIME_HANDLE_TO_FD,&prime)<0) return -1;
     b->primefd=prime.fd;
+    const size_t bytes=n.size;
+#endif
     const uint32_t warm = s->format==DRM_FORMAT_ABGR8888 ? 0xff3060e0u : 0xffe06030u;
     const uint32_t cool = s->format==DRM_FORMAT_ABGR8888 ? 0xffdda020u : 0xff20a0ddu;
-    uint32_t *pixels=mmap(NULL,n.size,PROT_READ|PROT_WRITE,MAP_SHARED,prime.fd,0);
+    uint32_t *pixels=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,prime.fd,0);
     if (pixels==MAP_FAILED) return -1;
     struct dma_buf_sync sync={.flags=DMA_BUF_SYNC_START|DMA_BUF_SYNC_WRITE};
     if (xioctl(prime.fd,DMA_BUF_IOCTL_SYNC,&sync)<0) {
-        int saved=errno; munmap(pixels,n.size); errno=saved; return -1;
+        int saved=errno; munmap(pixels,bytes); errno=saved; return -1;
     }
     for (uint32_t y=0;y<HEIGHT;y++)
         for (uint32_t x=0;x<WIDTH;x++)
@@ -166,7 +197,7 @@ static int prepare_buffer(int src, int kms, const struct pipe *s, struct buf *b,
     sync.flags=DMA_BUF_SYNC_END|DMA_BUF_SYNC_WRITE;
     int rc=xioctl(prime.fd,DMA_BUF_IOCTL_SYNC,&sync);
     int saved=errno;
-    if (munmap(pixels,n.size)<0 && rc==0) { rc=-1; saved=errno; }
+    if (munmap(pixels,bytes)<0 && rc==0) { rc=-1; saved=errno; }
     if (rc<0) { errno=saved; return -1; }
     prime = (struct drm_prime_handle){.fd=b->primefd};
     if (xioctl(kms,DRM_IOCTL_PRIME_FD_TO_HANDLE,&prime)<0) return -1;
@@ -216,6 +247,9 @@ static void free_buf(int src, int kms, struct buf *b) {
         struct drm_gem_close p={.handle=b->imported}; xioctl(kms,DRM_IOCTL_GEM_CLOSE,&p);
     }
     if (b->primefd>=0) close(b->primefd);
+#ifdef FLAME_GBM
+    if (b->bo) gbm_bo_destroy(b->bo);
+#endif
     if (b->source) {
         struct drm_gem_close p={.handle=b->source}; xioctl(src,DRM_IOCTL_GEM_CLOSE,&p);
     }
@@ -263,12 +297,12 @@ int main(int argc, char **argv) {
     error="find already active simpledrm route and required CRTC/plane properties";
     if (select_pipe(kms,&s)<0) goto out;
     for (unsigned i=0;i<2;i++) {
-        error="allocate fresh MSM WC linear buffer, mmap/write, export, import, ADDFB2";
+        error="allocate fresh MSM linear buffer, mmap/write, export, import, ADDFB2";
         if (prepare_buffer(src,kms,&s,&b[i],i)<0) goto out;
         error="atomic TEST_ONLY (requires available DRM master; no output was changed)";
         if (atom(kms,&s,b[i].fb,DRM_MODE_ATOMIC_TEST_ONLY,NULL)<0) goto out;
     }
-    printf("TEST_ONLY passed twice: MSM WC -> simpledrm PRIME, linear 0x%08" PRIx32
+    printf("TEST_ONLY passed twice: MSM -> simpledrm PRIME, linear 0x%08" PRIx32
            " pitch=%" PRIu32 "; IN_FENCE_FD present but no GPU producer fence tested; "
            "no physical presentation yet\n",s.format,s.pitch);
     if (s.format!=DRM_FORMAT_ABGR8888)
@@ -299,6 +333,9 @@ out:
         ret=1;
     }
     for (unsigned i=0;i<2;i++) free_buf(src,kms,&b[i]);
+#ifdef FLAME_GBM
+    if (device) gbm_device_destroy(device);
+#endif
     if (src>=0) close(src);
     if (kms>=0) close(kms);
     return ret;
