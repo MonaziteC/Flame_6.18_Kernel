@@ -6,6 +6,7 @@ timeout 200 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -smp 2 -m 1
   -device qemu-xhci,id=xhci -drive if=none,id=disk,file=scratch.raw,format=raw -device usb-storage,bus=xhci.0,drive=disk \
   -kernel kernel/artifacts/Image -initrd ramdisk.gz -append 'console=ttyAMA0 rdinit=/init msm.separate_gpu_kms=1 panic=2' 2>&1 | tee serial.txt
 grep -F 'FLAME-PROBE PID1_READY' serial.txt
-grep -F 'V9 PID1 exec /system/bin/init selinux_setup' serial.txt
-grep -F 'V9 CI PID1 HANDOFF OK' serial.txt
+grep -F 'search=explicit exit=0' serial.txt
+grep -F 'V10 PID1 exec /system/bin/init selinux_setup' serial.txt
+grep -F 'V10 CI PID1 HANDOFF OK' serial.txt
 sha256sum -c scratch.sha

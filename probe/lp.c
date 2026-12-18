@@ -224,6 +224,6 @@ static int prepare(void){
 int main(void){
     if(getpid()!=1)return 1;
     int rc=prepare();
-    dprintf(open("/dev/kmsg",O_WRONLY),"<3>V9 mount failure %d %s\n",rc,report);
+    dprintf(open("/dev/kmsg",O_WRONLY),"<3>V10 mount failure %d %s\n",rc,report);
     sleep(6);reboot(RB_AUTOBOOT);return 1;
 }

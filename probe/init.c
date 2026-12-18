@@ -81,26 +81,76 @@ static int load_module(const char *name) {
     return err;
 }
 
+static int wanted(const char *s){
+    const char *keys[]={"V10 ","V9 ","FLAME-PROBE","init: ","linker: ","SELinux: ","apexd: ","CANNOT LINK","Attempted to kill init","Kernel panic","Fatal signal","SIGABRT","avc:  denied","reboot: ","init[1]","Bionic","libc: ","Watchdog","watchdog: ","[pid: 1]",NULL};
+    const char *skip[]={"serialno","bootconfig","command line","cmdline","password","token=","androidboot.","/data/user/",NULL};
+    for(int i=0;skip[i];i++)if(strstr(s,skip[i]))return 0;
+    for(int i=0;keys[i];i++)if(strstr(s,keys[i]))return 1;
+    return 0;
+}
+static void previous(int serial){
+    if(mkdir("/previous",0700)&&errno!=EEXIST)return;
+    if(mount("pstore","/previous","pstore",MS_RDONLY|MS_NOSUID|MS_NOEXEC|MS_NODEV,NULL))return;
+    glob_t g={0};
+    if(!glob("/previous/*-ramoops-*",0,NULL,&g)){
+        for(size_t i=0;i<g.gl_pathc;i++){
+            const char *path=g.gl_pathv[i];
+            if(!strstr(path,"/console-")&&!strstr(path,"/dmesg-"))continue;
+            int fd=open(path,O_RDONLY|O_NOFOLLOW);if(fd<0)continue;
+            static char b[300000];ssize_t n=read(fd,b,sizeof b-1);close(fd);
+            if(n<=0)continue;
+            b[n]=0;
+            char *mark=strstr(b,"PID1 exec /system/bin/init selinux_setup");
+            if(!mark)continue;
+            int count=0;
+            for(char *p=strtok(mark,"\n");p&&count<32;p=strtok(NULL,"\n")){
+                if(wanted(p)){dprintf(serial,"FLAME10 previous %.440s\r\n",p);count++;}
+            }
+        }
+    }
+    globfree(&g);umount("/previous");
+}
 static void relay(void){
     int k=open("/dev/kmsg",O_RDONLY|O_NONBLOCK);
     if(k<0)_exit(1);
-    int serial=-1;char buf[4096],last[500]="V9 preparing Android root";
-    for(int tick=0;tick<1800;tick++){
+    int serial=-1,old=0,stage=0;
+    char buf[4096],last[500]="V10 preparing Android root";
+    for(int tick=0;tick<9000;tick++){
         if(serial<0){
             serial=open("/dev/ttyGS0",O_RDWR|O_NONBLOCK|O_NOCTTY);
             if(serial>=0){struct termios t;if(!tcgetattr(serial,&t)){cfmakeraw(&t);tcsetattr(serial,TCSANOW,&t);}}
+        }
+        if(!old&&serial>=0&&tick>=35){previous(serial);old=1;}
+        if(stage<2){
+            char exe[256],args[256];
+            ssize_t n=readlink("/proc/1/exe",exe,sizeof exe-1);
+            if(n>0){
+                exe[n]=0;
+                if(strstr(exe,"/system/bin/init")){
+                    int fd=open("/proc/1/cmdline",O_RDONLY);ssize_t m=read(fd,args,sizeof args-1);close(fd);
+                    if(m>0){
+                        for(int a=0;a<m;a++)if(!args[a])args[a]=' ';
+                        args[m]=0;
+                        int next=strstr(args,"second_stage")?2:1;
+                        if(next>stage){
+                            stage=next;
+                            snprintf(last,sizeof last,"V10 observed PID1 /system/bin/init %s",stage==2?"second_stage":"exec");
+                            if(serial>=0)dprintf(serial,"FLAME10 %s\r\n",last);
+                        }
+                    }
+                }
+            }
         }
         for(int j=0;j<200;j++){
             ssize_t n=read(k,buf,sizeof buf-1);if(n<=0)break;
             buf[n]=0;char *s=strchr(buf,';');if(!s)continue;
             s++;s[strcspn(s,"\r\n")]=0;
-            if(!strstr(s,"FLAME-PROBE")&&!strstr(s,"V9 ")&&!strstr(s,"init: ")&&!strstr(s,"linker: ")&&!strstr(s,"SELinux: ")&&!strstr(s,"apexd: "))continue;
-            if(strstr(s,"serialno")||strstr(s,"bootconfig")||strstr(s,"command line")||strstr(s,"cmdline"))continue;
+            if(!wanted(s))continue;
             snprintf(last,sizeof last,"%.490s",s);
-            if(serial>=0&&dprintf(serial,"FLAME9 %s\r\n",last)<0){close(serial);serial=-1;}
+            if(serial>=0&&dprintf(serial,"FLAME10 %s\r\n",last)<0){close(serial);serial=-1;}
         }
-        if(serial>=0&&tick%10==0&&dprintf(serial,"FLAME9 last=%s\r\n",last)<0){close(serial);serial=-1;}
-        usleep(100000);
+        if(serial>=0&&tick%50==0&&dprintf(serial,"FLAME10 stage=%d last=%s\r\n",stage,last)<0){close(serial);serial=-1;}
+        usleep(20000);
     }
     _exit(0);
 }
@@ -138,12 +188,12 @@ int main(void) {
         if(stable>=4 && i>=7)break;
         sleep(1);
     }
-    if(stable<4){logline("V9 no stable read-only storage");stop();}
+    if(stable<4){logline("V10 no stable read-only storage");stop();}
     if(usb&&fork()==0)relay();
     const char *mods[]={"gpi","i2c-qcom-geni","max1720x_battery","qcom_tsens","spi-geni-qcom","qcom-cpufreq-hw","pm8941-pwrkey","rtc-pm8xxx","ftm5",NULL};
     for(int i=0;mods[i];i++)if(load_module(mods[i]))logline(mods[i]);
     if(guard()!=prev)stop();
-    logline("V9 storage protected, entering mount stage");
+    logline("V10 storage protected, entering mount stage");
     must(chdir("/"));
     execl("/mount-android","/mount-android",(char*)NULL);
     stop();

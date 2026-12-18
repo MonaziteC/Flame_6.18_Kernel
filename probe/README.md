@@ -1,4 +1,4 @@
-# Pixel 4 V9 / Android PID 1
+# Pixel 4 V10 / Android PID 1
 
 Experimental RAM boot for unlocked Pixel 4 (flame), active slot B, PixelOS 17. Extract next to fastboot.exe, start in stock bootloader fastboot and run
 
@@ -6,6 +6,8 @@ Experimental RAM boot for unlocked Pixel 4 (flame), active slot B, PixelOS 17. E
 
 No flash or slot switching. This boot tries the installed system's init with selinux_setup as PID 1. Temporary data and metadata are lost on restart. The stock system partition files are used read-only. This is a custom RAM boot and is outside normal stock boot verification. Use only your own trusted installation.
 
-No scheduled reboot after handoff. A failure may cause reboot, a blank screen or a hang. Hold power for about 30 seconds to force a restart if stuck or overheating. Do not leave unattended. USB may disconnect when Android takes over. The Windows capture timeout only ends logging. Review boot-v9-*.log for sensitive data before sharing.
+No scheduled reboot after handoff. A failure may cause reboot, a blank screen or a hang. Hold power for about 30 seconds to force a restart if stuck or overheating. Do not leave unattended. USB may disconnect when Android takes over. The Windows capture timeout only ends logging. Review boot-v10-*.log for sensitive data before sharing.
 
 The CI init fixture checks PID, arguments, mount flags, the temporary mount list and storage guard. It does not run Android. Original vendor graphics libraries may not work with the mainline DRM driver. No claim of working graphics, telephony, charger management or a working launcher.
+
+V10 forwards early stderr to the kernel log and tests the ELF interpreter before handoff. A previous line is a retained ramoops entry. Stage 0 means PID 1 was not observed by the reader, 1 means init was observed and 2 means its second_stage argument was seen. Silence does not prove a crash. A kernel panic can hold the screen for 30 seconds. Review the log before sharing.

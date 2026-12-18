@@ -6,10 +6,10 @@
 #include <time.h>
 #include <signal.h>
 static int journal;
-static void notice(const char *s){dprintf(journal,"<5>V9 %s\n",s);}
+static void notice(const char *s){dprintf(journal,"<5>V10 %s\n",s);}
 static _Noreturn void fail9(const char *where){
     int e=errno;
-    dprintf(journal,"<3>V9 stop %s errno=%d\n",where,e);
+    dprintf(journal,"<3>V10 stop %s errno=%d\n",where,e);
     sleep(8);reboot(RB_AUTOBOOT);_exit(1);
 }
 #define REQUIRE(x) do{if(!(x))fail9(#x);}while(0)
@@ -62,6 +62,47 @@ static void fstab9(const char *target,const char *src,int primary){
     REQUIRE(!mount(src,target,NULL,MS_BIND,NULL));
     REQUIRE(!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
 }
+// Check the actual ELF interpreter before replacing PID 1. Never execute
+// Android init as a normal child or skip its SELinux policy setup.
+static int linkcheck(const char *path,const char *libs){
+    int p[2]; REQUIRE(!pipe2(p,O_CLOEXEC));
+    pid_t child=fork();REQUIRE(child>=0);
+    if(!child){
+        alarm(6);
+        close(p[0]);
+        if(dup2(p[1],2)<0)_exit(125);
+        int nullfd=open("/dev/null",O_RDWR);
+        if(nullfd<0||dup2(nullfd,1)<0)_exit(125);
+        if(libs&&setenv("LD_LIBRARY_PATH",libs,1))_exit(125);
+        execl(path,path,"--list","/system/bin/init",(char*)NULL);
+        _exit(127);
+    }
+    close(p[1]);
+    char buf[481];ssize_t n;int lines=0;
+    while((n=read(p[0],buf,sizeof buf-1))>0){
+        buf[n]=0;
+        for(int i=0;i<n;i++)if(buf[i]=='\n'||buf[i]=='\r')buf[i]=' ';
+        if(lines++<6)dprintf(journal,"<3>V10 ld: %s\n",buf);
+    }
+    close(p[0]);int status;
+    REQUIRE(waitpid(child,&status,0)==child);
+    int rc=WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
+    dprintf(journal,"<4>V10 linker=%s search=%s exit=%d\n",path,libs?"explicit":"default",rc);
+    return rc==0;
+}
+static void stage10(const char *interp){
+    int copy=fcntl(journal,F_DUPFD_CLOEXEC,6);REQUIRE(copy>=0);journal=copy;
+    int fd=open("/dev/null",O_RDWR);REQUIRE(fd>=0);
+    REQUIRE(dup2(fd,0)==0&&dup2(journal,1)==1&&dup2(journal,2)==2);
+    if(fd>2)close(fd);
+    if(!*interp)return;
+    if(linkcheck(interp,NULL))return;
+    const char *libs="/system/lib64/bootstrap:/apex/com.android.runtime/lib64/bionic:/system/lib64:/apex/com.android.runtime/lib64:/system_ext/lib64";
+    if(linkcheck(interp,libs)){
+        REQUIRE(!setenv("LD_LIBRARY_PATH",libs,1));
+        notice("linker fallback selected");
+    }else notice("linker --list failed, retaining original interpreter search");
+}
 static _Noreturn void handoff9(void){
     journal=open("/dev/kmsg",O_WRONLY|O_CLOEXEC);
     REQUIRE(ready==15);
@@ -82,11 +123,12 @@ static _Noreturn void handoff9(void){
     int initfd=filein(root,"system/bin/init");REQUIRE(initfd>=0);
     Elf64_Ehdr eh;REQUIRE(read(initfd,&eh,sizeof eh)==sizeof eh);
     REQUIRE(eh.e_phnum<=256&&eh.e_phentsize==sizeof(Elf64_Phdr));
+    char interp[256]={0};
     for(int i=0;i<eh.e_phnum;i++){
         Elf64_Phdr ph;
         REQUIRE(pread(initfd,&ph,sizeof ph,eh.e_phoff+i*sizeof ph)==sizeof ph);
         if(ph.p_type!=PT_INTERP)continue;
-        char interp[256]={0};
+        REQUIRE(!interp[0]);
         REQUIRE(ph.p_filesz>0&&ph.p_filesz<sizeof interp);
         REQUIRE(pread(initfd,interp,ph.p_filesz,ph.p_offset)==(ssize_t)ph.p_filesz);
         int ld=filein(root,interp);
@@ -132,6 +174,8 @@ static _Noreturn void handoff9(void){
     REQUIRE(!setenv("ANDROID_DATA","/data",1));
     signal(SIGPIPE,SIG_DFL);
     block_guard();
+    stage10(interp);
+    usleep(350000);
     notice("PID1 exec /system/bin/init selinux_setup");
     execl("/system/bin/init","/system/bin/init","selinux_setup",(char*)NULL);
     fail9("exec PixelOS init");

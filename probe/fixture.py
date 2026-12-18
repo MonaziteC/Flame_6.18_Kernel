@@ -34,7 +34,11 @@ with open('scratch.raw','r+b') as disk:
         if i==1:d=d[:-1]+bytes([d[-1]^1])
         put(12288+i*65536,d)
     P('fixture/system/bin').mkdir(parents=True,exist_ok=True)
-    subprocess.run(['aarch64-linux-gnu-gcc','-static','-Os','-s','probe/fixture-tool.c','-o','fixture/system/bin/init'],check=True)
+    subprocess.run(['aarch64-linux-gnu-gcc','-Wl,--dynamic-linker=/system/bin/ld-linux-aarch64.so.1','-Os','-s','probe/fixture-tool.c','-o','fixture/system/bin/init'],check=True)
+    import shutil
+    P('fixture/system/lib64').mkdir()
+    shutil.copy('/usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1','fixture/system/bin/')
+    shutil.copy('/usr/aarch64-linux-gnu/lib/libc.so.6','fixture/system/lib64/')
     P('fixture/system/etc/init/hw').mkdir(parents=True)
     P('fixture/system/etc/init/hw/init.rc').write_text('# QEMU fixture')
     P('fixture/etc').mkdir()

@@ -76,6 +76,6 @@ jobs:
       - run: cp probe/Probe.ps1 kit/
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-6.18-V9-Android
+          name: Flame-6.18-V10-Android
           path: kit/
           retention-days: 30

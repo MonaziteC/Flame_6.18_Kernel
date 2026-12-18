@@ -62,7 +62,7 @@ if (-not $Boot) { Write-Host 'Check only. No image sent.'; return }
 $slotInfo = Read-Fastboot "-s $id getvar current-slot"
 if ($slotInfo -notmatch '(?m)current-slot:\s*([ab])\s*$') { throw 'Cannot confirm current slot.' }
 $slot = $Matches[1]
-if ($slot -ne 'b') { throw 'V9 needs active slot b. Stop and report slot. Do not switch.' }
+if ($slot -ne 'b') { throw 'V10 needs active slot b. Stop and report slot. Do not switch.' }
 Write-Host "Original active slot: $slot"
 $ports = @([System.IO.Ports.SerialPort]::GetPortNames())
 Save-UsbState 'Original fastboot'
@@ -85,9 +85,9 @@ if (-not $ready) {
     throw 'U-Boot not detected. Second image withheld. See usb.log.'
 }
 Save-UsbState 'U-Boot verified'
-Write-Host 'V9: PixelOS startup attempt. USB may disconnect. No scheduled reboot.'
+Write-Host 'V10: PixelOS startup attempt. USB may disconnect. No scheduled reboot. A panic may hold the screen for 30s.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
-$logfile = 'boot-v9-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
+$logfile = 'boot-v10-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
 Write-Host "Saving early boot messages to $logfile"
 $limit = (Get-Date).AddSeconds(92)
 $found = $false
@@ -118,14 +118,14 @@ while ((Get-Date) -lt $limit) {
         $serial.Open()
         while ((Get-Date) -lt $limit) {
             $msg = $serial.ReadLine().Trim()
-            if ($msg -match '^FLAME9 ') {
+            if ($msg -match '^FLAME10 ') {
                 $found = $true
                 $msg += " active_slot=$slot"
                 Write-Host $msg
                 Add-Content -Encoding ASCII -Path $logfile -Value $msg
             }
         }
-    } catch [System.TimeoutException] { continue } catch { if ($found) { break } } finally { $serial.Dispose() }
+    } catch [System.TimeoutException] { continue } catch { if ($found) { Start-Sleep -Milliseconds 300 } } finally { $serial.Dispose() }
 }
 if (-not $found) { throw 'No early serial output. Check the phone screen. Do not flash.' }
 Write-Host 'Early capture ended. Check the phone screen for Android startup.'
