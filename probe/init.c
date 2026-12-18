@@ -77,7 +77,7 @@ static int load_module(const char *name) {
     if(fd<0) return errno;
     char args[48]={0};
     int port=-1;
-    if(!strcmp(name,"boot_watch")){
+    if(statefile[0] && !strcmp(name,"boot_watch")){
         port=open("/dev/ttyGS0",O_WRONLY|O_NONBLOCK|O_NOCTTY|O_CLOEXEC);
         snprintf(args,sizeof args,"serialfd=%d",port);
     }
