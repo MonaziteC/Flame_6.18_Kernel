@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 mkdir -p work evidence
+cp "$NDK/source.properties" evidence/
 cd work
 curl -fLsS --retry 3 https://archive.mesa3d.org/mesa-26.1.0.tar.xz -o mesa.tar.xz
 curl -fLsS --retry 3 https://dri.freedesktop.org/libdrm/libdrm-2.4.131.tar.xz -o drm.tar.xz
