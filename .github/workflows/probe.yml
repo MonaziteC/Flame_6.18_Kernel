@@ -27,6 +27,12 @@ jobs:
           $errors = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile("$PWD/probe/Probe.ps1",[ref]$null,[ref]$errors)
           if ($errors) { throw "$errors" }
+      - name: Validate recovery helper
+        shell: pwsh
+        run: |
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile("$PWD/probe/LastBoot.ps1",[ref]$null,[ref]$errors)
+          if ($errors) { throw "$errors" }
       - name: Wait for pinned kernel build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -73,9 +79,9 @@ jobs:
           name: virtual-arm64-log
           path: serial.txt
           if-no-files-found: ignore
-      - run: cp probe/Probe.ps1 kit/
+      - run: cp probe/Probe.ps1 probe/LastBoot.ps1 kit/
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-6.18-V10-Android
+          name: Flame-6.18-V11-Android
           path: kit/
           retention-days: 30

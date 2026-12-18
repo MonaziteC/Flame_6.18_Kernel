@@ -21,8 +21,9 @@ int main(int argc,char **argv){
     struct statvfs v;
     if(statvfs("/system",&v)||!(v.f_flag&ST_RDONLY)||statvfs("/vendor",&v)||!(v.f_flag&ST_RDONLY))return 4;
     if(ioctl(-1,BLKROSET,NULL)!=-1||errno!=EPERM)return 5;
-    if(access("/lib/firmware/qcom/a640_gmu.bin",R_OK))return 6;
-    dprintf(log,"<4>V10 CI PID1 HANDOFF OK\n");
+    if(access("/mnt/firmware/qcom/a640_gmu.bin",R_OK))return 6;
+    if(statvfs("/",&v)||!(v.f_flag&ST_RDONLY))return 8;
+    dprintf(log,"<4>V11 CI PID1 HANDOFF OK\n");
     reboot(RB_AUTOBOOT);
     return 7;
 }

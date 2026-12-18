@@ -6,10 +6,10 @@
 #include <time.h>
 #include <signal.h>
 static int journal;
-static void notice(const char *s){dprintf(journal,"<5>V10 %s\n",s);}
+static void notice(const char *s){dprintf(journal,"<5>V11 %s\n",s);}
 static _Noreturn void fail9(const char *where){
     int e=errno;
-    dprintf(journal,"<3>V10 stop %s errno=%d\n",where,e);
+    dprintf(journal,"<3>V11 stop %s errno=%d\n",where,e);
     sleep(8);reboot(RB_AUTOBOOT);_exit(1);
 }
 #define REQUIRE(x) do{if(!(x))fail9(#x);}while(0)
@@ -82,12 +82,12 @@ static int linkcheck(const char *path,const char *libs){
     while((n=read(p[0],buf,sizeof buf-1))>0){
         buf[n]=0;
         for(int i=0;i<n;i++)if(buf[i]=='\n'||buf[i]=='\r')buf[i]=' ';
-        if(lines++<6)dprintf(journal,"<3>V10 ld: %s\n",buf);
+        if(lines++<6)dprintf(journal,"<3>V11 ld: %s\n",buf);
     }
     close(p[0]);int status;
     REQUIRE(waitpid(child,&status,0)==child);
     int rc=WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
-    dprintf(journal,"<4>V10 linker=%s search=%s exit=%d\n",path,libs?"explicit":"default",rc);
+    dprintf(journal,"<4>V11 linker=%s search=%s exit=%d\n",path,libs?"explicit":"default",rc);
     return rc==0;
 }
 static void stage10(const char *interp){
@@ -103,20 +103,43 @@ static void stage10(const char *interp){
         notice("linker fallback selected");
     }else notice("linker --list failed, retaining original interpreter search");
 }
+// Prefer PixelOS's labeled ext4 root. Keep the synthetic layout only for
+// images that have no Android root directories. All tests precede moving mounts.
+static int native_root(void){
+    const char *dirs[]={"system","system_ext","vendor","product","dev","proc","sys",
+        "data","metadata","mnt","apex","linkerconfig","debug_ramdisk",
+        "second_stage_resources",NULL};
+    struct stat st;
+    for(int i=0;dirs[i];++i){
+        char path[160];snprintf(path,sizeof path,"/sys7/%s",dirs[i]);
+        if(lstat(path,&st)||!S_ISDIR(st.st_mode)){
+            dprintf(journal,"<5>V11 no native mountpoint %s\n",dirs[i]);return 0;
+        }
+    }
+    if(lstat("/sys7/init",&st)||!S_ISLNK(st.st_mode))return 0;
+    for(int i=1;i<4;i++){
+        char path[160];snprintf(path,sizeof path,"/sys7/%s",dirs[i]);
+        REQUIRE(!mount(targets[i],path,NULL,MS_MOVE,NULL));
+    }
+    REQUIRE(!mount("/sys7","/android",NULL,MS_MOVE,NULL));
+    notice("using PixelOS system-as-root");
+    return 1;
+}
 static _Noreturn void handoff9(void){
     journal=open("/dev/kmsg",O_WRONLY|O_CLOEXEC);
     REQUIRE(ready==15);
     struct stat st;
     int nested=!lstat("/sys7/system",&st)&&S_ISDIR(st.st_mode);
-    REQUIRE(!mount(nested?"/sys7/system":"/sys7","/android/system",NULL,MS_BIND,NULL));
+    int sar=nested&&native_root();
+    if(!sar)REQUIRE(!mount(nested?"/sys7/system":"/sys7","/android/system",NULL,MS_BIND,NULL));
     int root=open("/android",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     REQUIRE(root>=0&&inspect(root,"system/bin/init",1)&&inspect(root,"system/etc/init/hw/init.rc",0));
     int v=open("/android/vendor",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     int fw=stage_gpu(v);close(v);
-    if(!fw){
+    if(!fw&&!sar){
         directory("/android/lib");directory("/android/lib/firmware");
         REQUIRE(!mount("/lib/firmware","/android/lib/firmware",NULL,MS_BIND,NULL));
-    }else notice("vendor GPU firmware incomplete");
+    }else if(fw)notice("vendor GPU firmware incomplete");
     notice("system, system_ext, vendor, product mounted");
     // Android bootstrap binaries have a dedicated linker. Only pre-mount runtime
     // when the ELF interpreter needs the runtime APEX before apexd is running.
@@ -132,13 +155,14 @@ static _Noreturn void handoff9(void){
         REQUIRE(ph.p_filesz>0&&ph.p_filesz<sizeof interp);
         REQUIRE(pread(initfd,interp,ph.p_filesz,ph.p_offset)==(ssize_t)ph.p_filesz);
         int ld=filein(root,interp);
-        if(ld<0){apex7(root,"runtime");ld=filein(root,interp);}
+        if(ld<0){if(sar)ram("/android/apex","mode=0755,size=8m");apex7(root,"runtime");ld=filein(root,interp);}
         REQUIRE(ld>=0);close(ld);
     }
     close(initfd);close(root);
     fstab9("/android/vendor/etc/fstab.sm8150","/ram.fstab",1);
     fstab9("/android/vendor/etc/fstab.persist","/ram.persist",0);
     REQUIRE(!chdir("/android"));
+    if(!sar){
     const char *dirs[]={"bootstrap-apex","config","storage","odm","system_dlkm","vendor_dlkm","odm_dlkm","first_stage_ramdisk","postinstall","data_mirror","cache","mnt","metadata","debug_ramdisk","second_stage_resources","acct","linkerconfig","sys","proc","dev","data","apex","tmp","mnt_extra",NULL};
     for(int i=0;dirs[i];i++)directory(dirs[i]);
     REQUIRE(!symlink("/system/bin/init","init"));
@@ -148,10 +172,15 @@ static _Noreturn void handoff9(void){
     REQUIRE(!symlink("/sys/kernel/debug","d"));
     REQUIRE(!symlink("/storage/self/primary","sdcard"));
     REQUIRE(!symlink("/system/etc/init/hw/init.rc","init.rc"));
+    }
     ram("data","mode=0771,uid=1000,gid=1000,size=1536m");
     ram("metadata","mode=0700,size=32m");
     ram("mnt","mode=0755,size=128m");
     directory("mnt/vendor");directory("mnt/product");directory("mnt/vendor/persist");
+    if(!fw){
+        directory("mnt/firmware");
+        REQUIRE(!mount("/lib/firmware","mnt/firmware",NULL,MS_BIND,NULL));
+    }
     ram("debug_ramdisk","mode=0755,size=16m");
     ram("second_stage_resources","mode=0755,size=64m");
     REQUIRE(!mount("tmpfs","dev","tmpfs",MS_NOSUID,"mode=0755,size=128m"));

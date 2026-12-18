@@ -35,6 +35,9 @@ with open('scratch.raw','r+b') as disk:
         put(12288+i*65536,d)
     P('fixture/system/bin').mkdir(parents=True,exist_ok=True)
     subprocess.run(['aarch64-linux-gnu-gcc','-Wl,--dynamic-linker=/system/bin/ld-linux-aarch64.so.1','-Os','-s','probe/fixture-tool.c','-o','fixture/system/bin/init'],check=True)
+    for d in "system_ext vendor product dev proc sys data metadata mnt apex linkerconfig debug_ramdisk second_stage_resources".split():
+        P("fixture",d).mkdir()
+    P("fixture/init").symlink_to("/system/bin/init")
     import shutil
     P('fixture/system/lib64').mkdir()
     shutil.copy('/usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1','fixture/system/bin/')
