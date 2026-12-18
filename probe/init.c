@@ -89,7 +89,7 @@ static int load_module(const char *name) {
 }
 
 static int wanted(const char *s){
-    const char *keys[]={"V16 ","V13 ","V12 ","V11 ","V10 ","V9 ","FLAME-PROBE","init: ","linker: ","SELinux: ","apexd: ","CANNOT LINK","Attempted to kill init","Kernel panic","Fatal signal","SIGABRT","avc:  denied","reboot: ","init[1]","Bionic","libc: ","Watchdog","watchdog: ","[pid: 1]",NULL};
+    const char *keys[]={"V17 ","V13 ","V12 ","V11 ","V10 ","V9 ","FLAME-PROBE","init: ","linker: ","SELinux: ","apexd: ","CANNOT LINK","Attempted to kill init","Kernel panic","Fatal signal","SIGABRT","avc:  denied","reboot: ","init[1]","Bionic","libc: ","Watchdog","watchdog: ","[pid: 1]",NULL};
     const char *skip[]={"serialno","bootconfig","command line","cmdline","password","token=","androidboot.","/data/user/",NULL};
     for(int i=0;skip[i];i++)if(strstr(s,skip[i]))return 0;
     for(int i=0;keys[i];i++)if(strstr(s,keys[i]))return 1;
@@ -111,7 +111,7 @@ static void previous(int serial){
             if(!mark)continue;
             int count=0;
             for(char *p=strtok(mark,"\n");p&&count<32;p=strtok(NULL,"\n")){
-                if(wanted(p)){dprintf(serial,"FLAME16 previous %.440s\r\n",p);count++;}
+                if(wanted(p)){dprintf(serial,"FLAME17 previous %.440s\r\n",p);count++;}
             }
         }
     }
@@ -127,7 +127,7 @@ static void wdt_state(void){
         ssize_t n=read(fd,buf,sizeof buf-1);close(fd);
         if(n<=0)continue;
         buf[n]=0;buf[strcspn(buf,"\n")]=0;
-        snprintf(s,sizeof s,"V16 watchdog0 %s=%s",fields[i],buf);logline(s);
+        snprintf(s,sizeof s,"V17 watchdog0 %s=%s",fields[i],buf);logline(s);
     }
 }
 // No helper survives the handoff. Capture only the early first-stage log.
@@ -143,23 +143,23 @@ static void finish_console(int bound){
             ssize_t n=read(k,buf,sizeof buf-1);if(n<=0)break;
             buf[n]=0;char *s=strchr(buf,';');if(!s)continue;
             s++;s[strcspn(s,"\r\n")]=0;
-            if(wanted(s))dprintf(serial,"FLAME16 %.480s\r\n",s);
+            if(wanted(s))dprintf(serial,"FLAME17 %.480s\r\n",s);
         }
         if(k>=0)close(k);
-        dprintf(serial,"FLAME16 EARLY_END keeping CDC for Android startup\r\n");
+        dprintf(serial,"FLAME17 EARLY_END keeping CDC for Android startup\r\n");
         usleep(600000);close(serial);
     }
     if(bound){
         must(chdir("/"));
-        logline("V16 CDC retained");
+        logline("V17 CDC retained");
         return;
     }
     if(unlink("configs/c.1/acm.usb0")||rmdir("functions/acm.usb0")||
-       rmdir("configs/c.1")||rmdir("strings/0x409"))logline("V16 configfs cleanup incomplete");
+       rmdir("configs/c.1")||rmdir("strings/0x409"))logline("V17 configfs cleanup incomplete");
     must(chdir("/"));
-    if(rmdir("/sys/kernel/config/usb_gadget/flame"))logline("V16 gadget directory retained");
-    if(umount("/sys/kernel/config"))logline("V16 configfs mount retained");
-    logline("V16 early capture closed");
+    if(rmdir("/sys/kernel/config/usb_gadget/flame"))logline("V17 gadget directory retained");
+    if(umount("/sys/kernel/config"))logline("V17 configfs mount retained");
+    logline("V17 early capture closed");
 }
 int main(void) {
     if (getpid()!=1) return 1;
@@ -197,14 +197,15 @@ int main(void) {
         if(stable>=4 && i>=7)break;
         sleep(1);
     }
-    if(stable<4){logline("V16 no stable read-only storage");stop();}
+    if(stable<4){logline("V17 no stable read-only storage");stop();}
 
-    const char *mods[]={"gpi","i2c-qcom-geni","max1720x_battery","qcom_tsens","spi-geni-qcom","qcom-cpufreq-hw","pm8941-pwrkey","rtc-pm8xxx","ftm5",NULL};
+    const char *mods[]={"gpi","i2c-qcom-geni","max1720x_battery","qcom_tsens","spi-geni-qcom","citadel-spi","qcom-cpufreq-hw","pm8941-pwrkey","rtc-pm8xxx","ftm5",NULL};
     for(int i=0;mods[i];i++)if(load_module(mods[i]))logline(mods[i]);
+    logline(access("/sys/class/citadel/citadel0",F_OK)?"V17 citadel0 pending":"V17 citadel0 present");
     if(guard()!=prev)stop();
     wdt_state();
-    logline("V16 storage protected, entering mount stage");
-    if(load_module("boot_watch"))logline("V16 observer unavailable");
+    logline("V17 storage protected, entering mount stage");
+    if(load_module("boot_watch"))logline("V17 observer unavailable");
     finish_console(usb);
     sleep(3);
     execl("/mount-android","/mount-android",(char*)NULL);

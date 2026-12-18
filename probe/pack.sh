@@ -12,9 +12,12 @@ for addr in 2400000 4080000 8300000 17300000; do
   test "$(fdtget sm8150-google-flame.dtb /soc@0/remoteproc@$addr status)" = disabled
 done
 cd ../..
+for addr in 2400000 4080000 8300000 17300000; do test "$(fdtget artifacts/probe.dtb /soc@0/remoteproc@$addr status)" = disabled; done
 (cd drivers && sha256sum -c SHA256SUMS)
 mkdir -p root/drivers
 cp drivers/*.ko root/drivers/
+test -s root/drivers/citadel-spi.ko
+test "$(fdtget artifacts/probe.dtb /soc@0/geniqup@8c0000/spi@898000/citadel@0 compatible)" = google,citadel
 
 aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -static -s probe/init.c -o root/init
 curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.c -o sha256.c
@@ -33,7 +36,7 @@ aarch64-linux-gnu-readelf -h root/init | grep AArch64
 (cd root && find . -print0 | sort -z | cpio --null -o -H newc --owner=0:0) | gzip -9n > ramdisk.gz
 gzip -9n -c kernel/artifacts/Image > Image.gz
 cp stage1/1-loader.img kit/
-python3 mkbootimg/mkbootimg.py --header_version 2 --base 0x10000000 --kernel_offset 0x8000 --ramdisk_offset 0x1000000 --dtb_offset 0x1f00000 --pagesize 4096 --kernel Image.gz --ramdisk ramdisk.gz --dtb kernel/artifacts/sm8150-google-flame.dtb --cmdline 'console=tty0 loglevel=7 firmware_class.path=/mnt/firmware printk.devkmsg=on androidboot.hardware=sm8150 androidboot.hardware.platform=sm8150 androidboot.slot_suffix=_b androidboot.boot_devices=soc@0/1d84000.ufshc androidboot.mode=normal androidboot.memcg=1 loop.max_part=7 rdinit=/init msm.separate_gpu_kms=1 clk_ignore_unused pd_ignore_unused fw_devlink=permissive panic=30' -o kit/2-ram.img
+python3 mkbootimg/mkbootimg.py --header_version 2 --base 0x10000000 --kernel_offset 0x8000 --ramdisk_offset 0x1000000 --dtb_offset 0x1f00000 --pagesize 4096 --kernel Image.gz --ramdisk ramdisk.gz --dtb artifacts/probe.dtb --cmdline 'console=tty0 loglevel=7 firmware_class.path=/mnt/firmware printk.devkmsg=on androidboot.hardware=sm8150 androidboot.hardware.platform=sm8150 androidboot.slot_suffix=_b androidboot.boot_devices=soc@0/1d84000.ufshc androidboot.mode=normal androidboot.memcg=1 loop.max_part=7 rdinit=/init msm.separate_gpu_kms=1 clk_ignore_unused pd_ignore_unused fw_devlink=permissive panic=30' -o kit/2-ram.img
 python3 probe/verify.py
 cp probe/README.md kit/
 (cd kit && sha256sum *.img > SHA256SUMS)

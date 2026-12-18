@@ -9,7 +9,9 @@ git init -q common
 git -C common fetch --depth=1 https://android.googlesource.com/kernel/common "$rev"
 git -C common checkout --detach FETCH_HEAD
 mkdir -p out artifacts ext/{dma/qcom,thermal/qcom} drivers
+cat probe/citadel.dtsi >> dts/sm8150-google-flame.dts
 bash scripts/board.sh
+cp probe/citadel{.h,-spi.c} ext/
 cp "$k/flame.config" out/.config
 build() { make -C common ARCH=arm64 LLVM=1 O="$root/out" -j4 "$@"; }
 build olddefconfig
@@ -42,12 +44,12 @@ sed -i 's/^obj-$(CONFIG_TOUCHSCREEN_STM_FTS_DOWNSTREAM)/obj-m/' ext/fts/Makefile
 printf '\nccflags-y += -DCONFIG_TOUCHSCREEN_STM_FTS_DOWNSTREAM_SPI=1 -Wno-error\n' >> ext/fts/Makefile
 cp probe/boot_watch.c ext/
 cat > ext/Makefile <<'EOF'
-obj-m := boot_watch.o fts/ qcom-cpufreq-hw.o pm8941-pwrkey.o rtc-pm8xxx.o dma/qcom/gpi.o spi-geni-qcom.o i2c-qcom-geni.o max1720x_battery.o qcom_tsens.o
+obj-m := citadel-spi.o boot_watch.o fts/ qcom-cpufreq-hw.o pm8941-pwrkey.o rtc-pm8xxx.o dma/qcom/gpi.o spi-geni-qcom.o i2c-qcom-geni.o max1720x_battery.o qcom_tsens.o
 qcom_tsens-y := thermal/qcom/tsens.o thermal/qcom/tsens-v2.o thermal/qcom/tsens-v1.o thermal/qcom/tsens-v0_1.o thermal/qcom/tsens-8960.o
 EOF
 build M="$root/ext" modules
 find ext -name '*.ko' -exec cp {} drivers/ \;
-test "$(ls drivers/*.ko | wc -l)" -eq 10
+test "$(ls drivers/*.ko | wc -l)" -eq 11
 release=$(cat out/include/config/kernel.release)
 echo "Checking release $release"
 grep -aFq "Linux version $release " "$k/Image"

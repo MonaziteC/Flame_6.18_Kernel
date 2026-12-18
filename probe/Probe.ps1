@@ -62,7 +62,7 @@ if (-not $Boot) { Write-Host 'Check only. No image sent.'; return }
 $slotInfo = Read-Fastboot "-s $id getvar current-slot"
 if ($slotInfo -notmatch '(?m)current-slot:\s*([ab])\s*$') { throw 'Cannot confirm current slot.' }
 $slot = $Matches[1]
-if ($slot -ne 'b') { throw 'V16 needs active slot b. Stop and report slot. Do not switch.' }
+if ($slot -ne 'b') { throw 'V17 needs active slot b. Stop and report slot. Do not switch.' }
 Write-Host "Original active slot: $slot"
 $ports = @([System.IO.Ports.SerialPort]::GetPortNames())
 Save-UsbState 'Original fastboot'
@@ -85,9 +85,9 @@ if (-not $ready) {
     throw 'U-Boot not detected. Second image withheld. See usb.log.'
 }
 Save-UsbState 'U-Boot verified'
-Write-Host 'V16: PixelOS startup attempt. USB may disconnect. No scheduled reboot. A panic may hold the screen for 30s.'
+Write-Host 'V17: PixelOS startup attempt. USB may disconnect. No scheduled reboot. A panic may hold the screen for 30s.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
-$logfile = 'boot-v16-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
+$logfile = 'boot-v17-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
 Write-Host "Saving boot messages to $logfile"
 $limit = (Get-Date).AddSeconds(315)
 $found = $false
@@ -125,12 +125,12 @@ while ((Get-Date) -lt $limit) {
         $serial.Open()
         while ((Get-Date) -lt $limit) {
             $msg = $serial.ReadLine().Trim()
-            if ($msg -match '^FLAME16 ') {
+            if ($msg -match '^FLAME17 ') {
                 $found = $true
                 $last = Get-Date
                 $writer.WriteLine($msg)
-                if ($msg -match 'LIVE .*V16 PID1 exec') { $live=$true }
-                if ($msg -match 'V16 t=|V16 cause|EARLY_END|PID1 exec|restart request') { Write-Host $msg }
+                if ($msg -match 'LIVE .*V17 PID1 exec') { $live=$true }
+                if ($msg -match 'V17 t=|V17 cause|EARLY_END|PID1 exec|restart request') { Write-Host $msg }
             }
         }
     } catch [System.TimeoutException] { continue } catch { if ($found) { Start-Sleep -Milliseconds 300 } } finally { $serial.Dispose() }

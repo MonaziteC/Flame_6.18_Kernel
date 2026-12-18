@@ -22,7 +22,7 @@ static void stream(struct work_struct *work);
 static DECLARE_DELAYED_WORK(stream_work,stream);
 static bool selected(const char *s)
 {
-    static const char *const keys[]={"V16 ","init: ","apexd: ","vold: ","linker: ","Fatal signal","CANNOT LINK","avc:  denied","keymaster","citadel","surfaceflinger","zygote","Kernel panic","reboot: ","SELinux: ","keystore2","hwservicemanager: ","watchdog: "};
+    static const char *const keys[]={"V17 ","init: ","apexd: ","vold: ","linker: ","Fatal signal","CANNOT LINK","avc:  denied","keymaster","citadel","qsee","spi_geni","898000","surfaceflinger","zygote","Kernel panic","reboot: ","SELinux: ","keystore2","hwservicemanager: ","watchdog: "};
     static const char *const exclude[]={"serialno","password","androidboot.","token=","/data/user/","cmdline","bootconfig","imei","imsi","keyblob","credential","secret","Authorization","private_key"};
     unsigned int i;
     for(i=0;i<ARRAY_SIZE(exclude);i++)if(strstr(s,exclude[i]))return false;
@@ -45,12 +45,12 @@ static void stream(struct work_struct *work)
             raw[min_t(size_t,len,sizeof(raw)-1)]=0;
             if(!selected(raw))continue;
             raw[strcspn(raw,"\r\n")]=0;
-            total=scnprintf(out,sizeof(out),"FLAME16 LIVE %s\r\n",raw);
+            total=scnprintf(out,sizeof(out),"FLAME17 LIVE %s\r\n",raw);
             off=0;
         }
         n=kernel_write(port,out+off,total-off,NULL);
         if(n<=0){
-            if(++failures==100)pr_warn("V16 USB stream stalled err=%zd\n",n);
+            if(++failures==100)pr_warn("V17 USB stream stalled err=%zd\n",n);
             break;
         }
         failures=0;
@@ -71,7 +71,7 @@ static void reasons(void)
     if(!started){ kmsg_dump_rewind(&it); started=true; }
     while(!frozen && limit-- && kmsg_dump_get_line(&it,false,msg,sizeof(msg)-1,&len)){
         msg[min_t(size_t,len,sizeof(msg)-1)]=0;
-        if(strstr(msg,"V16 ")||strstr(msg,"serialno")||strstr(msg,"androidboot.")||
+        if(strstr(msg,"V17 ")||strstr(msg,"serialno")||strstr(msg,"androidboot.")||
            strstr(msg,"password")||strstr(msg,"token=")||strstr(msg,"/data/user/"))continue;
         if(!strstr(msg,"init: ")&&!strstr(msg,"apexd: ")&&!strstr(msg,"CANNOT LINK")&&!strstr(msg,"Fatal signal"))continue;
         frozen=strstr(msg,"shutdown_command")||strstr(msg,"Clear action queue")||
@@ -81,7 +81,7 @@ static void reasons(void)
         msg[strcspn(msg,"\r\n")]=0;
         strscpy(saved[n++%6],msg,sizeof(saved[0]));
     }
-    if(frozen)for(i=n>6?n-6:0;i<n;i++)pr_warn("V16 cause %s\n",saved[i%6]);
+    if(frozen)for(i=n>6?n-6:0;i<n;i++)pr_warn("V17 cause %s\n",saved[i%6]);
 }
 static void check_services(struct work_struct *work);
 static DECLARE_DELAYED_WORK(service_work,check_services);
@@ -102,7 +102,7 @@ static void check_services(struct work_struct *work)
             if(!strcmp(name,names[i]))pid[i]=task_pid_nr(task);
     }
     rcu_read_unlock();
-    pr_notice("V16 t=%llu ueventd=%d apexd=%d sm=%d sf=%d z64=%d z32=%d system_server=%d bootanim=%d\n",
+    pr_notice("V17 t=%llu ueventd=%d apexd=%d sm=%d sf=%d z64=%d z32=%d system_server=%d bootanim=%d\n",
               now,pid[0],pid[1],pid[2],pid[3],pid[4],pid[5],pid[6],pid[7]);
     if(now<240)schedule_delayed_work(&service_work,10*HZ);
 }
@@ -122,7 +122,7 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
     kmsg_dump_rewind(&iter);
     while(count++<32768 && kmsg_dump_get_line(&iter,false,line,sizeof(line)-1,&len)){
         line[min_t(size_t,len,sizeof(line)-1)]=0;
-        if(strstr(line,"V16 PID1 exec ")) handed=true;
+        if(strstr(line,"V17 PID1 exec ")) handed=true;
         if(!handed) continue;
         if(strstr(line,"init second stage started")) second=true;
         if(strstr(line,"Clear action queue and start shutdown")||strstr(line,"Reboot ending"))stopping=true;
@@ -135,19 +135,19 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
         line[strcspn(line,"\r\n")]=0;
         strscpy(history[n++%KEEP],line,sizeof(history[0]));
     }
-    pr_emerg("V16 restart request pid=%d task=%.16s uptime=%llu second_stage_seen=%d\n",
+    pr_emerg("V17 restart request pid=%d task=%.16s uptime=%llu second_stage_seen=%d\n",
              current->pid,current->comm,now,second);
     for(i=n>KEEP?n-KEEP:0;i<n;i++)
-        pr_emerg("V16 boot: %s\n",history[i%KEEP]);
+        pr_emerg("V17 boot: %s\n",history[i%KEEP]);
     if(handed && now<240 && (current->pid==1 || stopping)){
-        pr_emerg("V16 Android requested restart. Capture this screen now.\n");
+        pr_emerg("V17 Android requested restart. Capture this screen now.\n");
         msleep(10000);
     }
     return NOTIFY_DONE;
 }
 static int on_panic(struct notifier_block *nb,unsigned long event,void *arg)
 {
-    pr_emerg("V16 kernel panic pid=%d task=%.16s\n",current->pid,current->comm);
+    pr_emerg("V17 kernel panic pid=%d task=%.16s\n",current->pid,current->comm);
     return NOTIFY_DONE;
 }
 static struct notifier_block restart_nb={.notifier_call=on_restart,.priority=200};
@@ -159,14 +159,14 @@ static int __init boot_watch_init(void)
     err=atomic_notifier_chain_register(&panic_notifier_list,&panic_nb);
     if(err){unregister_reboot_notifier(&restart_nb);return err;}
     port=serialfd>=0?fget(serialfd):NULL;
-    if(!port)pr_notice("V16 serial unavailable\n");
+    if(!port)pr_notice("V17 serial unavailable\n");
     else {
         kmsg_dump_rewind(&cursor);
         schedule_delayed_work(&stream_work,HZ);
-        pr_notice("V16 serial stream armed\n");
+        pr_notice("V17 serial stream armed\n");
     }
     schedule_delayed_work(&service_work,2*HZ);
-    pr_notice("V16 reboot observer registered\n");
+    pr_notice("V17 reboot observer registered\n");
     return 0;
 }
 static void __exit boot_watch_exit(void)
