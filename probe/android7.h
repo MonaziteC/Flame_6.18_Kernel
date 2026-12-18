@@ -161,7 +161,14 @@ static void android7(void){
         for(int i=0;i<3;i++){
             struct binderfs_device d={0};strcpy(d.name,names[i]);
             char from[128],to[128];snprintf(from,sizeof from,"binderfs/%s",names[i]);snprintf(to,sizeof to,"/android/dev/%s",names[i]);
-            if(ioctl(ctl,BINDER_CTL_ADD,&d)||symlink(from,to))number7("binder_fail",errno);
+            if((ioctl(ctl,BINDER_CTL_ADD,&d)&&errno!=EEXIST)||symlink(from,to)){
+                number7("binder_fail",errno);continue;
+            }
+            int fd=open(to,O_RDWR|O_CLOEXEC);
+            struct binder_version v={0};
+            char key[48];snprintf(key,sizeof key,"ram_%s",names[i]);
+            number7(key,ioctl(fd,BINDER_VERSION,&v)?-errno:v.protocol_version);
+            close(fd);
         }
         close(ctl);
     }
