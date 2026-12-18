@@ -8,6 +8,7 @@ test "$rev" = 3dd93d5f1d922d5aa97103f2322c46b724c62e17
 git init -q common
 git -C common fetch --depth=1 https://android.googlesource.com/kernel/common "$rev"
 git -C common checkout --detach FETCH_HEAD
+git -C common apply "$root/research/graphics/0001-simpledrm-accept-android-linear-abgr8888.patch"
 mkdir -p out artifacts ext/{dma/qcom,thermal/qcom} drivers
 cat probe/citadel.dtsi >> dts/sm8150-google-flame.dts
 bash scripts/board.sh

@@ -105,7 +105,7 @@ static void wdt_state(void){
         ssize_t n=read(fd,buf,sizeof buf-1);close(fd);
         if(n<=0)continue;
         buf[n]=0;buf[strcspn(buf,"\n")]=0;
-        snprintf(s,sizeof s,"V17 watchdog0 %s=%s",fields[i],buf);logline(s);
+        snprintf(s,sizeof s,"V18 watchdog0 %s=%s",fields[i],buf);logline(s);
     }
 }
 // No helper survives the handoff. Capture only the early first-stage log.
@@ -125,11 +125,11 @@ static void finish_console(int bound){
     }
     if(bound)put("UDC","\n"); // configfs removes the gadget from the UDC
     if(unlink("configs/c.1/acm.usb0")||rmdir("functions/acm.usb0")||
-       rmdir("configs/c.1")||rmdir("strings/0x409"))logline("V17 configfs cleanup incomplete");
+       rmdir("configs/c.1")||rmdir("strings/0x409"))logline("V18 configfs cleanup incomplete");
     must(chdir("/"));
-    if(rmdir("/sys/kernel/config/usb_gadget/flame"))logline("V17 gadget directory retained");
-    if(umount("/sys/kernel/config"))logline("V17 configfs mount retained");
-    logline("V17 early capture closed");
+    if(rmdir("/sys/kernel/config/usb_gadget/flame"))logline("V18 gadget directory retained");
+    if(umount("/sys/kernel/config"))logline("V18 configfs mount retained");
+    logline("V18 early capture closed");
 }
 int main(void) {
     if (getpid()!=1) return 1;
@@ -168,15 +168,15 @@ int main(void) {
         if(stable>=4 && i>=7)break;
         sleep(1);
     }
-    if(stable<4){logline("V17 no stable read-only storage");stop();}
+    if(stable<4){logline("V18 no stable read-only storage");stop();}
 
     const char *mods[]={"gpi","i2c-qcom-geni","max1720x_battery","qcom_tsens","spi-geni-qcom","citadel-spi","qcom-cpufreq-hw","pm8941-pwrkey","rtc-pm8xxx","ftm5",NULL};
     for(int i=0;mods[i];i++)if(load_module(mods[i]))logline(mods[i]);
-    logline(access("/sys/class/citadel/citadel0",F_OK)?"V17 citadel0 pending":"V17 citadel0 present");
+    logline(access("/sys/class/citadel/citadel0",F_OK)?"V18 citadel0 pending":"V18 citadel0 present");
     if(guard()!=prev)stop();
     wdt_state();
-    logline("V17 storage protected, entering mount stage");
-    if(load_module("boot_watch"))logline("V17 observer unavailable");
+    logline("V18 storage protected, entering mount stage");
+    if(load_module("boot_watch"))logline("V18 observer unavailable");
     finish_console(usb);
     sleep(3);
     execl("/mount-android","/mount-android",(char*)NULL);

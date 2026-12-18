@@ -66,14 +66,14 @@ int main(int argc,char **argv){
         close(fd);
     }
     if(seen!=15)return 12;
-    dprintf(log,"<4>V17 CI DM NAMES OK\n");
+    dprintf(log,"<4>V18 CI DM NAMES OK\n");
     gid_t group;
     if(getgroups(1,&group)!=1||group!=3009||access("/dev/device-mapper",F_OK))return 9;
-    if(mount("none","/sys/fs/cgroup","cgroup2",MS_NODEV|MS_NOEXEC|MS_NOSUID,"memory_recursiveprot")){dprintf(log,"<3>V17 second mount: %m\n");return 10;}
+    if(mount("none","/sys/fs/cgroup","cgroup2",MS_NODEV|MS_NOEXEC|MS_NOSUID,"memory_recursiveprot")){dprintf(log,"<3>V18 second mount: %m\n");return 10;}
     if(check_group("system",0)||check_group("system",1000)||check_group("apps",10123))return 11;
-    dprintf(log,"<4>V17 CI CGROUP MIGRATION OK\n");
-    dprintf(log,"<4>init: V17 fixture reboot test\n");
-    dprintf(log,"<4>V17 CI PID1 HANDOFF OK\n");
+    dprintf(log,"<4>V18 CI CGROUP MIGRATION OK\n");
+    dprintf(log,"<4>init: V18 fixture reboot test\n");
+    dprintf(log,"<4>V18 CI PID1 HANDOFF OK\n");
     reboot(RB_AUTOBOOT);
     return 7;
 }
