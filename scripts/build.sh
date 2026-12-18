@@ -38,15 +38,15 @@ version=$(build -s --no-print-directory kernelversion)
 grep 'sm8150-' common/arch/arm64/boot/dts/qcom/Makefile > artifacts/boards.txt || true
 if grep -q 'sm8150-google-flame\.dtb' artifacts/boards.txt; then
   build qcom/sm8150-google-flame.dtb
-  test -s out/drivers/gpu/drm/sysfb/simpledrm.o
+  cp out/arch/arm64/boot/dts/qcom/sm8150-google-flame.dtb artifacts/
+fi
+bash scripts/check-dtb.sh artifacts/sm8150-google-flame.dtb
+build Image Image.lz4 modules
+test -s out/drivers/gpu/drm/sysfb/simpledrm.o
 test -s out/drivers/gpu/drm/drm_format_helper.o
 grep -Fx CONFIG_DRM_SIMPLEDRM=y out/.config
 grep -Fx CONFIG_DRM_MSM=y out/.config
 sha256sum out/drivers/gpu/drm/{sysfb/simpledrm,drm_format_helper}.o > artifacts/graphics-objects.sha256
-cp out/arch/arm64/boot/dts/qcom/sm8150-google-flame.dtb artifacts/
-fi
-bash scripts/check-dtb.sh artifacts/sm8150-google-flame.dtb
-build Image Image.lz4 modules
 cp out/arch/arm64/boot/{Image,Image.lz4} out/Module.symvers artifacts/
 find out -name '*.ko' -print0 | tar -czf artifacts/modules.tar.gz --null -T -
 (cd artifacts && sha256sum * > ../sums && mv ../sums SHA256SUMS)
