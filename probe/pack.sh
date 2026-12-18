@@ -19,7 +19,12 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/m
 curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.h -o sha256.h
 echo '4cbc93d30c28cee2a056d6f52cbce6e66ff9450f1d712ee4f59761b9b4486fad  sha256.c
 a946e621775fd8251624e77d19f25407c4b6074ab780027e5797b77c7acf79b5  sha256.h' | sha256sum -c -
-aarch64-linux-gnu-gcc -I. -Os -Wall -Wextra -Werror -static -s probe/lp.c sha256.c -o root/lp-read
+curl -fsSL --retry 3 https://zlib.net/fossils/zlib-1.3.1.tar.gz -o z.tgz
+echo '9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23  z.tgz' | sha256sum -c -
+mkdir ziplib
+tar -xzf z.tgz --strip-components=1 -C ziplib
+(cd ziplib && CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar ./configure --static && make -j4 libz.a)
+aarch64-linux-gnu-gcc -I. -Os -Wall -Wextra -Werror -static -s probe/lp.c sha256.c -Iziplib ziplib/libz.a -o root/lp-read
 ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
 echo "NDK $ndk"
 "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang" -Os -static -s probe/android-test.c -o root/android-test

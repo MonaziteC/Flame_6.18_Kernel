@@ -62,6 +62,7 @@ if (-not $Boot) { Write-Host 'Check only. No image sent.'; return }
 $slotInfo = Read-Fastboot "-s $id getvar current-slot"
 if ($slotInfo -notmatch '(?m)current-slot:\s*([ab])\s*$') { throw 'Cannot confirm current slot.' }
 $slot = $Matches[1]
+if ($slot -ne 'b') { throw 'V7 needs active slot b. Stop and report slot. Do not switch.' }
 Write-Host "Original active slot: $slot"
 $ports = @([System.IO.Ports.SerialPort]::GetPortNames())
 Save-UsbState 'Original fastboot'
@@ -84,9 +85,9 @@ if (-not $ready) {
     throw 'U-Boot not detected. Second image withheld. See usb.log.'
 }
 Save-UsbState 'U-Boot verified'
-Write-Host 'V6: After 15 seconds, swipe with two fingers, then tap Volume Up and Volume Down separately.'
+Write-Host 'V7: After 15 seconds, swipe with two fingers, then tap Volume Up and Volume Down separately.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
-$logfile = 'probe-v6-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
+$logfile = 'probe-v7-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
 Write-Host "Saving diagnostic samples to $logfile"
 $limit = (Get-Date).AddSeconds(145)
 $found = $false

@@ -34,7 +34,23 @@ with open('scratch.raw','r+b') as disk:
         if i==1:d=d[:-1]+bytes([d[-1]^1])
         put(12288+i*65536,d)
     P('fixture/system/bin').mkdir(parents=True,exist_ok=True)
-    P('fixture/system/bin/init').write_bytes(P('root/android-test').read_bytes())
+    import zipfile
+    subprocess.run(['aarch64-linux-gnu-gcc','-static','-Os','-s','probe/fixture-tool.c','-o','tool7'],check=True)
+    P('payload/bin').mkdir(parents=True)
+    for name in ('fixture/system/bin/init','fixture/system/bin/toybox','payload/bin/linker64','payload/bin/dalvikvm64'):
+        P(name).write_bytes(P('tool7').read_bytes())
+        P(name).chmod(0o755)
+    subprocess.run(['mkfs.ext4','-q','-F','-d','payload','runtime.img','5M'],check=True)
+    apex=P('fixture/system/apex')
+    apex.mkdir()
+    runtime=apex/'com.android.runtime.apex'
+    with zipfile.ZipFile(runtime,'w') as z:
+        info=zipfile.ZipInfo('apex_payload.img')
+        pad=4096-30-len(info.filename)-4
+        info.extra=pack('HH',0xcafe,pad)+bytes(pad)
+        z.writestr(info,P('runtime.img').read_bytes())
+    with zipfile.ZipFile(apex/'com.google.android.art.capex','w',zipfile.ZIP_DEFLATED) as z:
+        z.write(runtime,'original_apex')
     P('fixture/system/bin/linker64').symlink_to('/apex/com.android.runtime/bin/linker64')
     P('fixture/etc/vintf').mkdir(parents=True,exist_ok=True)
     P('fixture/etc/vintf/manifest.xml').write_text('<manifest/>')

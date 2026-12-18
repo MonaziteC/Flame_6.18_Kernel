@@ -65,6 +65,6 @@ jobs:
       - run: cp probe/Probe.ps1 kit/
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-6.18-RAM-Probe-v6
+          name: Flame-6.18-RAM-Probe-v7
           path: kit/
           retention-days: 30

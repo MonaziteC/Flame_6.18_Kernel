@@ -91,7 +91,7 @@ static int inspect(int dir,const char *path,int elf){
     }
     close(fd);return ok;
 }
-static char report[670]="lp=search";
+static char report[2050]="lp=search";
 static void add(const char *key,const char *value){
     size_t n=strlen(report);
     snprintf(report+n,sizeof report-n," %s=%s",key,value);
@@ -125,13 +125,17 @@ static void files(int dir,int index,char slot){
 }
 #define BUFSZ (256*1024)
 static byte request[BUFSZ] __attribute__((aligned(8)));
+#include "android7.h"
+static int enabled;
+static char dmname[32];
 static struct dm_ioctl *reset_dm(void){
     memset(request,0,sizeof request);
     struct dm_ioctl *d=(void*)request;
     d->version[0]=4; d->data_size=BUFSZ;d->data_start=sizeof *d;
-    strcpy(d->name,"flame6ro");return d;
+    strcpy(d->name,dmname);return d;
 }
 static int map_one(int ctl,dev_t dev,struct meta *m,byte *p,int index,char slot){
+    snprintf(dmname,sizeof dmname,"flame7%c%d",slot,index);
     uint32_t first=u32(p+40),num=u32(p+44);
     if(!num)return -ENODATA;
     if(first>=m->ne||num>m->ne-first||num>2048||(u32(p+36)&8))return -EINVAL;
@@ -159,20 +163,23 @@ static int map_one(int ctl,dev_t dev,struct meta *m,byte *p,int index,char slot)
     if(pread(fd,sb,sizeof sb,1024)!=sizeof sb){result=-EIO;goto done;}
     int ext=sb[56]==0x53&&sb[57]==0xef;
     if(!ext&&u32(sb)!=0xe0f5e1e2){result=-ENODEV;goto done;}
-    if(mount("/lp.block","/lp",ext?"ext4":"erofs",MS_RDONLY|MS_NODEV|MS_NOEXEC|MS_NOSUID,ext?"noload":NULL)){
+    if(mount("/lp.block","/lp",ext?"ext4":"erofs",MS_RDONLY|MS_NODEV|((enabled&&slot=='b')?0:MS_NOEXEC)|MS_NOSUID,ext?"noload":NULL)){
         result=-errno;goto done;
     }
     int dir=open("/lp",O_DIRECTORY|O_RDONLY);
     if(dir>=0){files(dir,index,slot);close(dir);}
     result=ext?1:2;
-    if(umount("/lp"))_exit(9);
+    if(enabled&&slot=='b'&&!mount("/lp",targets[index],NULL,MS_MOVE,NULL))ready|=1u<<index;
+    else if(umount("/lp"))_exit(9);
 done:
     if(fd>=0)close(fd);
     unlink("/lp.block");
-    if(ioctl(ctl,DM_DEV_REMOVE,reset_dm()))_exit(10);
+    d=reset_dm();d->flags=DM_DEFERRED_REMOVE;
+    if(ioctl(ctl,DM_DEV_REMOVE,d))_exit(10);
     return result;
 }
 int main(void){
+    enabled=setup7();
     int fd=find_super();
     if(fd<0){strcpy(report,"lp=no_ro_super");publish();return 1;}
     struct stat st;uint64_t bytes; byte g[4096];
@@ -211,5 +218,5 @@ int main(void){
             add(key,value);publish();
         }
     }
-    add("scan","done");publish();return 0;
+    add("scan","done");publish();android7();return 0;
 }

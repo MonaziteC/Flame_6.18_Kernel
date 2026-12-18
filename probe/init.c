@@ -292,7 +292,7 @@ static void poll_worker(int tick) {
 static pid_t runprobe(const char *path) {
     pid_t pid=fork();
     if(pid==0){
-        alarm(45);
+        alarm(80);
         execl(path,path,(char*)NULL);
         _exit(127);
     }
@@ -338,7 +338,7 @@ int main(void) {
     logline("PID1_READY");
     start_worker();
     pid_t lp=0,bio=0;
-    char scan[720]="lp=pending",android[128]="bionic=pending";
+    char scan[2090]="lp=pending",android[128]="bionic=pending";
     int wd=-1, usb=0, tty=-1, previous=-2;
     for (int i=0; i<120; ++i) {
         if (wd<0) wd=open("/dev/watchdog0", O_WRONLY|O_CLOEXEC);
@@ -359,11 +359,11 @@ int main(void) {
         usb_state(state,sizeof state);
         if (i%5==0 || i==1) {
             char summary[256];
-            snprintf(summary,sizeof summary,"v6 Linux %s | USB %s | sd=%d RO=%s | WDT=%s | reboot %ds",
+            snprintf(summary,sizeof summary,"v7 Linux %s | USB %s | sd=%d RO=%s | WDT=%s | reboot %ds",
                 u.release,state,count,count>0?"yes":"pending",wd>=0?"active":"missing",120-i);
             logline(summary);
             logline(last_sample);
-            logline(scan);logline(android);
+            logline(scan);if(strlen(scan)>800)logline(scan+800);if(strlen(scan)>1600)logline(scan+1600);logline(android);
             if (i>=10 && i<=60) logline("Try two-finger swipe, then tap Vol+ and Vol- once");
         }
         if (usb && tty<0) {
@@ -377,7 +377,7 @@ int main(void) {
             }
         }
         if (tty>=0) {
-            char msg[2560];
+            char msg[4000];
             int len=snprintf(msg,sizeof msg,"FLAME RAM kernel=%s usb=%s elapsed=%ds sd_nodes=%d ro=%s wdt=%s reboot_in=%ds %s %s %s\r\n",
                 u.release,state,i,count,count>0?"verified":"pending",wd>=0?"active":"missing",120-i,last_sample,scan,android);
             if (write(tty,msg,len)<0 && errno!=EAGAIN) {close(tty); tty=-1;}
