@@ -135,7 +135,8 @@ static struct dm_ioctl *reset_dm(void){
     strcpy(d->name,dmname);return d;
 }
 static int map_one(int ctl,dev_t dev,struct meta *m,byte *p,int index,char slot){
-    snprintf(dmname,sizeof dmname,"flame7%c%d",slot,index);
+    // Caller matched the exact LP name against the slot allowlist.
+    snprintf(dmname,sizeof dmname,"%.31s",(char*)p);
     uint32_t first=u32(p+40),num=u32(p+44);
     if(!num)return -ENODATA;
     if(first>=m->ne||num>m->ne-first||num>2048||(u32(p+36)&8))return -EINVAL;
@@ -174,6 +175,7 @@ static int map_one(int ctl,dev_t dev,struct meta *m,byte *p,int index,char slot)
 done:
     if(fd>=0)close(fd);
     unlink("/lp.block");
+    if(ready&(1u<<index))return result; // Android vold needs the active mapping.
     d=reset_dm();d->flags=DM_DEFERRED_REMOVE;
     if(ioctl(ctl,DM_DEV_REMOVE,d))_exit(10);
     return result;
@@ -227,3 +229,4 @@ int main(void){
     dprintf(open("/dev/kmsg",O_WRONLY),"<3>V10 mount failure %d %s\n",rc,report);
     sleep(6);reboot(RB_AUTOBOOT);return 1;
 }
+

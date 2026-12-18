@@ -45,13 +45,28 @@ int main(int argc,char **argv){
     if(ioctl(-1,BLKROSET,NULL)!=-1||errno!=EPERM)return 5;
     if(access("/mnt/firmware/qcom/a640_gmu.bin",R_OK))return 6;
     if(statvfs("/",&v)||!(v.f_flag&ST_RDONLY))return 8;
+    const char *names[]={"system_b","system_ext_b","vendor_b","product_b"};
+    unsigned seen=0;
+    for(int i=0;i<16;i++){
+        char path[96],name[64]={0};
+        snprintf(path,sizeof path,"/sys/block/dm-%d/dm/name",i);
+        int fd=open(path,O_RDONLY);
+        if(fd<0)continue;
+        if(read(fd,name,sizeof name-1)>0){
+            name[strcspn(name,"\n")]=0;
+            for(int j=0;j<4;j++)if(!strcmp(names[j],name))seen|=1u<<j;
+        }
+        close(fd);
+    }
+    if(seen!=15)return 12;
+    dprintf(log,"<4>V15 CI DM NAMES OK\n");
     gid_t group;
     if(getgroups(1,&group)!=1||group!=3009||access("/dev/device-mapper",F_OK))return 9;
-    if(mount("none","/sys/fs/cgroup","cgroup2",MS_NODEV|MS_NOEXEC|MS_NOSUID,"memory_recursiveprot")){dprintf(log,"<3>V14 second mount: %m\n");return 10;}
+    if(mount("none","/sys/fs/cgroup","cgroup2",MS_NODEV|MS_NOEXEC|MS_NOSUID,"memory_recursiveprot")){dprintf(log,"<3>V15 second mount: %m\n");return 10;}
     if(check_group("system",0)||check_group("system",1000)||check_group("apps",10123))return 11;
-    dprintf(log,"<4>V14 CI CGROUP MIGRATION OK\n");
-    dprintf(log,"<4>init: V14 fixture reboot test\n");
-    dprintf(log,"<4>V14 CI PID1 HANDOFF OK\n");
+    dprintf(log,"<4>V15 CI CGROUP MIGRATION OK\n");
+    dprintf(log,"<4>init: V15 fixture reboot test\n");
+    dprintf(log,"<4>V15 CI PID1 HANDOFF OK\n");
     reboot(RB_AUTOBOOT);
     return 7;
 }

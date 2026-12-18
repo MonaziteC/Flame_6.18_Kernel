@@ -12,6 +12,30 @@
 #include <linux/sched/signal.h>
 #include <linux/workqueue.h>
 
+static void reasons(void)
+{
+    static char msg[1024], saved[6][240];
+    static unsigned int n;
+    static bool frozen;
+    static struct kmsg_dump_iter it;
+    static bool started;
+    size_t len;
+    unsigned int i,limit=8192;
+    if(!started){ kmsg_dump_rewind(&it); started=true; }
+    while(!frozen && limit-- && kmsg_dump_get_line(&it,false,msg,sizeof(msg)-1,&len)){
+        msg[min_t(size_t,len,sizeof(msg)-1)]=0;
+        if(strstr(msg,"V15 ")||strstr(msg,"serialno")||strstr(msg,"androidboot.")||
+           strstr(msg,"password")||strstr(msg,"token=")||strstr(msg,"/data/user/"))continue;
+        if(!strstr(msg,"init: ")&&!strstr(msg,"apexd: ")&&!strstr(msg,"CANNOT LINK")&&!strstr(msg,"Fatal signal"))continue;
+        frozen=strstr(msg,"shutdown_command")||strstr(msg,"Clear action queue")||
+               strstr(msg,"Received sys.powerctl")||strstr(msg,"after shutdown");
+        if(!frozen&&!strstr(msg,"failed")&&!strstr(msg,"exited")&&!strstr(msg,"signal")&&
+           !strstr(msg,"reboot")&&!strstr(msg,"CANNOT LINK")&&!strstr(msg,"Fatal"))continue;
+        msg[strcspn(msg,"\r\n")]=0;
+        strscpy(saved[n++%6],msg,sizeof(saved[0]));
+    }
+    if(frozen)for(i=n>6?n-6:0;i<n;i++)pr_warn("V15 cause %s\n",saved[i%6]);
+}
 static void check_services(struct work_struct *work);
 static DECLARE_DELAYED_WORK(service_work,check_services);
 static void check_services(struct work_struct *work)
@@ -21,6 +45,7 @@ static void check_services(struct work_struct *work)
     int pid[ARRAY_SIZE(names)]={};
     unsigned int i;
     u64 now=ktime_get_seconds();
+    reasons();
     rcu_read_lock();
     for_each_process(task){
         char name[TASK_COMM_LEN];
@@ -30,7 +55,7 @@ static void check_services(struct work_struct *work)
             if(!strcmp(name,names[i]))pid[i]=task_pid_nr(task);
     }
     rcu_read_unlock();
-    pr_notice("V14 t=%llu ueventd=%d apexd=%d sm=%d sf=%d z64=%d z32=%d system_server=%d bootanim=%d\n",
+    pr_notice("V15 t=%llu ueventd=%d apexd=%d sm=%d sf=%d z64=%d z32=%d system_server=%d bootanim=%d\n",
               now,pid[0],pid[1],pid[2],pid[3],pid[4],pid[5],pid[6],pid[7]);
     if(now<240)schedule_delayed_work(&service_work,10*HZ);
 }
@@ -50,7 +75,7 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
     kmsg_dump_rewind(&iter);
     while(count++<32768 && kmsg_dump_get_line(&iter,false,line,sizeof(line)-1,&len)){
         line[min_t(size_t,len,sizeof(line)-1)]=0;
-        if(strstr(line,"V14 PID1 exec ")) handed=true;
+        if(strstr(line,"V15 PID1 exec ")) handed=true;
         if(!handed) continue;
         if(strstr(line,"init second stage started")) second=true;
         if(strstr(line,"Clear action queue and start shutdown")||strstr(line,"Reboot ending"))stopping=true;
@@ -63,19 +88,19 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
         line[strcspn(line,"\r\n")]=0;
         strscpy(history[n++%KEEP],line,sizeof(history[0]));
     }
-    pr_emerg("V14 restart request pid=%d task=%.16s uptime=%llu second_stage_seen=%d\n",
+    pr_emerg("V15 restart request pid=%d task=%.16s uptime=%llu second_stage_seen=%d\n",
              current->pid,current->comm,now,second);
     for(i=n>KEEP?n-KEEP:0;i<n;i++)
-        pr_emerg("V14 boot: %s\n",history[i%KEEP]);
+        pr_emerg("V15 boot: %s\n",history[i%KEEP]);
     if(handed && now<240 && (current->pid==1 || stopping)){
-        pr_emerg("V14 Android requested restart. Capture this screen now.\n");
+        pr_emerg("V15 Android requested restart. Capture this screen now.\n");
         msleep(10000);
     }
     return NOTIFY_DONE;
 }
 static int on_panic(struct notifier_block *nb,unsigned long event,void *arg)
 {
-    pr_emerg("V14 kernel panic pid=%d task=%.16s\n",current->pid,current->comm);
+    pr_emerg("V15 kernel panic pid=%d task=%.16s\n",current->pid,current->comm);
     return NOTIFY_DONE;
 }
 static struct notifier_block restart_nb={.notifier_call=on_restart,.priority=200};
@@ -87,7 +112,7 @@ static int __init boot_watch_init(void)
     err=atomic_notifier_chain_register(&panic_notifier_list,&panic_nb);
     if(err){unregister_reboot_notifier(&restart_nb);return err;}
     schedule_delayed_work(&service_work,2*HZ);
-    pr_notice("V14 reboot observer registered\n");
+    pr_notice("V15 reboot observer registered\n");
     return 0;
 }
 static void __exit boot_watch_exit(void)
