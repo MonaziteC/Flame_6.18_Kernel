@@ -1,8 +1,8 @@
-name: ACK 6.18 flame probe
+name: ACK 6.18 flame V18 graphics kernel
 on:
   push:
-    branches: [develop]
-    paths: ['configs/**', 'dts/**', 'scripts/**', 'patches/**', '.github/workflows/ack.yml']
+    branches: [develop, v18-handoff]
+    paths: ['research/graphics/0001-simpledrm-accept-android-linear-abgr8888.patch', 'configs/**', 'dts/**', 'scripts/**', 'patches/**', '.github/workflows/ack.yml']
 permissions:
   contents: read
 jobs:
