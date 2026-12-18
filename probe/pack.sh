@@ -16,6 +16,8 @@ for addr in 2400000 4080000 8300000 17300000; do test "$(fdtget artifacts/probe.
 (cd drivers && sha256sum -c SHA256SUMS)
 mkdir -p root/drivers
 cp drivers/*.ko root/drivers/
+rm root/drivers/{dummy_hcd,cdc-acm}.ko
+test -s root/drivers/flamelog.ko
 test -s root/drivers/citadel-spi.ko
 test "$(fdtget artifacts/probe.dtb /soc@0/geniqup@8c0000/spi@898000/citadel@0 compatible)" = google,citadel
 
@@ -40,3 +42,4 @@ python3 mkbootimg/mkbootimg.py --header_version 2 --base 0x10000000 --kernel_off
 python3 probe/verify.py
 cp probe/README.md kit/
 (cd kit && sha256sum *.img > SHA256SUMS)
+

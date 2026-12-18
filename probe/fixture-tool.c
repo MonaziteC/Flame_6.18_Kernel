@@ -1,6 +1,11 @@
 // CI only. This executable is never included in the phone images.
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <sys/sysmacros.h>
+#include <termios.h>
+#include <stdlib.h>
+static int loopback(int log);
+
 #include <string.h>
 #include <unistd.h>
 #include <sys/statfs.h>
@@ -66,14 +71,48 @@ int main(int argc,char **argv){
         close(fd);
     }
     if(seen!=15)return 12;
-    dprintf(log,"<4>V17 CI DM NAMES OK\n");
+    dprintf(log,"<4>V18 CI DM NAMES OK\n");
     gid_t group;
     if(getgroups(1,&group)!=1||group!=3009||access("/dev/device-mapper",F_OK))return 9;
-    if(mount("none","/sys/fs/cgroup","cgroup2",MS_NODEV|MS_NOEXEC|MS_NOSUID,"memory_recursiveprot")){dprintf(log,"<3>V17 second mount: %m\n");return 10;}
+    if(mount("none","/sys/fs/cgroup","cgroup2",MS_NODEV|MS_NOEXEC|MS_NOSUID,"memory_recursiveprot")){dprintf(log,"<3>V18 second mount: %m\n");return 10;}
     if(check_group("system",0)||check_group("system",1000)||check_group("apps",10123))return 11;
-    dprintf(log,"<4>V17 CI CGROUP MIGRATION OK\n");
-    dprintf(log,"<4>init: V17 fixture reboot test\n");
-    dprintf(log,"<4>V17 CI PID1 HANDOFF OK\n");
+    dprintf(log,"<4>V18 CI CGROUP MIGRATION OK\n");
+    dprintf(log,"<4>init: V18 fixture reboot test\n");
+    if(loopback(log))return 16;
+    dprintf(log,"<4>V18 CI PID1 HANDOFF OK\n");
     reboot(RB_AUTOBOOT);
     return 7;
+}
+
+
+static int loopback(int log){
+    FILE *dev=fopen("/sys/class/tty/ttyACM0/dev","r");
+    unsigned ma,mi;
+    if(!dev||fscanf(dev,"%u:%u",&ma,&mi)!=2)return 1;
+    fclose(dev);
+    if(mknod("/dev/testacm",S_IFCHR|0600,makedev(ma,mi)))return 2;
+    int fd=open("/dev/testacm",O_RDWR|O_NONBLOCK|O_NOCTTY);
+    struct termios t;
+    if(fd<0||tcgetattr(fd,&t))return 3;
+    cfmakeraw(&t);
+    if(tcsetattr(fd,TCSANOW,&t))return 4;
+    int bits=TIOCM_DTR;
+    ioctl(fd,TIOCMBIS,&bits);
+    dprintf(log,"<4>V18 token=CI_REDACTION_SENTINEL\n");
+    dprintf(log,"<4>V18 POST_HANDOFF_CANARY\n");
+    static char data[131072];
+    size_t n=0;
+    for(int i=0;i<200;i++){
+        ssize_t r=read(fd,data+n,sizeof data-1-n);
+        if(r>0)n+=r;
+        if(strstr(data,"POST_HANDOFF_CANARY")){
+            if(strstr(data,"CI_REDACTION_SENTINEL")||!strstr(data,"FLAME18 LIVE")||
+               !strstr(data,"V18 PID1 exec"))return 5;
+            close(fd);
+            dprintf(log,"<4>V18 CI CDC ROUNDTRIP OK\n");
+            return 0;
+        }
+        usleep(25000);
+    }
+    return 6;
 }

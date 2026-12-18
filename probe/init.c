@@ -75,48 +75,12 @@ static int load_module(const char *name) {
     snprintf(path,sizeof path,"/drivers/%s.ko",name);
     int fd=open(path,O_RDONLY|O_CLOEXEC);
     if(fd<0) return errno;
-    char args[48]={0};
-    int port=-1;
-    if(statefile[0] && !strcmp(name,"boot_watch")){
-        port=open("/dev/ttyGS0",O_WRONLY|O_NONBLOCK|O_NOCTTY|O_CLOEXEC);
-        snprintf(args,sizeof args,"serialfd=%d",port);
-    }
-    int rc=syscall(SYS_finit_module,fd,args,0);
+    int rc=syscall(SYS_finit_module,fd,"",0);
     int err=rc<0?errno:0;
-    if(port>=0)close(port);
     close(fd);
     return err;
 }
 
-static int wanted(const char *s){
-    const char *keys[]={"V17 ","V13 ","V12 ","V11 ","V10 ","V9 ","FLAME-PROBE","init: ","linker: ","SELinux: ","apexd: ","CANNOT LINK","Attempted to kill init","Kernel panic","Fatal signal","SIGABRT","avc:  denied","reboot: ","init[1]","Bionic","libc: ","Watchdog","watchdog: ","[pid: 1]",NULL};
-    const char *skip[]={"serialno","bootconfig","command line","cmdline","password","token=","androidboot.","/data/user/",NULL};
-    for(int i=0;skip[i];i++)if(strstr(s,skip[i]))return 0;
-    for(int i=0;keys[i];i++)if(strstr(s,keys[i]))return 1;
-    return 0;
-}
-static void previous(int serial){
-    if(mkdir("/previous",0700)&&errno!=EEXIST)return;
-    if(mount("pstore","/previous","pstore",MS_RDONLY|MS_NOSUID|MS_NOEXEC|MS_NODEV,NULL))return;
-    glob_t g={0};
-    if(!glob("/previous/*-ramoops-*",0,NULL,&g)){
-        for(size_t i=0;i<g.gl_pathc;i++){
-            const char *path=g.gl_pathv[i];
-            if(!strstr(path,"/console-")&&!strstr(path,"/dmesg-"))continue;
-            int fd=open(path,O_RDONLY|O_NOFOLLOW);if(fd<0)continue;
-            static char b[300000];ssize_t n=read(fd,b,sizeof b-1);close(fd);
-            if(n<=0)continue;
-            b[n]=0;
-            char *mark=strstr(b,"PID1 exec /system/bin/init selinux_setup");
-            if(!mark)continue;
-            int count=0;
-            for(char *p=strtok(mark,"\n");p&&count<32;p=strtok(NULL,"\n")){
-                if(wanted(p)){dprintf(serial,"FLAME17 previous %.440s\r\n",p);count++;}
-            }
-        }
-    }
-    globfree(&g);umount("/previous");
-}
 static void wdt_state(void){
     const char *fields[]={"identity","state","timeout","timeleft","bootstatus",NULL};
     for(int i=0;fields[i];i++){
@@ -127,39 +91,21 @@ static void wdt_state(void){
         ssize_t n=read(fd,buf,sizeof buf-1);close(fd);
         if(n<=0)continue;
         buf[n]=0;buf[strcspn(buf,"\n")]=0;
-        snprintf(s,sizeof s,"V17 watchdog0 %s=%s",fields[i],buf);logline(s);
+        snprintf(s,sizeof s,"V18 watchdog0 %s=%s",fields[i],buf);logline(s);
     }
 }
-// No helper survives the handoff. Capture only the early first-stage log.
 static void finish_console(int bound){
-    int serial=bound?open("/dev/ttyGS0",O_RDWR|O_NONBLOCK|O_NOCTTY|O_CLOEXEC):-1;
-    if(serial>=0){
-        struct termios t;
-        if(!tcgetattr(serial,&t)){cfmakeraw(&t);tcsetattr(serial,TCSANOW,&t);}
-        previous(serial);
-        int k=open("/dev/kmsg",O_RDONLY|O_NONBLOCK|O_CLOEXEC);
-        char buf[4096];
-        for(int j=0;k>=0&&j<4096;j++){
-            ssize_t n=read(k,buf,sizeof buf-1);if(n<=0)break;
-            buf[n]=0;char *s=strchr(buf,';');if(!s)continue;
-            s++;s[strcspn(s,"\r\n")]=0;
-            if(wanted(s))dprintf(serial,"FLAME17 %.480s\r\n",s);
-        }
-        if(k>=0)close(k);
-        dprintf(serial,"FLAME17 EARLY_END keeping CDC for Android startup\r\n");
-        usleep(600000);close(serial);
-    }
     if(bound){
         must(chdir("/"));
-        logline("V17 CDC retained");
+        logline("V18 CDC retained");
         return;
     }
-    if(unlink("configs/c.1/acm.usb0")||rmdir("functions/acm.usb0")||
-       rmdir("configs/c.1")||rmdir("strings/0x409"))logline("V17 configfs cleanup incomplete");
+    if(unlink("configs/c.1/flamelog.usb0")||rmdir("functions/flamelog.usb0")||
+       rmdir("configs/c.1")||rmdir("strings/0x409"))logline("V18 configfs cleanup incomplete");
     must(chdir("/"));
-    if(rmdir("/sys/kernel/config/usb_gadget/flame"))logline("V17 gadget directory retained");
-    if(umount("/sys/kernel/config"))logline("V17 configfs mount retained");
-    logline("V17 early capture closed");
+    if(rmdir("/sys/kernel/config/usb_gadget/flame"))logline("V18 gadget directory retained");
+    if(umount("/sys/kernel/config"))logline("V18 configfs mount retained");
+    logline("V18 early capture closed");
 }
 int main(void) {
     if (getpid()!=1) return 1;
@@ -167,6 +113,11 @@ int main(void) {
     must(mount("devtmpfs","/dev","devtmpfs",MS_NOSUID,NULL));
     must(mount("proc","/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
     must(mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
+    if(!access("/drivers/dummy_hcd.ko",F_OK)){
+        must(load_module("dummy_hcd")?-1:0);
+        must(load_module("cdc-acm")?-1:0);
+    }
+    if(load_module("flamelog")){logline("V18 USB module failed");stop();}
     must(mount("configfs","/sys/kernel/config","configfs",0,NULL));
     must(chdir("/sys/kernel/config/usb_gadget"));
     must(mkdir("flame",0700));
@@ -181,8 +132,8 @@ int main(void) {
     put("strings/0x409/product","Pixel 4 boot console");
     put("strings/0x409/serialnumber","FLAME-RAM-03");
     must(mkdir("configs/c.1",0700));
-    must(mkdir("functions/acm.usb0",0700));
-    must(symlink("/sys/kernel/config/usb_gadget/flame/functions/acm.usb0","configs/c.1/acm.usb0"));
+    must(mkdir("functions/flamelog.usb0",0700));
+    must(symlink("/sys/kernel/config/usb_gadget/flame/functions/flamelog.usb0","configs/c.1/flamelog.usb0"));
     struct utsname u;
     must(uname(&u));
     logline("PID1_READY");
@@ -197,17 +148,18 @@ int main(void) {
         if(stable>=4 && i>=7)break;
         sleep(1);
     }
-    if(stable<4){logline("V17 no stable read-only storage");stop();}
+    if(stable<4){logline("V18 no stable read-only storage");stop();}
 
     const char *mods[]={"gpi","i2c-qcom-geni","max1720x_battery","qcom_tsens","spi-geni-qcom","citadel-spi","qcom-cpufreq-hw","pm8941-pwrkey","rtc-pm8xxx","ftm5",NULL};
     for(int i=0;mods[i];i++)if(load_module(mods[i]))logline(mods[i]);
-    logline(access("/sys/class/citadel/citadel0",F_OK)?"V17 citadel0 pending":"V17 citadel0 present");
+    logline(access("/sys/class/citadel/citadel0",F_OK)?"V18 citadel0 pending":"V18 citadel0 present");
     if(guard()!=prev)stop();
     wdt_state();
-    logline("V17 storage protected, entering mount stage");
-    if(load_module("boot_watch"))logline("V17 observer unavailable");
+    logline("V18 storage protected, entering mount stage");
+    if(load_module("boot_watch"))logline("V18 observer unavailable");
     finish_console(usb);
     sleep(3);
     execl("/mount-android","/mount-android",(char*)NULL);
     stop();
 }
+

@@ -60,3 +60,4 @@ with open('scratch.raw','r+b') as disk:
         base=(2048+i*36864)*512
         put(base,data[:8<<20])
         put(base+18432*512,data[8<<20:])
+
