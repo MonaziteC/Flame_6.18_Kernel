@@ -14,4 +14,10 @@
   <extend-project name="platform/external/mesa3d" path="external/mesa3d"
                   revision="1d7b6318b9e4f86b4bb5a60c5d5fa873deb6e517"
                   upstream="refs/tags/upstream-mesa-26.1.0" />
+  <extend-project name="PixelOS-AOSP/android_hardware_interfaces" path="hardware/interfaces"
+                  revision="557052f4f3c8bbf3175e4dc74d428a13f298ccc1"
+                  upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_frameworks_native" path="frameworks/native"
+                  revision="3e11c2b9ced2443c1a3cfd9d839a6449318e85e6"
+                  upstream="refs/heads/seventeen" />
 </manifest>

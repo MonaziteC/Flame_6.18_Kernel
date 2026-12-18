@@ -19,8 +19,8 @@ declare -a roots=("$manifest" "$device" "$top/vendor/google/flame" "$composer" "
 declare -a revs=(f6569165434bab2e0e5b342d043aa873f66515c4 938cd7d973142fa13514e3b763a2c1bb7267bbfd
                   8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4 87daba89b05fabc7f1e9316e3f283f19fd0c45cd
                   ce79bbee67b3e2ea7abb110e1415e9ceceaa6471 12b44e2c3b5186a7e84a5f21830b077cb8587861
-                  1d7b6318b9e4f86b4bb5a60c5d5fa873deb6e517 0162af698935100a590b7359581ac8b1b80693e5
-                  ae266dcb706d083868578cfedce381ef44488a07)
+                  1d7b6318b9e4f86b4bb5a60c5d5fa873deb6e517 557052f4f3c8bbf3175e4dc74d428a13f298ccc1
+                  3e11c2b9ced2443c1a3cfd9d839a6449318e85e6)
 
 cmp -- "$here/40-flame-v18-graphics.xml" "$top/.repo/local_manifests/40-flame-v18-graphics.xml" || {
     echo "Refusing: V18 local manifest must be installed in a separate checkout before repo sync." >&2

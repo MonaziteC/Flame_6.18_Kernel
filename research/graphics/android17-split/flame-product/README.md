@@ -12,10 +12,14 @@ resolve. The selected test product is not another device or a reference board.
 | --- | --- |
 | [PixelOS Seventeen manifest](https://github.com/PixelOS-AOSP/android_manifest/tree/f6569165434bab2e0e5b342d043aa873f66515c4) | `f6569165434bab2e0e5b342d043aa873f66515c4`, AOSP `android-17.0.0_r1` |
 | [Floral device manifest](https://github.com/its-hecker/pixelos-flame-local-manifest/blob/78114cf3aa3dc9d6f39a1174780fda8a22f1e784/floral.xml) | `78114cf3aa3dc9d6f39a1174780fda8a22f1e784`, blob `1240db9a08b99c39aed51f0d533775b266975b3b` |
+| PixelOS hardware/interfaces | `557052f4f3c8bbf3175e4dc74d428a13f298ccc1` from PixelOS-AOSP/android_hardware_interfaces |
+| PixelOS frameworks/native | `3e11c2b9ced2443c1a3cfd9d839a6449318e85e6` from PixelOS-AOSP/android_frameworks_native |
 | Shared device tree | `938cd7d973142fa13514e3b763a2c1bb7267bbfd`, `AndroidProducts.mk` lists `custom_flame` |
 | Separate Flame vendor | `8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4`, not Coral vendor |
 | AOSP graphics projects | Pinned in `40-flame-v18-graphics.xml`, subject to the two earlier split KMS/minigbm patches |
 | [Mesa 26.1.0](https://docs.mesa3d.org/relnotes/26.1.0.html) | `1d7b6318b9e4f86b4bb5a60c5d5fa873deb6e517` (official AOSP mirror of upstream tag `upstream-mesa-26.1.0`) |
+
+The PixelOS remove and pixelos snippets replace the two platform projects above. The earlier AOSP-only revisions remain valid for isolated binding experiments. The product manifest now pins the actual PixelOS forks and verifies those revisions before applying any patches. This preserves the PixelOS SurfaceFlinger and libui changes. Existing separate checkouts should reinstall the local manifest and sync before applying patches. Do not sync over local changes.
 
 The Mesa release archive also has independently reproducible upstream
 SHA-256 `a5095e6dc2986c78f0cef4c5555dc803e93b6bfe5670e991f9e8bd49395bae19`.
