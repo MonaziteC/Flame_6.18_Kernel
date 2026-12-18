@@ -75,8 +75,15 @@ static int load_module(const char *name) {
     snprintf(path,sizeof path,"/drivers/%s.ko",name);
     int fd=open(path,O_RDONLY|O_CLOEXEC);
     if(fd<0) return errno;
-    int rc=syscall(SYS_finit_module,fd,"",0);
+    char args[48]={0};
+    int port=-1;
+    if(!strcmp(name,"boot_watch")){
+        port=open("/dev/ttyGS0",O_WRONLY|O_NONBLOCK|O_NOCTTY|O_CLOEXEC);
+        snprintf(args,sizeof args,"serialfd=%d",port);
+    }
+    int rc=syscall(SYS_finit_module,fd,args,0);
     int err=rc<0?errno:0;
+    if(port>=0)close(port);
     close(fd);
     return err;
 }

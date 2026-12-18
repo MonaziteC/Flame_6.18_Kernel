@@ -13,7 +13,9 @@
 #include <linux/workqueue.h>
 
 #include <linux/fs.h>
-#include <linux/err.h>
+#include <linux/file.h>
+static int serialfd=-1;
+module_param(serialfd,int,0);
 static struct file *port;
 static struct kmsg_dump_iter cursor;
 static void stream(struct work_struct *work);
@@ -55,7 +57,7 @@ static void stream(struct work_struct *work)
         off+=n;
     }
     if(now<300)schedule_delayed_work(&stream_work,msecs_to_jiffies(50));
-    else {filp_close(port,NULL);port=NULL;}
+    else {fput(port);port=NULL;}
 }
 static void reasons(void)
 {
@@ -156,8 +158,8 @@ static int __init boot_watch_init(void)
     if(err)return err;
     err=atomic_notifier_chain_register(&panic_notifier_list,&panic_nb);
     if(err){unregister_reboot_notifier(&restart_nb);return err;}
-    port=filp_open("/dev/ttyGS0",O_WRONLY|O_NOCTTY|O_NONBLOCK,0);
-    if(IS_ERR(port)){pr_warn("V16 serial open error %ld\n",PTR_ERR(port));port=NULL;}
+    port=serialfd>=0?fget(serialfd):NULL;
+    if(!port)pr_notice("V16 serial unavailable\n");
     else {
         kmsg_dump_rewind(&cursor);
         schedule_delayed_work(&stream_work,HZ);
@@ -170,7 +172,7 @@ static int __init boot_watch_init(void)
 static void __exit boot_watch_exit(void)
 {
     cancel_delayed_work_sync(&stream_work);
-    if(port)filp_close(port,NULL);
+    if(port)fput(port);
     cancel_delayed_work_sync(&service_work);
     atomic_notifier_chain_unregister(&panic_notifier_list,&panic_nb);
     unregister_reboot_notifier(&restart_nb);
