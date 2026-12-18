@@ -62,7 +62,7 @@ if (-not $Boot) { Write-Host 'Check only. No image sent.'; return }
 $slotInfo = Read-Fastboot "-s $id getvar current-slot"
 if ($slotInfo -notmatch '(?m)current-slot:\s*([ab])\s*$') { throw 'Cannot confirm current slot.' }
 $slot = $Matches[1]
-if ($slot -ne 'b') { throw 'V12 needs active slot b. Stop and report slot. Do not switch.' }
+if ($slot -ne 'b') { throw 'V13 needs active slot b. Stop and report slot. Do not switch.' }
 Write-Host "Original active slot: $slot"
 $ports = @([System.IO.Ports.SerialPort]::GetPortNames())
 Save-UsbState 'Original fastboot'
@@ -85,9 +85,9 @@ if (-not $ready) {
     throw 'U-Boot not detected. Second image withheld. See usb.log.'
 }
 Save-UsbState 'U-Boot verified'
-Write-Host 'V12: PixelOS startup attempt. USB may disconnect. No scheduled reboot. A panic may hold the screen for 30s.'
+Write-Host 'V13: PixelOS startup attempt. USB may disconnect. No scheduled reboot. A panic may hold the screen for 30s.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
-$logfile = 'boot-v12-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
+$logfile = 'boot-v13-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
 Write-Host "Saving early boot messages to $logfile"
 $limit = (Get-Date).AddSeconds(92)
 $found = $false
@@ -118,7 +118,7 @@ while ((Get-Date) -lt $limit) {
         $serial.Open()
         while ((Get-Date) -lt $limit) {
             $msg = $serial.ReadLine().Trim()
-            if ($msg -match '^FLAME12 ') {
+            if ($msg -match '^FLAME13 ') {
                 $found = $true
                 $msg += " active_slot=$slot"
                 Write-Host $msg

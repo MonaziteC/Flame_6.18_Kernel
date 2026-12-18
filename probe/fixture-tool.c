@@ -11,6 +11,28 @@
 #include <linux/magic.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <sys/wait.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+static int check_group(const char *parent,int uid){
+    char u[128],p[160],path[192],buf[128]={0};
+    snprintf(u,sizeof u,"/sys/fs/cgroup/%s/uid_%d",parent,uid);
+    if(mkdir(u,0775))return 1;
+    pid_t child=fork();
+    if(child<0)return 2;
+    if(!child){alarm(5);pause();_exit(1);}
+    snprintf(p,sizeof p,"%s/pid_%d",u,child);
+    if(mkdir(p,0775))return 3;
+    snprintf(path,sizeof path,"%s/cgroup.procs",p);
+    int fd=open(path,O_WRONLY);
+    if(fd<0||dprintf(fd,"%d",child)<0)return 4;
+    close(fd);fd=open(path,O_RDONLY);
+    if(fd<0||read(fd,buf,sizeof buf-1)<1)return 5;
+    close(fd);int got=0;
+    if(sscanf(buf,"%d",&got)!=1||got!=child)return 6;
+    kill(child,SIGKILL);waitpid(child,NULL,0);
+    return 0;
+}
 int main(int argc,char **argv){
     int log=open("/dev/kmsg",O_WRONLY);
     if(getpid()!=1||argc!=2||strcmp(argv[1],"selinux_setup"))return 1;
@@ -25,8 +47,11 @@ int main(int argc,char **argv){
     if(statvfs("/",&v)||!(v.f_flag&ST_RDONLY))return 8;
     gid_t group;
     if(getgroups(1,&group)!=1||group!=3009||access("/dev/device-mapper",F_OK))return 9;
-    dprintf(log,"<4>init: V12 fixture reboot test\n");
-    dprintf(log,"<4>V12 CI PID1 HANDOFF OK\n");
+    if(mount("none","/sys/fs/cgroup","cgroup2",MS_NODEV|MS_NOEXEC|MS_NOSUID,"memory_recursiveprot"))return 10;
+    if(check_group("system",0)||check_group("system",1000)||check_group("apps",10123))return 11;
+    dprintf(log,"<4>V13 CI CGROUP MIGRATION OK\n");
+    dprintf(log,"<4>init: V13 fixture reboot test\n");
+    dprintf(log,"<4>V13 CI PID1 HANDOFF OK\n");
     reboot(RB_AUTOBOOT);
     return 7;
 }

@@ -6,10 +6,10 @@
 #include <time.h>
 #include <signal.h>
 static int journal;
-static void notice(const char *s){dprintf(journal,"<5>V12 %s\n",s);}
+static void notice(const char *s){dprintf(journal,"<5>V13 %s\n",s);}
 static _Noreturn void fail9(const char *where){
     int e=errno;
-    dprintf(journal,"<3>V12 stop %s errno=%d\n",where,e);
+    dprintf(journal,"<3>V13 stop %s errno=%d\n",where,e);
     sleep(8);reboot(RB_AUTOBOOT);_exit(1);
 }
 #define REQUIRE(x) do{if(!(x))fail9(#x);}while(0)
@@ -82,12 +82,12 @@ static int linkcheck(const char *path,const char *libs){
     while((n=read(p[0],buf,sizeof buf-1))>0){
         buf[n]=0;
         for(int i=0;i<n;i++)if(buf[i]=='\n'||buf[i]=='\r')buf[i]=' ';
-        if(lines++<6)dprintf(journal,"<3>V12 ld: %s\n",buf);
+        if(lines++<6)dprintf(journal,"<3>V13 ld: %s\n",buf);
     }
     close(p[0]);int status;
     REQUIRE(waitpid(child,&status,0)==child);
     int rc=WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
-    dprintf(journal,"<4>V12 linker=%s search=%s exit=%d\n",path,libs?"explicit":"default",rc);
+    dprintf(journal,"<4>V13 linker=%s search=%s exit=%d\n",path,libs?"explicit":"default",rc);
     return rc==0;
 }
 static void stage10(const char *interp){
@@ -113,7 +113,7 @@ static int native_root(void){
     for(int i=0;dirs[i];++i){
         char path[160];snprintf(path,sizeof path,"/sys7/%s",dirs[i]);
         if(lstat(path,&st)||!S_ISDIR(st.st_mode)){
-            dprintf(journal,"<5>V12 no native mountpoint %s\n",dirs[i]);return 0;
+            dprintf(journal,"<5>V13 no native mountpoint %s\n",dirs[i]);return 0;
         }
     }
     if(lstat("/sys7/init",&st)||!S_ISLNK(st.st_mode))return 0;
@@ -124,6 +124,38 @@ static int native_root(void){
     REQUIRE(!mount("/sys7","/android",NULL,MS_MOVE,NULL));
     notice("using PixelOS system-as-root");
     return 1;
+}
+// Old vendor profiles may abort CgroupSetup before the Android system/apps
+// split. Seed the actual v2 hierarchy without capturing the legacy v1 CPU,
+// cpuset and blkio controllers. A later cgroup2 mount sees the same tree.
+#include <sys/statfs.h>
+#include <linux/magic.h>
+static void prepare_groups(void){
+    const char *base="sys/fs/cgroup";
+    struct statfs fs;
+    unsigned long flags=MS_NODEV|MS_NOEXEC|MS_NOSUID;
+    if(mount("none",base,"cgroup2",flags,"memory_recursiveprot")<0)
+        REQUIRE(!mount("none",base,"cgroup2",flags,NULL));
+    REQUIRE(!statfs(base,&fs)&&fs.f_type==CGROUP2_SUPER_MAGIC);
+    const char *paths[]={base,"sys/fs/cgroup/apps","sys/fs/cgroup/system"};
+    const char *files[]={"cgroup.procs","cgroup.threads","cgroup.subtree_control"};
+    for(int i=0;i<3;i++){
+        const char *path=paths[i];
+        if(i)directory(path);
+        REQUIRE(!chown(path,1000,1000)&&!chmod(path,0775));
+        int d=open(path,O_DIRECTORY|O_RDONLY|O_CLOEXEC);
+        REQUIRE(d>=0);
+        for(int j=0;j<3;j++){
+            REQUIRE(!fchownat(d,files[j],1000,1000,0));
+            REQUIRE(!fchmodat(d,files[j],0664,0));
+        }
+        int ctl=openat(d,"cgroup.subtree_control",O_WRONLY|O_CLOEXEC);
+        if(ctl<0||write(ctl,"+memory",7)!=7)
+            dprintf(journal,"<4>V13 memory controller unavailable on %s errno=%d\n",path,errno);
+        if(ctl>=0)close(ctl);
+        close(d);
+    }
+    notice("cgroup2 system and apps ready");
 }
 static _Noreturn void handoff9(void){
     journal=open("/dev/kmsg",O_WRONLY|O_CLOEXEC);
@@ -199,6 +231,7 @@ static _Noreturn void handoff9(void){
     REQUIRE(!chmod("proc/cmdline",0440));
     if(chmod("proc/bootconfig",0440)&&errno!=ENOENT)fail9("bootconfig mode");
     REQUIRE(!mount("sysfs","sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
+    prepare_groups();
     REQUIRE(!mount("selinuxfs","sys/fs/selinux","selinuxfs",0,NULL));
     REQUIRE(!mount(".","/",NULL,MS_MOVE,NULL));
     REQUIRE(!chroot(".")&&!chdir("/"));
