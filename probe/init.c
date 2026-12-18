@@ -82,7 +82,7 @@ static int load_module(const char *name) {
 }
 
 static int wanted(const char *s){
-    const char *keys[]={"V13 ","V11 ","V10 ","V9 ","FLAME-PROBE","init: ","linker: ","SELinux: ","apexd: ","CANNOT LINK","Attempted to kill init","Kernel panic","Fatal signal","SIGABRT","avc:  denied","reboot: ","init[1]","Bionic","libc: ","Watchdog","watchdog: ","[pid: 1]",NULL};
+    const char *keys[]={"V14 ","V13 ","V12 ","V11 ","V10 ","V9 ","FLAME-PROBE","init: ","linker: ","SELinux: ","apexd: ","CANNOT LINK","Attempted to kill init","Kernel panic","Fatal signal","SIGABRT","avc:  denied","reboot: ","init[1]","Bionic","libc: ","Watchdog","watchdog: ","[pid: 1]",NULL};
     const char *skip[]={"serialno","bootconfig","command line","cmdline","password","token=","androidboot.","/data/user/",NULL};
     for(int i=0;skip[i];i++)if(strstr(s,skip[i]))return 0;
     for(int i=0;keys[i];i++)if(strstr(s,keys[i]))return 1;
@@ -104,7 +104,7 @@ static void previous(int serial){
             if(!mark)continue;
             int count=0;
             for(char *p=strtok(mark,"\n");p&&count<32;p=strtok(NULL,"\n")){
-                if(wanted(p)){dprintf(serial,"FLAME13 previous %.440s\r\n",p);count++;}
+                if(wanted(p)){dprintf(serial,"FLAME14 previous %.440s\r\n",p);count++;}
             }
         }
     }
@@ -120,52 +120,39 @@ static void wdt_state(void){
         ssize_t n=read(fd,buf,sizeof buf-1);close(fd);
         if(n<=0)continue;
         buf[n]=0;buf[strcspn(buf,"\n")]=0;
-        snprintf(s,sizeof s,"V13 watchdog0 %s=%s",fields[i],buf);logline(s);
+        snprintf(s,sizeof s,"V14 watchdog0 %s=%s",fields[i],buf);logline(s);
     }
 }
-static void relay(void){
-    int k=open("/dev/kmsg",O_RDONLY|O_NONBLOCK);
-    if(k<0)_exit(1);
-    int serial=-1,old=0,stage=0;
-    char buf[4096],last[500]="V13 preparing Android root";
-    for(int tick=0;tick<9000;tick++){
-        if(serial<0){
-            serial=open("/dev/ttyGS0",O_RDWR|O_NONBLOCK|O_NOCTTY);
-            if(serial>=0){struct termios t;if(!tcgetattr(serial,&t)){cfmakeraw(&t);tcsetattr(serial,TCSANOW,&t);}}
-        }
-        if(!old&&serial>=0&&tick>=35){previous(serial);old=1;}
-        if(stage<2){
-            char exe[256],args[256];
-            ssize_t n=readlink("/proc/1/exe",exe,sizeof exe-1);
-            if(n>0){
-                exe[n]=0;
-                if(strstr(exe,"/system/bin/init")){
-                    int fd=open("/proc/1/cmdline",O_RDONLY);ssize_t m=read(fd,args,sizeof args-1);close(fd);
-                    if(m>0){
-                        for(int a=0;a<m;a++)if(!args[a])args[a]=' ';
-                        args[m]=0;
-                        int next=strstr(args,"second_stage")?2:1;
-                        if(next>stage){
-                            stage=next;
-                            snprintf(last,sizeof last,"V13 observed PID1 /system/bin/init %s",stage==2?"second_stage":"exec");
-                            if(serial>=0)dprintf(serial,"FLAME13 %s\r\n",last);
-                        }
-                    }
-                }
-            }
-        }
-        for(int j=0;j<200;j++){
+// No helper survives the handoff. Capture only the early first-stage log.
+static void finish_console(int bound){
+    int serial=bound?open("/dev/ttyGS0",O_RDWR|O_NONBLOCK|O_NOCTTY|O_CLOEXEC):-1;
+    if(serial>=0){
+        struct termios t;
+        if(!tcgetattr(serial,&t)){cfmakeraw(&t);tcsetattr(serial,TCSANOW,&t);}
+        previous(serial);
+        int k=open("/dev/kmsg",O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+        char buf[4096];
+        for(int j=0;k>=0&&j<4096;j++){
             ssize_t n=read(k,buf,sizeof buf-1);if(n<=0)break;
             buf[n]=0;char *s=strchr(buf,';');if(!s)continue;
             s++;s[strcspn(s,"\r\n")]=0;
-            if(!wanted(s))continue;
-            snprintf(last,sizeof last,"%.490s",s);
-            if(serial>=0&&dprintf(serial,"FLAME13 %s\r\n",last)<0){close(serial);serial=-1;}
+            if(wanted(s))dprintf(serial,"FLAME14 %.480s\r\n",s);
         }
-        if(serial>=0&&tick%50==0&&dprintf(serial,"FLAME13 stage=%d last=%s\r\n",stage,last)<0){close(serial);serial=-1;}
-        usleep(20000);
+        if(k>=0)close(k);
+        dprintf(serial,"FLAME14 EARLY_END releasing USB to Android\r\n");
+        usleep(600000);close(serial);
     }
-    _exit(0);
+    if(bound){
+        int fd=open("UDC",O_WRONLY|O_CLOEXEC);
+        if(fd<0||write(fd,"\n",1)!=1)logline("V14 UDC release failed");
+        if(fd>=0)close(fd);
+    }
+    if(unlink("configs/c.1/acm.usb0")||rmdir("functions/acm.usb0")||
+       rmdir("configs/c.1")||rmdir("strings/0x409"))logline("V14 configfs cleanup incomplete");
+    must(chdir("/"));
+    if(rmdir("/sys/kernel/config/usb_gadget/flame"))logline("V14 gadget directory retained");
+    if(umount("/sys/kernel/config"))logline("V14 configfs mount retained");
+    logline("V14 early capture closed");
 }
 int main(void) {
     if (getpid()!=1) return 1;
@@ -192,7 +179,7 @@ int main(void) {
     struct utsname u;
     must(uname(&u));
     logline("PID1_READY");
-    if(load_module("boot_watch"))logline("V13 observer unavailable");
+    if(load_module("boot_watch"))logline("V14 observer unavailable");
     wdt_state();
 
     int usb=0,stable=0,prev=-1;
@@ -203,14 +190,14 @@ int main(void) {
         if(stable>=4 && i>=7)break;
         sleep(1);
     }
-    if(stable<4){logline("V13 no stable read-only storage");stop();}
-    if(usb&&fork()==0)relay();
+    if(stable<4){logline("V14 no stable read-only storage");stop();}
+
     const char *mods[]={"gpi","i2c-qcom-geni","max1720x_battery","qcom_tsens","spi-geni-qcom","qcom-cpufreq-hw","pm8941-pwrkey","rtc-pm8xxx","ftm5",NULL};
     for(int i=0;mods[i];i++)if(load_module(mods[i]))logline(mods[i]);
     if(guard()!=prev)stop();
     wdt_state();
-    logline("V13 storage protected, entering mount stage");
-    must(chdir("/"));
+    logline("V14 storage protected, entering mount stage");
+    finish_console(usb);
     execl("/mount-android","/mount-android",(char*)NULL);
     stop();
 }

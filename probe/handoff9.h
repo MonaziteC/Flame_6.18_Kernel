@@ -6,10 +6,10 @@
 #include <time.h>
 #include <signal.h>
 static int journal;
-static void notice(const char *s){dprintf(journal,"<5>V13 %s\n",s);}
+static void notice(const char *s){dprintf(journal,"<5>V14 %s\n",s);}
 static _Noreturn void fail9(const char *where){
     int e=errno;
-    dprintf(journal,"<3>V13 stop %s errno=%d\n",where,e);
+    dprintf(journal,"<3>V14 stop %s errno=%d\n",where,e);
     sleep(8);reboot(RB_AUTOBOOT);_exit(1);
 }
 #define REQUIRE(x) do{if(!(x))fail9(#x);}while(0)
@@ -82,12 +82,12 @@ static int linkcheck(const char *path,const char *libs){
     while((n=read(p[0],buf,sizeof buf-1))>0){
         buf[n]=0;
         for(int i=0;i<n;i++)if(buf[i]=='\n'||buf[i]=='\r')buf[i]=' ';
-        if(lines++<6)dprintf(journal,"<3>V13 ld: %s\n",buf);
+        if(lines++<6)dprintf(journal,"<3>V14 ld: %s\n",buf);
     }
     close(p[0]);int status;
     REQUIRE(waitpid(child,&status,0)==child);
     int rc=WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
-    dprintf(journal,"<4>V13 linker=%s search=%s exit=%d\n",path,libs?"explicit":"default",rc);
+    dprintf(journal,"<4>V14 linker=%s search=%s exit=%d\n",path,libs?"explicit":"default",rc);
     return rc==0;
 }
 static void stage10(const char *interp){
@@ -113,7 +113,7 @@ static int native_root(void){
     for(int i=0;dirs[i];++i){
         char path[160];snprintf(path,sizeof path,"/sys7/%s",dirs[i]);
         if(lstat(path,&st)||!S_ISDIR(st.st_mode)){
-            dprintf(journal,"<5>V13 no native mountpoint %s\n",dirs[i]);return 0;
+            dprintf(journal,"<5>V14 no native mountpoint %s\n",dirs[i]);return 0;
         }
     }
     if(lstat("/sys7/init",&st)||!S_ISLNK(st.st_mode))return 0;
@@ -151,7 +151,7 @@ static void prepare_groups(void){
         }
         int ctl=openat(d,"cgroup.subtree_control",O_WRONLY|O_CLOEXEC);
         if(ctl<0||write(ctl,"+memory",7)!=7)
-            dprintf(journal,"<4>V13 memory controller unavailable on %s errno=%d\n",path,errno);
+            dprintf(journal,"<4>V14 memory controller unavailable on %s errno=%d\n",path,errno);
         if(ctl>=0)close(ctl);
         close(d);
     }

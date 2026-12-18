@@ -47,11 +47,11 @@ int main(int argc,char **argv){
     if(statvfs("/",&v)||!(v.f_flag&ST_RDONLY))return 8;
     gid_t group;
     if(getgroups(1,&group)!=1||group!=3009||access("/dev/device-mapper",F_OK))return 9;
-    if(mount("none","/sys/fs/cgroup","cgroup2",MS_NODEV|MS_NOEXEC|MS_NOSUID,"memory_recursiveprot")){dprintf(log,"<3>V13 second mount: %m\n");return 10;}
+    if(mount("none","/sys/fs/cgroup","cgroup2",MS_NODEV|MS_NOEXEC|MS_NOSUID,"memory_recursiveprot")){dprintf(log,"<3>V14 second mount: %m\n");return 10;}
     if(check_group("system",0)||check_group("system",1000)||check_group("apps",10123))return 11;
-    dprintf(log,"<4>V13 CI CGROUP MIGRATION OK\n");
-    dprintf(log,"<4>init: V13 fixture reboot test\n");
-    dprintf(log,"<4>V13 CI PID1 HANDOFF OK\n");
+    dprintf(log,"<4>V14 CI CGROUP MIGRATION OK\n");
+    dprintf(log,"<4>init: V14 fixture reboot test\n");
+    dprintf(log,"<4>V14 CI PID1 HANDOFF OK\n");
     reboot(RB_AUTOBOOT);
     return 7;
 }
