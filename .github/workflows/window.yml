@@ -1,0 +1,45 @@
+name: Flame 6.18 ARM64 DMA-BUF window
+on:
+  push:
+    branches: [v18-handoff]
+    paths: ['research/flame-dmabuf/**', '.github/workflows/window.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  window:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50223002421
+          name: flame-6.18-experimental-50223002421
+          path: kernel
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld flex bison libelf-dev libssl-dev bc cmake zlib1g-dev libdw-dev libzstd-dev device-tree-compiler kmod
+      - name: Build pinned pahole 1.30 for BTF
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://deb.debian.org/debian/pool/main/d/dwarves/dwarves_1.30.orig.tar.xz -o pahole.tar.xz
+          echo '1c89f47dc4f127c4b9d3fb46c8386a40be45c36ef82e8df472418de9423fc5bb  pahole.tar.xz' | sha256sum -c -
+          mkdir dwarves
+          tar xf pahole.tar.xz -C dwarves --strip-components=1
+          cmake -S dwarves -B ph-build -DCMAKE_BUILD_TYPE=Release -DLIBBPF_EMBEDDED=ON
+          cmake --build ph-build --target pahole -j4
+          "$RUNNER_TEMP/ph-build/pahole" --version
+          echo "$RUNNER_TEMP/ph-build" >> "$GITHUB_PATH"
+      - run: sudo apt-get install -y cpio qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - run: bash research/flame-dmabuf/test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-test-log
+          path: window.log
+          if-no-files-found: ignore
