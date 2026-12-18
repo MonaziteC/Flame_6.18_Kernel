@@ -17,7 +17,7 @@ jobs:
       - name: Prepare tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross fdisk e2fsprogs device-tree-compiler cpio qemu-system-arm
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross python3-pil fonts-dejavu-core fdisk e2fsprogs device-tree-compiler cpio qemu-system-arm
           git init -q mkbootimg
           git -C mkbootimg fetch --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
           git -C mkbootimg checkout --detach FETCH_HEAD
@@ -75,6 +75,6 @@ jobs:
       - run: cp probe/Probe.ps1 kit/
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-6.18-GPU-integration-internal
+          name: Flame-6.18-V8-GPU
           path: kit/
           retention-days: 30

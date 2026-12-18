@@ -311,6 +311,27 @@ static void result(pid_t *pid,const char *path,char *buf,size_t cap) {
     }
     if(strncmp(buf,"probe_failed=",13)) readsys(path,buf,cap);
 }
+#include "dashboard.h"
+// ACK include/uapi/drm/msm_drm.h, DRM_IOCTL_MSM_GET_PARAM
+static pid_t gpu8(void){
+    pid_t pid=fork();
+    if(pid)return pid;
+    alarm(12);
+    struct msm_query {uint32_t pipe,param;uint64_t value;uint32_t len,pad;} q={.pipe=0x10,.param=1};
+    int id=-ENODEV;
+    for(int i=128;i<136;i++){
+        char node[64];snprintf(node,sizeof node,"/dev/dri/renderD%d",i);
+        int fd=open(node,O_RDWR|O_CLOEXEC);
+        if(fd<0)continue;
+        int ret=ioctl(fd,_IOWR('d',0x40,struct msm_query),&q);
+        id=ret?-errno:(int)q.value;
+        close(fd);
+        if(!ret)break;
+    }
+    FILE *out=fopen("/gpu.next","w");
+    if(!out)_exit(1);
+    fprintf(out,"gpu_id=%d\n",id);fclose(out);rename("/gpu.next","/gpu.result");_exit(0);
+}
 int main(void) {
     if (getpid()!=1) return 1;
     signal(SIGPIPE,SIG_IGN);
@@ -337,10 +358,11 @@ int main(void) {
     must(uname(&u));
     logline("PID1_READY");
     start_worker();
-    pid_t lp=0,bio=0;
+    pid_t lp=0,bio=0,gpu=0;
+    char gpu_result[96]="gpu_id=pending";
     char scan[2090]="lp=pending",android[128]="bionic=pending";
     int wd=-1, usb=0, tty=-1, previous=-2;
-    for (int i=0; i<120; ++i) {
+    for (int i=0; i<60; ++i) {
         if (wd<0) wd=open("/dev/watchdog0", O_WRONLY|O_CLOEXEC);
         if (wd>=0) must(ioctl(wd,WDIOC_KEEPALIVE,0));
         int count=guard();
@@ -350,6 +372,8 @@ int main(void) {
             bio=runprobe("/android-test");
         result(&lp,"/lp.result",scan,sizeof scan);
         result(&bio,"/bionic.result",android,sizeof android);
+        if(i>=10 && !gpu && strstr(scan,"gpu_fw=0") && (!access("/dev/dri/renderD128",F_OK)||i>=25))gpu=gpu8();
+        result(&gpu,"/gpu.result",gpu_result,sizeof gpu_result);
         if (count!=previous) {
             logline(count>0 ? "STORAGE_RO" : "STORAGE_PENDING");
             previous=count;
@@ -359,13 +383,14 @@ int main(void) {
         usb_state(state,sizeof state);
         if (i%5==0 || i==1) {
             char summary[256];
-            snprintf(summary,sizeof summary,"v7 Linux %s | USB %s | sd=%d RO=%s | WDT=%s | reboot %ds",
-                u.release,state,count,count>0?"yes":"pending",wd>=0?"active":"missing",120-i);
+            snprintf(summary,sizeof summary,"v8 Linux %s | USB %s | sd=%d RO=%s | WDT=%s | reboot %ds",
+                u.release,state,count,count>0?"yes":"pending",wd>=0?"active":"missing",60-i);
             logline(summary);
             logline(last_sample);
             logline(scan);if(strlen(scan)>800)logline(scan+800);if(strlen(scan)>1600)logline(scan+1600);logline(android);
             if (i>=10 && i<=60) logline("Try two-finger swipe, then tap Vol+ and Vol- once");
         }
+        if(i>=4)show8(60-i,scan,last_sample,gpu_result);
         if (usb && tty<0) {
             tty=open("/dev/ttyGS0",O_RDWR|O_NONBLOCK|O_NOCTTY);
             if (tty>=0) {
@@ -377,9 +402,9 @@ int main(void) {
             }
         }
         if (tty>=0) {
-            char msg[4000];
-            int len=snprintf(msg,sizeof msg,"FLAME RAM kernel=%s usb=%s elapsed=%ds sd_nodes=%d ro=%s wdt=%s reboot_in=%ds %s %s %s\r\n",
-                u.release,state,i,count,count>0?"verified":"pending",wd>=0?"active":"missing",120-i,last_sample,scan,android);
+            char msg[4096];
+            int len=snprintf(msg,sizeof msg,"FLAME RAM kernel=%s usb=%s elapsed=%ds sd_nodes=%d ro=%s wdt=%s reboot_in=%ds %s %s %s %s\r\n",
+                u.release,state,i,count,count>0?"verified":"pending",wd>=0?"active":"missing",60-i,last_sample,scan,android,gpu_result);
             if (write(tty,msg,len)<0 && errno!=EAGAIN) {close(tty); tty=-1;}
         }
         sleep(1);

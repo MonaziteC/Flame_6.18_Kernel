@@ -19,7 +19,7 @@ static int setup7(void){
     for(int i=0;i<4;i++)mkdir(targets[i],0755);
     const char *dirs[]={"system","proc","dev","dev/binderfs","data","apex","linkerconfig","sys","tmp",NULL};
     for(int i=0;dirs[i];i++){char s[100];snprintf(s,sizeof s,"/android/%s",dirs[i]);mkdir(s,0755);}
-    if(chown("/android/data",1000,1000))return 0;
+    if(chown("/android/data",1000,1000)||chown("/android/linkerconfig",1000,1000))return 0;
     return 1;
 }
 static unsigned word(const byte *p){return p[0]+256u*p[1];}
@@ -132,10 +132,10 @@ static void run7(const char *key,const char *path,const char *a,const char *b,in
     }else close(s[0]);
     if(rpc)add("init_rpc",ok?"ok":"failed");
     number7(key,rc);
-    char line[141];ssize_t n=read(p[0],line,sizeof line-1);close(p[0]);
-    if(rc&&n>0&&!ok){
+    char line[4096];ssize_t n=read(p[0],line,sizeof line-1);close(p[0]);
+    if(rc&&n>0&&!ok&&!strcmp(key,"dalvik")){
         for(int i=0;i<n;i++)if(line[i]<33||line[i]>126)line[i]='_';
-        line[n]=0;add("reason",line);
+        line[n]=0;add("reason",line+(n>580?n-580:0));
     }
     publish();
 }
@@ -177,6 +177,7 @@ static void android7(void){
         }
         close(ctl);
     }
+    run7("linkerconfig","/system/bin/linkerconfig","--target","/linkerconfig",0);
     const char *link="/apex/com.android.runtime/bin/linker64";
     run7("toybox","/system/bin/toybox","true",NULL,0);
     run7("deps_init",link,"--list","/system/bin/init",0);

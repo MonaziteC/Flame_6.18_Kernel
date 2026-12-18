@@ -14,6 +14,7 @@ cd ../..
 (cd drivers && sha256sum -c SHA256SUMS)
 mkdir -p root/drivers
 cp drivers/*.ko root/drivers/
+/usr/bin/python3 probe/glyphs.py
 aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -static -s probe/init.c -o root/init
 curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.c -o sha256.c
 curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.h -o sha256.h

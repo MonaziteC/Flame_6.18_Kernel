@@ -4,7 +4,7 @@ python3 probe/fixture.py
 sha256sum scratch.raw > scratch.sha
 timeout 200 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -smp 2 -m 1536 -nodefaults -nographic -no-reboot -serial stdio -monitor none -nic none \
   -device qemu-xhci,id=xhci -drive if=none,id=disk,file=scratch.raw,format=raw -device usb-storage,bus=xhci.0,drive=disk \
-  -kernel kernel/artifacts/Image -initrd ramdisk.gz -append 'console=ttyAMA0 rdinit=/init panic=2' 2>&1 | tee serial.txt
+  -kernel kernel/artifacts/Image -initrd ramdisk.gz -append 'console=ttyAMA0 rdinit=/init msm.separate_gpu_kms=1 panic=2' 2>&1 | tee serial.txt
 grep -F 'FLAME-PROBE PID1_READY' serial.txt
 grep -F 'FLAME-PROBE STORAGE_RO' serial.txt
 grep -F 'FLAME-PROBE TIMER_REBOOT' serial.txt
