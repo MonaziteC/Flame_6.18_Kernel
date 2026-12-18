@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-truncate -s 32M scratch.raw
-echo 'label: dos
-start=2048,size=32768,type=83' | sfdisk scratch.raw
+python3 probe/fixture.py
 sha256sum scratch.raw > scratch.sha
 timeout 200 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -smp 2 -m 1536 -nodefaults -nographic -no-reboot -serial stdio -monitor none -nic none \
   -device qemu-xhci,id=xhci -drive if=none,id=disk,file=scratch.raw,format=raw -device usb-storage,bus=xhci.0,drive=disk \
@@ -15,4 +13,7 @@ grep -m1 -F 'mods=0,0,0,0,0' serial.txt
 grep -m1 -F 'more=0,0,0,0' serial.txt
 grep -m1 -F 'binder=8' serial.txt
 grep -m1 -F 'cpu_mask=3 ' serial.txt
+for expected in 'bionic=ok ndk_api=30 binder_ndk=8' meta_a=primary meta_b=backup a_init=1 b_init=1 a_linker=symlink a_hal=100 system_a=ext4 system_ext_a=ext4 vendor_a=ext4 product_a=ext4 system_b=ext4 scan=done; do
+  grep -Fq "$expected" serial.txt || { echo "Missing $expected"; exit 1; }
+done
 sha256sum -c scratch.sha

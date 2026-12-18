@@ -59,6 +59,75 @@ if ((Read-Fastboot "-s $id getvar unlocked") -notmatch '(?m)unlocked:\s*yes\s*$'
 if ((Read-Fastboot "-s $id getvar version-bootloader") -match 'U-Boot') { throw 'Start at original Android bootloader.' }
 Write-Host 'Image and device checks passed.'
 if (-not $Boot) { Write-Host 'Check only. No image sent.'; return }
+$slotInfo = Read-Fastboot "-s $id getvar current-slot"
+if ($slotInfo -notmatch '(?m)current-slot:\s*([ab])\s*[System.IO.Ports.SerialPort]::GetPortNames())
+Save-UsbState 'Original fastboot'
+Write-Host 'Sending temporary loader v2 (18D1:4EE0).'
+Read-Fastboot "-s $id boot 1-loader.img" 45
+Start-Sleep -Seconds 4
+$ready = $false
+for ($i=0; $i -lt 60; $i++) {
+    Start-Sleep -Seconds 1
+    if ($i -in @(3,18,38)) { Save-UsbState 'Waiting for U-Boot' }
+    if ((Read-Fastboot 'devices') -notmatch '\sfastboot') { continue }
+    $loader = Get-OnlyDevice
+    if ((Read-Fastboot "-s $loader getvar version-bootloader") -match 'version-bootloader:\s*U-Boot') {
+        $ready=$true
+        break
+    }
+}
+if (-not $ready) {
+    Save-UsbState 'Timeout'
+    throw 'U-Boot not detected. Second image withheld. See usb.log.'
+}
+Save-UsbState 'U-Boot verified'
+Write-Host 'V6: After 15 seconds, swipe with two fingers, then tap Volume Up and Volume Down separately.'
+Read-Fastboot "-s $loader boot 2-ram.img" 45
+$logfile = 'probe-v6-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
+Write-Host "Saving diagnostic samples to $logfile"
+$limit = (Get-Date).AddSeconds(145)
+$found = $false
+$nextUsb = (Get-Date).AddSeconds(4)
+while ((Get-Date) -lt $limit) {
+    Start-Sleep -Milliseconds 500
+    if ((Get-Date) -gt $nextUsb) {
+        Save-UsbState 'Linux CDC 0525:A4A7'
+        $nextUsb = (Get-Date).AddSeconds(12)
+    }
+    $new = @(Get-CimInstance Win32_SerialPort | Where-Object {
+        $_.PNPDeviceID -match 'VID_0525&PID_A4A7' -and $_.DeviceID -notin $ports
+    })
+    if ($new.Count -eq 0) {
+        $new = @(Get-CimInstance Win32_PnPEntity -Filter "Present = TRUE" | Where-Object {
+            $_.PNPDeviceID -match 'VID_0525&PID_A4A7' -and $_.Name -match '\(COM\d+\)'
+        } | ForEach-Object {
+            if ($_.Name -match '\((COM\d+)\)' -and $Matches[1] -notin $ports) {
+                [pscustomobject]@{ DeviceID=$Matches[1] }
+            }
+        })
+    }
+    if ($new.Count -ne 1) { continue }
+    $serial = New-Object System.IO.Ports.SerialPort($new[0].DeviceID,115200)
+    $serial.ReadTimeout = 3000
+    $serial.DtrEnable = $true
+    try {
+        $serial.Open()
+        while ((Get-Date) -lt $limit) {
+            $msg = $serial.ReadLine().Trim()
+            if ($msg -match '^FLAME RAM kernel=') {
+                $found = $true
+                $msg += " active_slot=$slot"
+                Write-Host $msg
+                Add-Content -Encoding ASCII -Path $logfile -Value $msg
+            }
+        }
+    } catch [System.TimeoutException] { continue } catch { if ($found) { break } } finally { $serial.Dispose() }
+}
+if (-not $found) { throw 'No diagnostic line received. Do not flash. Return to Android bootloader.' }
+Write-Host 'Serial capture ended. Confirm that Android starts normally.'
+) { throw 'Cannot confirm current slot.' }
+$slot = $Matches[1]
+Write-Host "Original active slot: $slot"
 $ports = @([System.IO.Ports.SerialPort]::GetPortNames())
 Save-UsbState 'Original fastboot'
 Write-Host 'Sending temporary loader v2 (18D1:4EE0).'
@@ -80,9 +149,9 @@ if (-not $ready) {
     throw 'U-Boot not detected. Second image withheld. See usb.log.'
 }
 Save-UsbState 'U-Boot verified'
-Write-Host 'V5: After 15 seconds, swipe with two fingers, then tap Volume Up and Volume Down separately.'
+Write-Host 'V6: After 15 seconds, swipe with two fingers, then tap Volume Up and Volume Down separately.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
-$logfile = 'probe-v5-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
+$logfile = 'probe-v6-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
 Write-Host "Saving diagnostic samples to $logfile"
 $limit = (Get-Date).AddSeconds(145)
 $found = $false

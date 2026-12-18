@@ -5,7 +5,7 @@ mkdir -p root/{dev,sys,proc} kit
 (cd stage1 && sha256sum -c SHA256SUMS)
 cd kernel/artifacts
 test ! -s missing-builtins.txt
-for k in VT_CONSOLE FB_SIMPLE FRAMEBUFFER_CONSOLE QCOM_WDT DEVTMPFS BLK_DEV_INITRD RD_GZIP USB_CONFIGFS_ACM SCSI_UFS_QCOM; do grep -Fx "CONFIG_$k=y" flame.config; done
+for k in EXT4_FS EROFS_FS BLK_DEV_DM VT_CONSOLE FB_SIMPLE FRAMEBUFFER_CONSOLE QCOM_WDT DEVTMPFS BLK_DEV_INITRD RD_GZIP USB_CONFIGFS_ACM SCSI_UFS_QCOM; do grep -Fx "CONFIG_$k=y" flame.config; done
 grep -Fx 'CONFIG_CMDLINE=""' flame.config
 for addr in 2400000 4080000 8300000 17300000; do
   test "$(fdtget sm8150-google-flame.dtb /soc@0/remoteproc@$addr status)" = disabled
@@ -15,6 +15,14 @@ cd ../..
 mkdir -p root/drivers
 cp drivers/*.ko root/drivers/
 aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -static -s probe/init.c -o root/init
+curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.c -o sha256.c
+curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.h -o sha256.h
+echo '4cbc93d30c28cee2a056d6f52cbce6e66ff9450f1d712ee4f59761b9b4486fad  sha256.c
+a946e621775fd8251624e77d19f25407c4b6074ab780027e5797b77c7acf79b5  sha256.h' | sha256sum -c -
+aarch64-linux-gnu-gcc -I. -Os -Wall -Wextra -Werror -static -s probe/lp.c sha256.c -o root/lp-read
+ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+echo "NDK $ndk"
+"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang" -Os -static -s probe/android-test.c -o root/android-test
 aarch64-linux-gnu-readelf -h root/init | grep AArch64
 (cd root && find . -print0 | sort -z | cpio --null -o -H newc --owner=0:0) | gzip -9n > ramdisk.gz
 gzip -9n -c kernel/artifacts/Image > Image.gz

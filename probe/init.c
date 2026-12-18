@@ -289,6 +289,28 @@ static void poll_worker(int tick) {
     else if(last>=0&&tick-last>6) strcpy(last_sample,"sensors=stale");
 }
 
+static pid_t runprobe(const char *path) {
+    pid_t pid=fork();
+    if(pid==0){
+        alarm(45);
+        execl(path,path,(char*)NULL);
+        _exit(127);
+    }
+    return pid;
+}
+static void result(pid_t *pid,const char *path,char *buf,size_t cap) {
+    if (*pid>0) {
+        int st=0;
+        if(waitpid(*pid,&st,WNOHANG)>0) {
+            *pid=-1;
+            if(!WIFEXITED(st)||WEXITSTATUS(st)!=0){
+                snprintf(buf,cap,"probe_failed=%s:%d",path,st);
+                return;
+            }
+        }
+    }
+    if(strncmp(buf,"probe_failed=",13)) readsys(path,buf,cap);
+}
 int main(void) {
     if (getpid()!=1) return 1;
     signal(SIGPIPE,SIG_IGN);
@@ -315,12 +337,19 @@ int main(void) {
     must(uname(&u));
     logline("PID1_READY");
     start_worker();
+    pid_t lp=0,bio=0;
+    char scan[720]="lp=pending",android[128]="bionic=pending";
     int wd=-1, usb=0, tty=-1, previous=-2;
     for (int i=0; i<120; ++i) {
         if (wd<0) wd=open("/dev/watchdog0", O_WRONLY|O_CLOEXEC);
         if (wd>=0) must(ioctl(wd,WDIOC_KEEPALIVE,0));
         int count=guard();
         poll_worker(i);
+        if(i>=6 && count>0 && lp==0) lp=runprobe("/lp-read");
+        if(i>=5 && bio==0 && (!access("/binderfs/diagnostic",F_OK)||i>=15))
+            bio=runprobe("/android-test");
+        result(&lp,"/lp.result",scan,sizeof scan);
+        result(&bio,"/bionic.result",android,sizeof android);
         if (count!=previous) {
             logline(count>0 ? "STORAGE_RO" : "STORAGE_PENDING");
             previous=count;
@@ -330,10 +359,11 @@ int main(void) {
         usb_state(state,sizeof state);
         if (i%5==0 || i==1) {
             char summary[256];
-            snprintf(summary,sizeof summary,"v5 Linux %s | USB %s | sd=%d RO=%s | WDT=%s | reboot %ds",
+            snprintf(summary,sizeof summary,"v6 Linux %s | USB %s | sd=%d RO=%s | WDT=%s | reboot %ds",
                 u.release,state,count,count>0?"yes":"pending",wd>=0?"active":"missing",120-i);
             logline(summary);
             logline(last_sample);
+            logline(scan);logline(android);
             if (i>=10 && i<=60) logline("Try two-finger swipe, then tap Vol+ and Vol- once");
         }
         if (usb && tty<0) {
@@ -347,9 +377,9 @@ int main(void) {
             }
         }
         if (tty>=0) {
-            char msg[1536];
-            int len=snprintf(msg,sizeof msg,"FLAME RAM kernel=%s usb=%s elapsed=%ds sd_nodes=%d ro=%s wdt=%s reboot_in=%ds %s\r\n",
-                u.release,state,i,count,count>0?"verified":"pending",wd>=0?"active":"missing",120-i,last_sample);
+            char msg[2560];
+            int len=snprintf(msg,sizeof msg,"FLAME RAM kernel=%s usb=%s elapsed=%ds sd_nodes=%d ro=%s wdt=%s reboot_in=%ds %s %s %s\r\n",
+                u.release,state,i,count,count>0?"verified":"pending",wd>=0?"active":"missing",120-i,last_sample,scan,android);
             if (write(tty,msg,len)<0 && errno!=EAGAIN) {close(tty); tty=-1;}
         }
         sleep(1);
