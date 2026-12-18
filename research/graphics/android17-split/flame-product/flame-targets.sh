@@ -2,7 +2,7 @@
 # A separate full PixelOS source tree on an approved, ordinary Unix builder.
 set -euo pipefail
 if [ "$#" -ne 2 ]; then
-    echo "usage: $0 {apply|verify|build} <disposable PixelOS checkout>" >&2
+    echo "usage: $0 {manifest|apply|verify|build} <disposable PixelOS checkout>" >&2
     exit 2
 fi
 action="$1"
@@ -27,6 +27,21 @@ cmp -- "$here/40-flame-v18-graphics.xml" "$top/.repo/local_manifests/40-flame-v1
     exit 1
 }
 test "$(git hash-object "$top/.repo/local_manifests/10-floral.xml")" = 1240db9a08b99c39aed51f0d533775b266975b3b
+if [[ "$action" == manifest ]]; then
+    python3 - "$top" "${roots[@]:1}" "${revs[@]:1}" <<'PY'
+import sys, pathlib, xml.etree.ElementTree as ET
+top = pathlib.Path(sys.argv[1])
+root = ET.parse(top / ".flame-logs/resolved.xml")
+n = (len(sys.argv)-2)//2
+for path, sha in zip(sys.argv[2:2+n],sys.argv[2+n:],strict=True):
+    rel = pathlib.Path(path).relative_to(top).as_posix()
+    matches = [p for p in root.findall("project") if p.get("path",p.get("name"))==rel]
+    if len(matches)!=1 or matches[0].get("revision")!=sha:
+        raise SystemExit(f"Expected a single pin for {rel} at {sha}")
+    print(rel, sha)
+PY
+    exit 0
+fi
 for i in "${!roots[@]}"; do
     got=$(git -C "${roots[i]}" rev-parse HEAD)
     if [ "$got" != "${revs[i]}" ]; then

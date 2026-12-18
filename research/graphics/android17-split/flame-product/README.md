@@ -32,6 +32,8 @@ Android-stub or KGSL library.
 
 ## Source checkout and targeted build
 
+On a configured Linux builder, run `bash build-clean.sh /path/to/new-flame-tree` from this directory to check local sockets and build tools, resolve all eight tracked project revisions before downloading the tree, then run the steps below. Repeat with the same dedicated directory to resume. It stores logs in `.flame-logs`, and after successful component verification stores the patch set, source lock and hashes under `out-flame-v18-graphics`. It does not flash a device, modify a phone or sign a release. Keep logs private if local build paths are sensitive.
+
 Before running a build use an approved Unix host with normal local UNIX
 sockets and enough RAM/disk for a complete Android checkout. Google
 [documents ~400 GB for a regular source checkout and build](https://source.android.com/docs/setup/start/requirements).
