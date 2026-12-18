@@ -155,6 +155,9 @@ static void prepare_groups(void){
         if(ctl>=0)close(ctl);
         close(d);
     }
+    // Drop our mount before init mounts the same hierarchy at the same point.
+    // The default cgroup2 hierarchy lives independently of any single mount.
+    REQUIRE(!umount(base));
     notice("cgroup2 system and apps ready");
 }
 static _Noreturn void handoff9(void){
