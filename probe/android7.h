@@ -19,7 +19,7 @@ static int setup7(void){
     for(int i=0;i<4;i++)mkdir(targets[i],0755);
     const char *dirs[]={"system","proc","dev","dev/binderfs","data","apex","linkerconfig","sys","tmp",NULL};
     for(int i=0;dirs[i];i++){char s[100];snprintf(s,sizeof s,"/android/%s",dirs[i]);mkdir(s,0755);}
-    chown("/android/data",1000,1000);
+    if(chown("/android/data",1000,1000))return 0;
     return 1;
 }
 static unsigned word(const byte *p){return p[0]+256u*p[1];}
@@ -161,7 +161,7 @@ static void android7(void){
         for(int i=0;i<3;i++){
             struct binderfs_device d={0};strcpy(d.name,names[i]);
             char from[128],to[128];snprintf(from,sizeof from,"binderfs/%s",names[i]);snprintf(to,sizeof to,"/android/dev/%s",names[i]);
-            if(!ioctl(ctl,BINDER_CTL_ADD,&d))symlink(from,to);
+            if(ioctl(ctl,BINDER_CTL_ADD,&d)||symlink(from,to))number7("binder_fail",errno);
         }
         close(ctl);
     }
