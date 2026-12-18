@@ -52,6 +52,9 @@ with open('scratch.raw','r+b') as disk:
     with zipfile.ZipFile(apex/'com.google.android.art.capex','w',zipfile.ZIP_DEFLATED) as z:
         z.write(runtime,'original_apex')
     P('fixture/system/bin/linker64').symlink_to('/apex/com.android.runtime/bin/linker64')
+    P('fixture/firmware').mkdir()
+    for filename in ('a630_sqe.fw','a640_gmu.bin','a640_zap.mdt','a640_zap.b00','a640_zap.b01','a640_zap.b02'):
+        P('fixture/firmware',filename).write_bytes(b'QEMU staging fixture')
     P('fixture/etc/vintf').mkdir(parents=True,exist_ok=True)
     P('fixture/etc/vintf/manifest.xml').write_text('<manifest/>')
     subprocess.run(['mkfs.ext4','-q','-F','-d','fixture','fixture.img','16M'],check=True)

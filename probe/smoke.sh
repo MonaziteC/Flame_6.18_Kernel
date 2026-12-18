@@ -13,7 +13,7 @@ grep -m1 -F 'mods=0,0,0,0,0' serial.txt
 grep -m1 -F 'more=0,0,0,0' serial.txt
 grep -m1 -F 'binder=8' serial.txt
 grep -m1 -F 'cpu_mask=3 ' serial.txt
-for expected in 'bionic=ok ndk_api=30 binder_ndk=8' meta_a=primary meta_b=backup a_init=1 b_init=1 a_linker=symlink a_hal=100 system_a=ext4 system_ext_a=ext4 vendor_a=ext4 product_a=ext4 system_b=ext4 scan=done joined=15 ram_binder=8 ram_hwbinder=8 ram_vndbinder=8 apex_runtime=0 apex_art=0 toybox=0 init_rpc=ok dalvik=0 exec7=done; do
+for expected in 'bionic=ok ndk_api=30 binder_ndk=8' meta_a=primary meta_b=backup a_init=1 b_init=1 a_linker=symlink a_hal=100 system_a=ext4 system_ext_a=ext4 vendor_a=ext4 product_a=ext4 system_b=ext4 scan=done joined=15 gpu_fw=0 ram_binder=8 ram_hwbinder=8 ram_vndbinder=8 apex_runtime=0 apex_art=0 toybox=0 init_rpc=ok dalvik=0 exec7=done; do
   grep -Fq "$expected" serial.txt || { echo "Missing $expected"; exit 1; }
 done
 sha256sum -c scratch.sha

@@ -1,3 +1,7 @@
+# Internal GPU integration build
+
+This CI artifact only exercises hardware enablement. It does not boot the Android desktop. Do not distribute as a desktop release.
+
 # Flame V7 · PixelOS B 槽用户空间测试
 
 仅供已解锁的 Pixel 4 小屏，当前活动槽必须为 B。解压到 Windows platform-tools 目录，在原厂 Fastboot 界面连接手机，运行

@@ -9,7 +9,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,16 +31,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for i in {1..75}; do
-            result=$(gh api repos/$GITHUB_REPOSITORY/actions/runs/50151505114 --jq '.conclusion // "waiting"')
+          for i in {1..145}; do
+            result=$(gh api repos/$GITHUB_REPOSITORY/actions/runs/50223002421 --jq '.conclusion // "waiting"')
             case "$result" in success) exit 0;; waiting) sleep 30;; *) echo "$result"; exit 1;; esac
           done
           exit 1
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50151505114
-          name: flame-6.18-experimental-50151505114
+          run-id: 50223002421
+          name: flame-6.18-experimental-50223002421
           path: kernel
       - uses: actions/download-artifact@v4
         with:
@@ -48,12 +48,22 @@ jobs:
           run-id: 50150033231
           name: temporary-loader
           path: stage1
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50164554757
-          name: flame-sensors
-          path: drivers
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld flex bison libelf-dev libssl-dev bc cmake zlib1g-dev libdw-dev libzstd-dev device-tree-compiler kmod
+      - name: Build pinned pahole 1.30 for BTF
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://deb.debian.org/debian/pool/main/d/dwarves/dwarves_1.30.orig.tar.xz -o pahole.tar.xz
+          echo '1c89f47dc4f127c4b9d3fb46c8386a40be45c36ef82e8df472418de9423fc5bb  pahole.tar.xz' | sha256sum -c -
+          mkdir dwarves
+          tar xf pahole.tar.xz -C dwarves --strip-components=1
+          cmake -S dwarves -B ph-build -DCMAKE_BUILD_TYPE=Release -DLIBBPF_EMBEDDED=ON
+          cmake --build ph-build --target pahole -j4
+          "$RUNNER_TEMP/ph-build/pahole" --version
+          echo "$RUNNER_TEMP/ph-build" >> "$GITHUB_PATH"
+      - run: bash board/modules.sh
       - run: bash probe/pack.sh
       - run: bash probe/smoke.sh
       - uses: actions/upload-artifact@v4
@@ -65,6 +75,6 @@ jobs:
       - run: cp probe/Probe.ps1 kit/
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-6.18-RAM-Probe-v7
+          name: Flame-6.18-GPU-integration-internal
           path: kit/
           retention-days: 30

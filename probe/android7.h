@@ -139,12 +139,17 @@ static void run7(const char *key,const char *path,const char *a,const char *b,in
     }
     publish();
 }
+#include "gpu8.h"
 static void android7(void){
     number7("joined",ready);publish();
     if(ready!=15)return;
     struct stat st;
     const char *src=!lstat("/sys7/system",&st)&&S_ISDIR(st.st_mode)?"/sys7/system":"/sys7";
     if(mount(src,"/android/system",NULL,MS_BIND,NULL))return;
+    int vendor=open("/android/vendor",O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    int fw=stage_gpu(vendor);
+    if(vendor>=0)close(vendor);
+    number7("gpu_fw",fw);publish();
     int root=open("/android",O_DIRECTORY|O_RDONLY);
     const char *packages[]={"runtime","art","i18n","tzdata","conscrypt","os.statsd","media","permission",NULL};
     for(int i=0;packages[i];i++)apex7(root,packages[i]);
