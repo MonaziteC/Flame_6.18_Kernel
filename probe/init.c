@@ -56,13 +56,24 @@ static int guard(void) {
     globfree(&g);
     return n;
 }
-static char statefile[256];
+static char boot_id[37];
+static void read_boot_id(void) {
+    char raw[38];
+    int fd=open("/proc/sys/kernel/random/boot_id",O_RDONLY|O_CLOEXEC);
+    if(fd<0)return;
+    ssize_t n=read(fd,raw,sizeof raw);close(fd);
+    if(n!=37 || raw[36]!='\n')return;
+    for(int i=0;i<36;i++){
+        if(i==8||i==13||i==18||i==23){if(raw[i]!='-')return;}
+        else if(!((raw[i]>='0'&&raw[i]<='9')||(raw[i]>='a'&&raw[i]<='f')))return;
+    }
+    memcpy(boot_id,raw,36);
+}
 static int bind_usb(void) {
     glob_t g = {0};
     int rc=glob("/sys/class/udc/*",0,NULL,&g);
     if (rc==GLOB_NOMATCH) return 0;
     if (rc || g.gl_pathc!=1) stop();
-    snprintf(statefile,sizeof statefile,"%s/state",g.gl_pathv[0]);
     put("UDC",strrchr(g.gl_pathv[0],'/')+1);
     globfree(&g);
     return 1;
@@ -76,47 +87,14 @@ static int load_module(const char *name) {
     int fd=open(path,O_RDONLY|O_CLOEXEC);
     if(fd<0) return errno;
     char args[48]={0};
-    int port=-1;
-    if(statefile[0] && !strcmp(name,"boot_watch")){
-        port=open("/dev/ttyGS0",O_WRONLY|O_NONBLOCK|O_NOCTTY|O_CLOEXEC);
-        snprintf(args,sizeof args,"serialfd=%d",port);
-    }
+    if(boot_id[0] && !strcmp(name,"boot_watch"))
+        snprintf(args,sizeof args,"runid=%s",boot_id);
     int rc=syscall(SYS_finit_module,fd,args,0);
     int err=rc<0?errno:0;
-    if(port>=0)close(port);
     close(fd);
     return err;
 }
 
-static int wanted(const char *s){
-    const char *keys[]={"V17 ","V13 ","V12 ","V11 ","V10 ","V9 ","FLAME-PROBE","init: ","linker: ","SELinux: ","apexd: ","CANNOT LINK","Attempted to kill init","Kernel panic","Fatal signal","SIGABRT","avc:  denied","reboot: ","init[1]","Bionic","libc: ","Watchdog","watchdog: ","[pid: 1]",NULL};
-    const char *skip[]={"serialno","bootconfig","command line","cmdline","password","token=","androidboot.","/data/user/",NULL};
-    for(int i=0;skip[i];i++)if(strstr(s,skip[i]))return 0;
-    for(int i=0;keys[i];i++)if(strstr(s,keys[i]))return 1;
-    return 0;
-}
-static void previous(int serial){
-    if(mkdir("/previous",0700)&&errno!=EEXIST)return;
-    if(mount("pstore","/previous","pstore",MS_RDONLY|MS_NOSUID|MS_NOEXEC|MS_NODEV,NULL))return;
-    glob_t g={0};
-    if(!glob("/previous/*-ramoops-*",0,NULL,&g)){
-        for(size_t i=0;i<g.gl_pathc;i++){
-            const char *path=g.gl_pathv[i];
-            if(!strstr(path,"/console-")&&!strstr(path,"/dmesg-"))continue;
-            int fd=open(path,O_RDONLY|O_NOFOLLOW);if(fd<0)continue;
-            static char b[300000];ssize_t n=read(fd,b,sizeof b-1);close(fd);
-            if(n<=0)continue;
-            b[n]=0;
-            char *mark=strstr(b,"PID1 exec /system/bin/init selinux_setup");
-            if(!mark)continue;
-            int count=0;
-            for(char *p=strtok(mark,"\n");p&&count<32;p=strtok(NULL,"\n")){
-                if(wanted(p)){dprintf(serial,"FLAME17 previous %.440s\r\n",p);count++;}
-            }
-        }
-    }
-    globfree(&g);umount("/previous");
-}
 static void wdt_state(void){
     const char *fields[]={"identity","state","timeout","timeleft","bootstatus",NULL};
     for(int i=0;fields[i];i++){
@@ -136,24 +114,16 @@ static void finish_console(int bound){
     if(serial>=0){
         struct termios t;
         if(!tcgetattr(serial,&t)){cfmakeraw(&t);tcsetattr(serial,TCSANOW,&t);}
-        previous(serial);
-        int k=open("/dev/kmsg",O_RDONLY|O_NONBLOCK|O_CLOEXEC);
-        char buf[4096];
-        for(int j=0;k>=0&&j<4096;j++){
-            ssize_t n=read(k,buf,sizeof buf-1);if(n<=0)break;
-            buf[n]=0;char *s=strchr(buf,';');if(!s)continue;
-            s++;s[strcspn(s,"\r\n")]=0;
-            if(wanted(s))dprintf(serial,"FLAME17 %.480s\r\n",s);
+        // The early CDC port is unauthenticated: send no kernel or Android logs.
+        // The per-boot nonce binds later, authorized ADB reads to this exact boot.
+        for(int i=0;i<20;i++){
+            if(boot_id[0])dprintf(serial,"FLAME18 RUN %s\r\n",boot_id);
+            dprintf(serial,"FLAME18 EARLY_END Android controls USB after handoff\r\n");
+            usleep(250000);
         }
-        if(k>=0)close(k);
-        dprintf(serial,"FLAME17 EARLY_END keeping CDC for Android startup\r\n");
-        usleep(600000);close(serial);
+        close(serial);
     }
-    if(bound){
-        must(chdir("/"));
-        logline("V17 CDC retained");
-        return;
-    }
+    if(bound)put("UDC","\n"); // configfs removes the gadget from the UDC
     if(unlink("configs/c.1/acm.usb0")||rmdir("functions/acm.usb0")||
        rmdir("configs/c.1")||rmdir("strings/0x409"))logline("V17 configfs cleanup incomplete");
     must(chdir("/"));
@@ -187,6 +157,7 @@ int main(void) {
     must(uname(&u));
     logline("PID1_READY");
 
+    read_boot_id();
     wdt_state();
 
     int usb=0,stable=0,prev=-1;

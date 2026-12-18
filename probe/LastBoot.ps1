@@ -1,24 +1,30 @@
-# Windows PowerShell 5.1. Local recovery only, without root.
+# Offline local recovery through a single already-authorized USB device. Never changes settings.
+[CmdletBinding()]
+param([string]$BootLog)
 $ErrorActionPreference='Stop'
-Set-Location -LiteralPath $PSScriptRoot
-$adb=Join-Path $PSScriptRoot 'adb.exe'
-if (!(Test-Path $adb)) { $adb=(Get-Command adb.exe).Source }
-$devices=@(& $adb devices | Where-Object { $_ -match '^\S+\s+device\s*$' })
-if ($devices.Count -ne 1) { throw 'Connect one authorized Android device with USB debugging enabled.' }
-$id=($devices[0] -split '\s+')[0]
-if ((& $adb -s $id shell getprop ro.product.device) -notmatch '^flame\s*$') { throw 'Expected Pixel 4 (flame).' }
-$log='last-boot-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.log'
-$pattern='V(9|10|11|12|13|14|15|16|17) |FLAME-PROBE|init: |init\[1\]|avc:\s+denied|SELinux:|Fatal signal|Kernel panic|Attempted to kill init|Rebooting|watchdog bite|reboot: |CANNOT LINK|SYSTEM_LAST_KMSG|SYSTEM_RECOVERY_KMSG|SYSTEM_SERVER_WATCHDOG'
-$skip='serialno|bootconfig|command line|cmdline|password|token=|androidboot\.|/data/user/|imei|imsi'
-$found=0
-foreach ($key in 'ro.boot.bootreason','sys.boot.reason') {
-    $value=& $adb -s $id shell getprop $key
-    "$key=$value" | Add-Content -Encoding UTF8 $log
+. (Join-Path $PSScriptRoot 'UsbCapture.ps1')
+if (!$BootLog) {
+    $item=Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'boot-v18-*.log' -File |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (!$item) { throw 'No V18 run record available for matching. Unrelated or stale boot records will not be exported.' }
+    $BootLog=$item.FullName
 }
-foreach ($tag in 'SYSTEM_LAST_KMSG','SYSTEM_RECOVERY_KMSG') {
-    $lines=@(& $adb -s $id shell dumpsys dropbox --print $tag | Where-Object { $_ -match $pattern -and $_ -notmatch $skip } | Select-Object -Last 260)
-    if ($lines.Count) { $lines | Add-Content -Encoding UTF8 $log }
-    if ($lines -match 'V(9|10|11|12|13|14|15|16|17) |FLAME-PROBE') { $found=1 }
-}
-if (!$found) { Write-Warning 'No Flame marker in accessible records. Logs may be stale, restricted or absent.' }
-Write-Host "Saved $log. Review before sharing."
+$runs=@(Get-Content -LiteralPath $BootLog | Where-Object { $_ -cmatch '^FLAME18 RUN ([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$' } |
+    ForEach-Object { $_.Substring(12) } | Select-Object -Unique)
+if ($runs.Count -ne 1) { throw 'Expected exactly one V18 boot ID in the input.' }
+$id18=$runs[0]; $adbPath=Get-FlameAdb
+if (!$adbPath) { throw 'Android platform-tools adb.exe not found.' }
+$body=@'
+[ "$(getprop ro.product.device)" = flame ] && [ "$(getenforce)" = Enforcing ] || exit 1
+for tag in SYSTEM_LAST_KMSG SYSTEM_RECOVERY_KMSG; do
+  dumpsys dropbox --print "$tag" 2>/dev/null |
+    grep -oE 'V18(STATE|EVENT) run=@RUN@ t=[0-9]+ (uev=[01] apex=[01] sm=[01] sf=[01] z64=[01] z32=[01] sys=[01] anim=[01]|kind=(panic|restart) pid1=[01])' | tail -n 60
+done
+'@
+$out=Invoke-FlameShell $adbPath ($body.Replace('@RUN@',$id18)) 12000
+$rx='^V18(?:STATE run='+[regex]::Escape($id18)+' t=\d+ uev=[01] apex=[01] sm=[01] sf=[01] z64=[01] z32=[01] sys=[01] anim=[01]|EVENT run='+[regex]::Escape($id18)+' t=\d+ kind=(?:panic|restart) pid1=[01])$'
+$matched=@(($out -split '\r?\n') | Where-Object { $_ -cmatch $rx } | Select-Object -Unique)
+if (!$matched.Count) { Write-Warning 'No records for this boot were accessible. This does not establish a restart, panic or Android service failure.'; return }
+$log=Join-Path $PSScriptRoot ('last-boot-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.log')
+$matched | Out-File -Encoding UTF8 -LiteralPath $log
+Write-Host "Saved $log"

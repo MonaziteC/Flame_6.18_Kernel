@@ -1,0 +1,19 @@
+--- a/spi-geni-qcom.c
++++ b/spi-geni-qcom.c
+@@ -498,10 +498,12 @@
+ 		return ret;
+ 	}
+ 
+-	if (!xfer->cs_change) {
+-		if (!list_is_last(&xfer->transfer_list, &spi->cur_msg->transfers))
+-			peripheral.fragmentation = FRAGMENTATION;
+-	}
++	/*
++	 * Keep CS across middle transfers by default, and after the final
++	 * transfer only when requested (e.g. Citadel header and wait phases).
++	 */
++	peripheral.fragmentation = list_is_last(&xfer->transfer_list, &spi->cur_msg->transfers) ?
++				   xfer->cs_change : !xfer->cs_change;
+ 
+ 	if (peripheral.cmd & SPI_RX) {
+ 		dmaengine_slave_config(mas->rx, &config);

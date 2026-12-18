@@ -33,6 +33,11 @@ jobs:
           $errors = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile("$PWD/probe/LastBoot.ps1",[ref]$null,[ref]$errors)
           if ($errors) { throw "$errors" }
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile("$PWD/probe/UsbCapture.ps1",[ref]$null,[ref]$errors)
+          if ($errors) { throw "$errors" }
+      - name: Verify USB log correlation and desktop acceptance
+        run: python3 probe/test_usb_capture.py
       - name: Wait for pinned kernel build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,9 +84,9 @@ jobs:
           name: virtual-arm64-log
           path: serial.txt
           if-no-files-found: ignore
-      - run: cp probe/Probe.ps1 probe/LastBoot.ps1 kit/
+      - run: cp probe/Probe.ps1 probe/LastBoot.ps1 probe/UsbCapture.ps1 kit/
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-6.18-V17-Android
+          name: Flame-6.18-V18-Android
           path: kit/
           retention-days: 30

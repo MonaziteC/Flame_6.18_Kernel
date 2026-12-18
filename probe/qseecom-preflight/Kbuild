@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Object-only experiment, no standalone/loadable module and no V18 hook.
+always-y += qsee-dmabuf-range.o

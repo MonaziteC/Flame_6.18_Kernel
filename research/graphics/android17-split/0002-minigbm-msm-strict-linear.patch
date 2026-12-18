@@ -1,0 +1,27 @@
+diff --git a/msm.c b/msm.c
+--- a/msm.c
++++ b/msm.c
+@@ -330,11 +330,20 @@
+ 		DRM_FORMAT_MOD_LINEAR,
+ 	};
+ 
++	if (!bo->drv->compression) {
++		/* The split KMS consumer can only import a linear buffer. A caller
++		 * that passed an explicit modifier list must allow LINEAR; do not
++		 * silently allocate outside that list.
++		 */
++		if (!drv_has_modifier(modifiers, count, DRM_FORMAT_MOD_LINEAR))
++			return -EINVAL;
++
++		return msm_bo_create_for_modifier(bo, width, height, format,
++						  DRM_FORMAT_MOD_LINEAR);
++	}
++
+ 	uint64_t modifier =
+ 	    drv_pick_modifier(modifiers, count, modifier_order, ARRAY_SIZE(modifier_order));
+-
+-	if (!bo->drv->compression && modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED)
+-		modifier = DRM_FORMAT_MOD_LINEAR;
+ 
+ 	return msm_bo_create_for_modifier(bo, width, height, format, modifier);
+ }

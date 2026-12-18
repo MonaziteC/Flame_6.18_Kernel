@@ -1,0 +1,113 @@
+diff --git a/drm/ResourceManager.cpp b/drm/ResourceManager.cpp
+--- a/drm/ResourceManager.cpp
++++ b/drm/ResourceManager.cpp
+@@ -52,13 +52,32 @@
+   color_pipeline_enabled_ = Properties::UseColorPipeline();
+   force_p3_support_ = Properties::ForceP3Support();
+ 
+-  // Could be a valid path or it can have at the end of it the wildcard %
+-  // which means that it will try open all devices until an error is met.
++  // A path, a trailing-percent wildcard, or a KMS driver:<name> selector.
+   std::string path_pattern = Properties::GetDevicePath();
+   if (path_pattern.empty()) {
+     path_pattern = "/dev/dri/card%";
+   }
+-  if (path_pattern.back() != '%') {
++  constexpr std::string_view kDriverSelector = "driver:";
++  if (path_pattern.compare(0, kDriverSelector.size(), kDriverSelector) == 0) {
++    // Primary DRM nodes use minors 0..63. Do not stop at the first missing
++    // node; platform driver probe order is not stable.
++    constexpr uint32_t kPrimaryNodeCount = 64;
++    const std::string driver = path_pattern.substr(kDriverSelector.size());
++    if (driver.empty()) {
++      ALOGE("Empty DRM driver selector");
++    } else {
++      for (uint32_t idx = 0; idx < kPrimaryNodeCount; ++idx) {
++        const auto path = "/dev/dri/card" + std::to_string(idx);
++        auto dev = DrmDevice::CreateInstance(path, this, idx, driver);
++        if (dev) {
++          drms_.emplace_back(std::move(dev));
++        }
++      }
++      if (drms_.empty()) {
++        ALOGE("No KMS device with DRM driver %s", driver.c_str());
++      }
++    }
++  } else if (path_pattern.back() != '%') {
+     auto dev = DrmDevice::CreateInstance(path_pattern, this, 0);
+     if (dev) {
+       drms_.emplace_back(std::move(dev));
+diff --git a/drm/DrmDevice.h b/drm/DrmDevice.h
+--- a/drm/DrmDevice.h
++++ b/drm/DrmDevice.h
+@@ -19,6 +19,7 @@
+ #include <cstdint>
+ #include <map>
+ #include <optional>
++#include <string_view>
+ #include <tuple>
+ 
+ #include "drm/DrmUnique.h"
+@@ -43,7 +44,9 @@
+   ~DrmDevice();
+ 
+   static auto CreateInstance(std::string const &path, ResourceManager *res_man,
+-                             uint32_t index) -> std::unique_ptr<DrmDevice>;
++                             uint32_t index,
++                             std::string_view required_driver = {})
++      -> std::unique_ptr<DrmDevice>;
+ 
+   auto &GetFd() const {
+     return fd_;
+@@ -109,7 +112,8 @@
+   explicit DrmDevice(ResourceManager *res_man, uint32_t index);
+   auto Init(const char *path) -> int;
+ 
+-  static auto IsKMSDev(const char *path) -> bool;
++  static auto IsKMSDev(const char *path, std::string_view required_driver)
++      -> bool;
+ 
+   SharedFd fd_;
+   const uint32_t index_in_dev_array_;
+diff --git a/drm/DrmDevice.cpp b/drm/DrmDevice.cpp
+--- a/drm/DrmDevice.cpp
++++ b/drm/DrmDevice.cpp
+@@ -44,9 +44,10 @@
+ DrmDevice::~DrmDevice() = default;
+ 
+ auto DrmDevice::CreateInstance(std::string const &path,
+-                               ResourceManager *res_man, uint32_t index)
++                               ResourceManager *res_man, uint32_t index,
++                               std::string_view required_driver)
+     -> std::unique_ptr<DrmDevice> {
+-  if (!IsKMSDev(path.c_str())) {
++  if (!IsKMSDev(path.c_str(), required_driver)) {
+     return {};
+   }
+ 
+@@ -271,10 +272,24 @@
+   return name;
+ }
+ 
+-auto DrmDevice::IsKMSDev(const char *path) -> bool {
++auto DrmDevice::IsKMSDev(const char *path, std::string_view required_driver)
++    -> bool {
+   auto fd = MakeUniqueFd(open(path, O_RDWR | O_CLOEXEC));
+   if (!fd) {
+     return false;
++  }
++
++  if (!required_driver.empty()) {
++    auto *version = drmGetVersion(*fd);
++    if (version == nullptr) {
++      return false;
++    }
++    const bool matches = version->name != nullptr &&
++                         required_driver == std::string_view(version->name);
++    drmFreeVersion(version);
++    if (!matches) {
++      return false;
++    }
+   }
+ 
+   auto res = MakeDrmModeResUnique(*fd);

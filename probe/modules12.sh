@@ -23,6 +23,10 @@ cp common/drivers/dma/qcom/gpi.c ext/dma/qcom/
 cp common/drivers/thermal/thermal_hwmon.h ext/thermal/
 cp common/drivers/thermal/qcom/tsens*.[ch] ext/thermal/qcom/
 cp common/drivers/{i2c/busses/i2c-qcom-geni,spi/spi-geni-qcom,power/supply/max1720x_battery}.c ext/
+# GPI portion of upstream 5ac5ec84734f. This ACK uses manual CS in FIFO mode.
+patch --batch --fuzz=0 --forward -d ext -p1 < probe/geni-gpi-cs.patch
+python3 probe/test-geni-gpi-cs.py ext/spi-geni-qcom.c ext/dma/qcom/gpi.c \
+    common/include/linux/dma/qcom-gpi-dma.h common/include/linux/bitfield.h
 cp common/drivers/{cpufreq/qcom-cpufreq-hw,input/misc/pm8941-pwrkey,rtc/rtc-pm8xxx}.c ext/
 curl -fsSL --retry 3 'https://gitlab.nura.eco/soc/qualcomm-sm8150/linux/-/archive/v7.0.0-sm8150/linux-v7.0.0-sm8150.tar.gz?path=drivers/input/touchscreen/fts_touch' -o ft.tar.gz
 echo '646a48855cae9ff6c4e643e308ddc277f929a5f2e7a38b7b2211962114c033ab  ft.tar.gz' | sha256sum -c -

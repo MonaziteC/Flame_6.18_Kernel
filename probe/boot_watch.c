@@ -12,53 +12,11 @@
 #include <linux/sched/signal.h>
 #include <linux/workqueue.h>
 
-#include <linux/fs.h>
-#include <linux/file.h>
-static int serialfd=-1;
-module_param(serialfd,int,0);
-static struct file *port;
-static struct kmsg_dump_iter cursor;
-static void stream(struct work_struct *work);
-static DECLARE_DELAYED_WORK(stream_work,stream);
-static bool selected(const char *s)
-{
-    static const char *const keys[]={"V17 ","init: ","apexd: ","vold: ","linker: ","Fatal signal","CANNOT LINK","avc:  denied","keymaster","citadel","qsee","spi_geni","898000","surfaceflinger","zygote","Kernel panic","reboot: ","SELinux: ","keystore2","hwservicemanager: ","watchdog: "};
-    static const char *const exclude[]={"serialno","password","androidboot.","token=","/data/user/","cmdline","bootconfig","imei","imsi","keyblob","credential","secret","Authorization","private_key"};
-    unsigned int i;
-    for(i=0;i<ARRAY_SIZE(exclude);i++)if(strstr(s,exclude[i]))return false;
-    for(i=0;i<ARRAY_SIZE(keys);i++)if(strstr(s,keys[i]))return true;
-    return false;
-}
-static void stream(struct work_struct *work)
-{
-    static char raw[1024],out[1100];
-    static size_t off,total;
-    static unsigned int failures;
-    unsigned int budget=256;
-    size_t len;
-    u64 now=ktime_get_seconds();
-    if(!port)return;
-    while(budget-- && now<300){
-        ssize_t n;
-        if(off==total){
-            if(!kmsg_dump_get_line(&cursor,false,raw,sizeof(raw)-1,&len))break;
-            raw[min_t(size_t,len,sizeof(raw)-1)]=0;
-            if(!selected(raw))continue;
-            raw[strcspn(raw,"\r\n")]=0;
-            total=scnprintf(out,sizeof(out),"FLAME17 LIVE %s\r\n",raw);
-            off=0;
-        }
-        n=kernel_write(port,out+off,total-off,NULL);
-        if(n<=0){
-            if(++failures==100)pr_warn("V17 USB stream stalled err=%zd\n",n);
-            break;
-        }
-        failures=0;
-        off+=n;
-    }
-    if(now<300)schedule_delayed_work(&stream_work,msecs_to_jiffies(50));
-    else {fput(port);port=NULL;}
-}
+// Do not write to a userspace tty from a kworker. Policy and USB ownership
+// transfer to Android at handoff. Retain only fixed-format states for the
+// already-configured kernel console/pstore; there is no new transport.
+static char runid[37];
+module_param_string(runid,runid,sizeof(runid),0);
 static void reasons(void)
 {
     static char msg[1024], saved[6][240];
@@ -104,6 +62,10 @@ static void check_services(struct work_struct *work)
     rcu_read_unlock();
     pr_notice("V17 t=%llu ueventd=%d apexd=%d sm=%d sf=%d z64=%d z32=%d system_server=%d bootanim=%d\n",
               now,pid[0],pid[1],pid[2],pid[3],pid[4],pid[5],pid[6],pid[7]);
+    if(runid[0])
+        pr_notice("V18STATE run=%s t=%llu uev=%u apex=%u sm=%u sf=%u z64=%u z32=%u sys=%u anim=%u\n",
+                  runid,now,!!pid[0],!!pid[1],!!pid[2],!!pid[3],
+                  !!pid[4],!!pid[5],!!pid[6],!!pid[7]);
     if(now<240)schedule_delayed_work(&service_work,10*HZ);
 }
 
@@ -135,6 +97,9 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
         line[strcspn(line,"\r\n")]=0;
         strscpy(history[n++%KEEP],line,sizeof(history[0]));
     }
+    if(runid[0])
+        pr_emerg("V18EVENT run=%s t=%llu kind=restart pid1=%u\n",
+                 runid,now,(unsigned int)(current->pid==1));
     pr_emerg("V17 restart request pid=%d task=%.16s uptime=%llu second_stage_seen=%d\n",
              current->pid,current->comm,now,second);
     for(i=n>KEEP?n-KEEP:0;i<n;i++)
@@ -147,6 +112,9 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
 }
 static int on_panic(struct notifier_block *nb,unsigned long event,void *arg)
 {
+    if(runid[0])
+        pr_emerg("V18EVENT run=%s t=%llu kind=panic pid1=%u\n",
+                 runid,ktime_get_seconds(),(unsigned int)(current->pid==1));
     pr_emerg("V17 kernel panic pid=%d task=%.16s\n",current->pid,current->comm);
     return NOTIFY_DONE;
 }
@@ -158,21 +126,12 @@ static int __init boot_watch_init(void)
     if(err)return err;
     err=atomic_notifier_chain_register(&panic_notifier_list,&panic_nb);
     if(err){unregister_reboot_notifier(&restart_nb);return err;}
-    port=serialfd>=0?fget(serialfd):NULL;
-    if(!port)pr_notice("V17 serial unavailable\n");
-    else {
-        kmsg_dump_rewind(&cursor);
-        schedule_delayed_work(&stream_work,HZ);
-        pr_notice("V17 serial stream armed\n");
-    }
     schedule_delayed_work(&service_work,2*HZ);
     pr_notice("V17 reboot observer registered\n");
     return 0;
 }
 static void __exit boot_watch_exit(void)
 {
-    cancel_delayed_work_sync(&stream_work);
-    if(port)fput(port);
     cancel_delayed_work_sync(&service_work);
     atomic_notifier_chain_unregister(&panic_notifier_list,&panic_nb);
     unregister_reboot_notifier(&restart_nb);
