@@ -19,6 +19,7 @@ cp probe/qseecom-preflight/qsee-dmabuf-range.[ch] research/flame-dmabuf/{window-
 printf 'obj-m := window.o\nwindow-y := qsee-dmabuf-range.o flame-window.o window-ci.o\n' > mod/Makefile
 build M="$root/mod" modules
 cp mod/window.ko tiny/
+sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 aarch64-linux-gnu-gcc -Wall -Werror -static -Os research/flame-dmabuf/init-test.c -o tiny/init
 (cd tiny; find . -print0|cpio --null -o -H newc --owner=0:0) |gzip -n >tiny.gz
 timeout 90 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -smp 2 -m 1536 -nodefaults -nographic -no-reboot -serial stdio -monitor none -nic none \

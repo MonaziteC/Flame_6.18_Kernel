@@ -35,7 +35,7 @@ jobs:
           cmake --build ph-build --target pahole -j4
           "$RUNNER_TEMP/ph-build/pahole" --version
           echo "$RUNNER_TEMP/ph-build" >> "$GITHUB_PATH"
-      - run: sudo apt-get install -y cpio qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - run: sudo apt-get install -y cpio qemu-system-arm
       - run: bash research/flame-dmabuf/test.sh
       - uses: actions/upload-artifact@v4
         if: always()
