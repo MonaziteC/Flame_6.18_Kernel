@@ -62,7 +62,7 @@ if (-not $Boot) { Write-Host 'Check only. No image sent.'; return }
 $slotInfo = Read-Fastboot "-s $id getvar current-slot"
 if ($slotInfo -notmatch '(?m)current-slot:\s*([ab])\s*$') { throw 'Cannot confirm current slot.' }
 $slot = $Matches[1]
-if ($slot -ne 'b') { throw 'V8 needs active slot b. Stop and report slot. Do not switch.' }
+if ($slot -ne 'b') { throw 'V9 needs active slot b. Stop and report slot. Do not switch.' }
 Write-Host "Original active slot: $slot"
 $ports = @([System.IO.Ports.SerialPort]::GetPortNames())
 Save-UsbState 'Original fastboot'
@@ -85,10 +85,10 @@ if (-not $ready) {
     throw 'U-Boot not detected. Second image withheld. See usb.log.'
 }
 Save-UsbState 'U-Boot verified'
-Write-Host 'V8: After 15 seconds, swipe with two fingers, then tap Volume Up and Volume Down separately.'
+Write-Host 'V9: PixelOS startup attempt. USB may disconnect. No scheduled reboot.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
-$logfile = 'probe-v8-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
-Write-Host "Saving diagnostic samples to $logfile"
+$logfile = 'boot-v9-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
+Write-Host "Saving early boot messages to $logfile"
 $limit = (Get-Date).AddSeconds(92)
 $found = $false
 $nextUsb = (Get-Date).AddSeconds(4)
@@ -118,7 +118,7 @@ while ((Get-Date) -lt $limit) {
         $serial.Open()
         while ((Get-Date) -lt $limit) {
             $msg = $serial.ReadLine().Trim()
-            if ($msg -match '^FLAME RAM kernel=') {
+            if ($msg -match '^FLAME9 ') {
                 $found = $true
                 $msg += " active_slot=$slot"
                 Write-Host $msg
@@ -127,5 +127,5 @@ while ((Get-Date) -lt $limit) {
         }
     } catch [System.TimeoutException] { continue } catch { if ($found) { break } } finally { $serial.Dispose() }
 }
-if (-not $found) { throw 'No diagnostic line received. Do not flash. Return to Android bootloader.' }
-Write-Host 'Serial capture ended. Confirm that Android starts normally.'
+if (-not $found) { throw 'No early serial output. Check the phone screen. Do not flash.' }
+Write-Host 'Early capture ended. Check the phone screen for Android startup.'

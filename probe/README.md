@@ -1,9 +1,11 @@
-# Pixel 4 Flame V8 GPU
+# Pixel 4 V9 / Android PID 1
 
-Experimental Linux 6.18 RAM boot for unlocked Flame on active slot B. No Android desktop or GPU-accelerated UI. The CPU dashboard uses /dev/fb0 when a compatible framebuffer exists. GPU identifier 640 means the MSM driver returned that identifier. GPU firmware OK only records staging from vendor. QEMU uses synthetic files.
-
-Extract beside fastboot.exe. Start at original bootloader fastboot.
+Experimental RAM boot for unlocked Pixel 4 (flame), active slot B, PixelOS 17. Extract next to fastboot.exe, start in stock bootloader fastboot and run
 
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Probe.ps1 -Boot
 
-Reboots after about 60 seconds in Linux. If frozen or overheating hold power to reboot. Do not flash. Keep probe-v8-*.log. Do not switch slots or erase data.
+No flash or slot switching. This boot tries the installed system's init with selinux_setup as PID 1. Temporary data and metadata are lost on restart. The stock system partition files are used read-only. This is a custom RAM boot and is outside normal stock boot verification. Use only your own trusted installation.
+
+No scheduled reboot after handoff. A failure may cause reboot, a blank screen or a hang. Hold power for about 30 seconds to force a restart if stuck or overheating. Do not leave unattended. USB may disconnect when Android takes over. The Windows capture timeout only ends logging. Review boot-v9-*.log for sensitive data before sharing.
+
+The CI init fixture checks PID, arguments, mount flags, the temporary mount list and storage guard. It does not run Android. Original vendor graphics libraries may not work with the mainline DRM driver. No claim of working graphics, telephony, charger management or a working launcher.

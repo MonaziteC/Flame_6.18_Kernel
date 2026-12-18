@@ -1,4 +1,4 @@
-name: Two-stage RAM probe and ARM64 smoke test
+name: Flame Android PID1 handoff and ARM64 smoke test
 on:
   push:
     branches: [develop]
@@ -76,6 +76,6 @@ jobs:
       - run: cp probe/Probe.ps1 kit/
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-6.18-V8-GPU
+          name: Flame-6.18-V9-Android
           path: kit/
           retention-days: 30

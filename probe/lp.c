@@ -163,7 +163,7 @@ static int map_one(int ctl,dev_t dev,struct meta *m,byte *p,int index,char slot)
     if(pread(fd,sb,sizeof sb,1024)!=sizeof sb){result=-EIO;goto done;}
     int ext=sb[56]==0x53&&sb[57]==0xef;
     if(!ext&&u32(sb)!=0xe0f5e1e2){result=-ENODEV;goto done;}
-    if(mount("/lp.block","/lp",ext?"ext4":"erofs",MS_RDONLY|MS_NODEV|((enabled&&slot=='b')?0:MS_NOEXEC)|MS_NOSUID,ext?"noload":NULL)){
+    if(mount("/lp.block","/lp",ext?"ext4":"erofs",MS_RDONLY|MS_NODEV|((enabled&&slot=='b')?0:(MS_NOEXEC|MS_NOSUID)),ext?"noload":NULL)){
         result=-errno;goto done;
     }
     int dir=open("/lp",O_DIRECTORY|O_RDONLY);
@@ -178,7 +178,7 @@ done:
     if(ioctl(ctl,DM_DEV_REMOVE,d))_exit(10);
     return result;
 }
-int main(void){
+static int prepare(void){
     enabled=setup7();
     int fd=find_super();
     if(fd<0){strcpy(report,"lp=no_ro_super");publish();return 1;}
@@ -195,7 +195,7 @@ int main(void){
     strcpy(report,"lp=geometry_ok");publish();
     byte *buf=malloc(max);if(!buf)return 5;
     const char *names[]={"system","system_ext","vendor","product"};
-    for(unsigned i=0;i<slots&&i<2;i++){
+    for(unsigned i=1;i<slots&&i<2;i++){
         struct meta m={0}; int ok=0;unsigned copy=0;
         char key[64],value[32],slot='a'+i;
         for(unsigned j=0;j<2&&!ok;j++){
@@ -218,5 +218,12 @@ int main(void){
             add(key,value);publish();
         }
     }
-    add("scan","done");publish();android7();return 0;
+    add("scan","done");publish();handoff9();
+}
+
+int main(void){
+    if(getpid()!=1)return 1;
+    int rc=prepare();
+    dprintf(open("/dev/kmsg",O_WRONLY),"<3>V9 mount failure %d %s\n",rc,report);
+    sleep(6);reboot(RB_AUTOBOOT);return 1;
 }
