@@ -35,13 +35,21 @@ jobs:
           cmake --build ph-build --target pahole -j4
           "$RUNNER_TEMP/ph-build/pahole" --version
           echo "$RUNNER_TEMP/ph-build" >> "$GITHUB_PATH"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: ack
         with:
           path: |
             common
             out
           key: flame-qsee-ack-3dd93d5-50223002421-v1
       - run: bash research/qsee-build/build.sh
+      - uses: actions/cache/save@v4
+        if: always() && steps.ack.outputs.cache-hit != 'true' && hashFiles('out/Module.symvers') != ''
+        with:
+          path: |
+            common
+            out
+          key: flame-qsee-ack-3dd93d5-50223002421-v1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

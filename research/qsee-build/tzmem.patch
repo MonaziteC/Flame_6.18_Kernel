@@ -1,0 +1,80 @@
+--- a/qseecom/qseecom.c
++++ b/qseecom/qseecom.c
+@@ -609,23 +609,45 @@
+ 	return ret;
+ }
+ 
+-static char *__qseecom_alloc_tzbuf(uint32_t size,
+-				phys_addr_t *pa, struct qtee_shm *shm)
+-{
+-	char *tzbuf = NULL;
+-	int ret = qtee_shmbridge_allocate_shm(size, shm);
+-
+-	if (ret)
+-		return NULL;
+-	tzbuf = shm->vaddr;
+-	memset(tzbuf, 0, size);
+-	*pa = shm->paddr;
+-	return tzbuf;
++/* Compile-only generic-TZMEM candidate for kernel-owned scratch.
++ * External buffer permissions, cache operations and SCM remain vendor APIs.
++ * Never bind on hardware without validating those providers and lifetimes.
++ */
++#include <linux/firmware/qcom/qcom_tzmem.h>
++#include "stage.h"
++static struct qcom_tzmem_pool *flame_pool;
++
++static char *__qseecom_alloc_tzbuf(uint32_t size, phys_addr_t *pa,
++                                  struct qtee_shm *shm)
++{
++    struct flame_stage stage = {};
++    phys_addr_t addr;
++
++    if (!pa || !shm || shm->vaddr ||
++        flame_stage_alloc(&stage, flame_pool, size, MAX_DIP))
++        return NULL;
++    addr = qcom_tzmem_to_phys(stage.data);
++    if (!addr || addr == (phys_addr_t)-1) {
++        flame_stage_free(&stage);
++        return NULL;
++    }
++    shm->vaddr = stage.data;
++    shm->size = stage.len;
++    shm->paddr = addr;
++    *pa = addr;
++    return stage.data;
+ }
+ 
+ static void __qseecom_free_tzbuf(struct qtee_shm *shm)
+ {
+-	qtee_shmbridge_free_shm(shm);
++    struct flame_stage stage;
++
++    if (!shm || !shm->vaddr)
++        return;
++    stage.data = shm->vaddr;
++    stage.len = shm->size;
++    flame_stage_free(&stage);
++    *shm = (struct qtee_shm){};
+ }
+ 
+ static void qseecom_dma_buf_map_init_vaddr_wrapper(void *vaddr,
+@@ -9876,7 +9898,17 @@
+ {
+ 	int rc = 0;
+ 
+-	rc = qseecom_register_shmbridge(pdev);
++	const struct qcom_tzmem_pool_config cfg = {
++        .policy = QCOM_TZMEM_POLICY_STATIC,
++        .initial_size = 8 * MAX_DIP,
++        .max_size = 8 * MAX_DIP,
++    };
++
++    flame_pool = devm_qcom_tzmem_pool_new(&pdev->dev, &cfg);
++    if (IS_ERR(flame_pool))
++        return PTR_ERR(flame_pool);
++
++    rc = qseecom_register_shmbridge(pdev);
+ 	if (rc)
+ 		return rc;
+ 	rc = qseecom_init_control();

@@ -45,6 +45,22 @@ cp mod/qseecom_dlkm.o mod/qseecom/*.o evidence/
 llvm-readelf -h mod/qseecom_dlkm.o |grep AArch64
 llvm-nm -u mod/qseecom_dlkm.o |awk '{print $NF}' |sort -u >evidence/imports
 comm -23 evidence/imports <(awk '{print $2}' out/Module.symvers|sort -u) |tee evidence/missing
+mkdir -p evidence/baseline
+mv evidence/{imports,missing,*.o,compile.log} evidence/baseline/
+cp research/flame-dmabuf/stage.[ch] mod/
+patch -d mod -p1 < research/qsee-build/tzmem.patch
+echo 'qseecom_dlkm-y += stage.o' >>mod/Makefile
+echo 'ccflags-y += -I$(src)' >>mod/Makefile
+build M="$root/mod" qseecom_dlkm.o 2>&1 |tee evidence/compile.log
+cp mod/qseecom_dlkm.o mod/qseecom/*.o mod/stage.o evidence/
+llvm-readelf -h mod/qseecom_dlkm.o |grep AArch64
+llvm-nm -u mod/qseecom_dlkm.o |awk '{print $NF}' |sort -u >evidence/imports
+comm -23 evidence/imports <(awk '{print $2}' out/Module.symvers|sort -u) |tee evidence/missing
+comm -23 evidence/baseline/missing evidence/missing >evidence/removed
+grep -qx qtee_shmbridge_allocate_shm evidence/removed
+grep -qx qtee_shmbridge_free_shm evidence/removed
+grep -qx qcom_tzmem_alloc evidence/imports
+grep -qx qcom_tzmem_free evidence/imports
 build M="$root/mod" modules 2>&1 |tee evidence/modpost.log
 test -s mod/qseecom_dlkm.ko
 modinfo mod/qseecom_dlkm.ko >evidence/modinfo
