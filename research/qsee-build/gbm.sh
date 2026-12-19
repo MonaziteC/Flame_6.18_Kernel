@@ -3,8 +3,14 @@ set -euo pipefail
 D="$PWD/graphics-deps"
 mkdir -p "$D"
 cd "$D"
-curl -fLsS --retry 3 https://dri.freedesktop.org/libdrm/libdrm-2.4.131.tar.xz -o drm.tar.xz
-echo '45ba9983b51c896406a3d654de81d313b953b76e6391e2797073d543c5f617d5  drm.tar.xz' | sha256sum -c -
+digest=45ba9983b51c896406a3d654de81d313b953b76e6391e2797073d543c5f617d5
+verify() { echo "$digest  drm.tar.xz" | sha256sum -c -; }
+if ! verify 2>/dev/null; then
+    for host in https://dri.freedesktop.org/libdrm https://sources.buildroot.net/libdrm; do
+        curl --connect-timeout 8 --max-time 40 -fsSL "$host/libdrm-2.4.131.tar.xz" -o drm.tar.xz && verify && break
+    done
+fi
+verify
 tar xf drm.tar.xz
 
 cat >cross.ini <<'EOF'

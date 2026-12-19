@@ -47,6 +47,10 @@ jobs:
           path: virt-out
           key: flame-vm-ack-3dd93d5-${{ github.run_id }}
           restore-keys: flame-vm-ack-3dd93d5-
+      - uses: actions/cache@v4
+        with:
+          path: graphics-deps/drm.tar.xz
+          key: flame-drm-2.4.131-45ba9983
       - run: bash research/qsee-build/build.sh
       - uses: actions/cache/save@v4
         if: always() && steps.ack.outputs.cache-hit != 'true' && hashFiles('out/Module.symvers') != ''

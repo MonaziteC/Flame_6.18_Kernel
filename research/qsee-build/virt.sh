@@ -32,8 +32,24 @@ for key in DRM_VGEM DRM_SIMPLEDRM SYNC_FILE COMPAT QCOM_SCM DMA_SHARED_BUFFER SE
     grep -x "CONFIG_$key=y" "$cfg" || { echo "missing $key"; exit 1; }
 done
 if grep -Eq '^CONFIG_QCOM_(QSEECOM|TZMEM_MODE_SHMBRIDGE)=y' "$cfg"; then exit 1; fi
+# Reuse only the same pinned ACK, driver inputs, toolchain, config and image.
+{
+    git -C virt-src rev-parse HEAD
+    clang --version
+    ld.lld --version
+    sha256sum "$cfg" research/qsee-build/virt.sh
+    git -C virt-src diff |sha256sum
+    find "$dir" -type f -print0 |sort -z |xargs -0 sha256sum
+    sha256sum virt-src/drivers/firmware/qcom/qseecom_scm.h
+} > evidence/kernel-inputs
+if cmp -s evidence/kernel-inputs virt-out/inputs && sha256sum -c virt-out/kernel.sha256; then
+    echo 'Using verified cached guest Image'
+else
 vm drivers/misc/flame_vm/ drivers/firmware/qcom/ 2>&1 |tee evidence/virt-drivers.log
 vm Image 2>&1 |tee evidence/virt-build.log
+sha256sum virt-out/vmlinux virt-out/arch/arm64/boot/Image >virt-out/kernel.sha256
+cp evidence/kernel-inputs virt-out/inputs
+fi
 llvm-nm virt-out/vmlinux > symbols
 for sym in qcom_scm_qseecom_call flame_call_once qseecom_probe; do
     grep -E " [Tt] $sym$" symbols |tee -a evidence/builtin.txt
