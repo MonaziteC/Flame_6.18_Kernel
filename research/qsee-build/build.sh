@@ -67,6 +67,19 @@ grep -Eq 'dsb[[:space:]]+st' evidence/arm64.txt
 grep -Eq 'dsb[[:space:]]+ld' evidence/arm64.txt
 grep -qx qcom_tzmem_alloc evidence/imports
 grep -qx qcom_tzmem_free evidence/imports
+mkdir -p evidence/vendor-bridge
+mv evidence/{imports,missing,*.o,compile.log,arm64.txt,removed} evidence/vendor-bridge/
+python3 research/qsee-build/b2-ordinary.py
+build M="$root/mod" qseecom_dlkm.o 2>&1 |tee evidence/compile.log
+cp mod/qseecom_dlkm.o mod/qseecom/*.o mod/stage.o evidence/
+llvm-readelf -h mod/qseecom_dlkm.o |grep AArch64
+llvm-nm -u mod/qseecom_dlkm.o |awk '{print $NF}' |sort -u >evidence/imports
+comm -23 evidence/imports <(awk '{print $2}' out/Module.symvers|sort -u) |tee evidence/missing
+comm -23 evidence/vendor-bridge/missing evidence/missing >evidence/removed
+for sym in dma_buf_attach dma_buf_detach dma_buf_map_attachment_unlocked dma_buf_unmap_attachment_unlocked qcom_scm_qseecom_call; do
+    grep -qx "$sym" evidence/imports
+done
+echo 'Compile-only ordinary memory comparison. No protected heap support or phone binding.' >evidence/README.txt
 build M="$root/mod" modules 2>&1 |tee evidence/modpost.log
 test -s mod/qseecom_dlkm.ko
 modinfo mod/qseecom_dlkm.ko >evidence/modinfo
