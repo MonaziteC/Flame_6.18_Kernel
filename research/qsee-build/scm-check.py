@@ -48,5 +48,5 @@ assert 'flame_call_once(' in body and 'if (!dev)' in body
 s += """
 #include "qseecom_scm.h"
 int flame_call_once(struct device *, const struct qcom_scm_desc *, struct qcom_scm_res *);
-""" + body
+""" + body.expandtabs(4)
 p.write_text(s)
