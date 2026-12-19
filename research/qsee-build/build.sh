@@ -6,6 +6,7 @@ k=$root/kernel/artifacts
 rev=$(cat "$k/ACK_SHA")
 test "$rev" = 3dd93d5f1d922d5aa97103f2322c46b724c62e17
 mkdir -p evidence
+python3 research/qsee-build/ownership.py "$k" |tee evidence/ownership.json
 if [[ ! -d common/.git ]]; then
 git init -q common
 git -C common fetch --depth=1 https://android.googlesource.com/kernel/common "$rev"
@@ -106,5 +107,5 @@ if build M="$root/mod" modules >evidence/modpost.log 2>&1; then
 fi
 grep -F 'ERROR: modpost: "qcom_scm_qseecom_call"' evidence/modpost.log
 test "$(grep -c 'ERROR:' evidence/modpost.log)" = 1
-test "$(cat evidence/missing)" = qcom_scm_qseecom_call
+test "$(grep -vx __this_module evidence/missing)" = qcom_scm_qseecom_call
 bash research/qsee-build/virt.sh
