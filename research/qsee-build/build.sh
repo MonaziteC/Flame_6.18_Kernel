@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$PWD
+k=$root/kernel/artifacts
+(cd "$k" && sha256sum -c SHA256SUMS)
+rev=$(cat "$k/ACK_SHA")
+test "$rev" = 3dd93d5f1d922d5aa97103f2322c46b724c62e17
+mkdir -p evidence
+if [[ ! -d common/.git ]]; then
+git init -q common
+git -C common fetch --depth=1 https://android.googlesource.com/kernel/common "$rev"
+git -C common checkout --detach FETCH_HEAD
+fi
+test "$(git -C common rev-parse HEAD)" = "$rev"
+mkdir -p out tiny/dev mod
+cp "$k/flame.config" out/.config
+build() { make -C common ARCH=arm64 LLVM=1 O="$root/out" -j4 "$@"; }
+build olddefconfig
+diff -u "$k/flame.config" out/.config
+build modules_prepare
+cp "$k/Module.symvers" out/
+
+grep -qx CONFIG_COMPAT=y out/.config
+cd mod
+module=https://raw.githubusercontent.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8850/4c03af1d6d462b9573a7a9f85b983c6bae49497a/vendor/qcom/opensource/securemsm-kernel
+headers=https://raw.githubusercontent.com/OnePlusOSS/android_kernel_oneplus_sm8850/d56830f69fa7cdda22716d65c8a7c89848938cf2/include
+for f in qseecom/{ice.h,qseecom.c,qseecom_32bit_impl.c} linux/misc/{qseecom_kernel,qseecom_priv,qseecomi}.h include/uapi/linux/{qseecom,qseecom_api,qseecom_32bit_impl}.h config/sec-kernel_defconfig_qseecom.h; do
+  curl -fsSL --retry 3 --create-dirs "$module/$f" -o "$f"
+done
+for f in linux/{qseecom_kernel,qtee_shmbridge,mem-buf}.h linux/gunyah/{gh_common,gh_rm_drv}.h soc/qcom/{secure_buffer,qseecom_scm}.h uapi/linux/{mem-buf,msm_ion,msm_ion_ids}.h; do
+  curl -fsSL --retry 3 --create-dirs "$headers/$f" -o "vendor/$f"
+done
+echo '7455127983307c4ab4a6081347634a6ea13422460a4773098dbda416a251e03c  qseecom/qseecom.c' | sha256sum -c -
+find . -type f |sort|xargs sha256sum > ../evidence/sources.sha256
+sed -i 's/\bdel_timer_sync(/timer_delete_sync(/g' qseecom/qseecom.c
+cat > Makefile <<'EOF'
+obj-m := qseecom_dlkm.o
+qseecom_dlkm-y := qseecom/qseecom.o qseecom/qseecom_32bit_impl.o
+ccflags-y := -I$(src)/linux -I$(src)/include/uapi -I$(src)/include/uapi/linux -I$(src)/vendor -I$(src)/vendor/uapi -include $(src)/config/sec-kernel_defconfig_qseecom.h
+EOF
+cd ..
+unset KBUILD_MODPOST_WARN
+build M="$root/mod" qseecom_dlkm.o 2>&1 |tee evidence/compile.log
+cp mod/qseecom_dlkm.o mod/qseecom/*.o evidence/
+llvm-readelf -h mod/qseecom_dlkm.o |grep AArch64
+llvm-nm -u mod/qseecom_dlkm.o |awk '{print $NF}' |sort -u >evidence/imports
+comm -23 evidence/imports <(awk '{print $2}' out/Module.symvers|sort -u) |tee evidence/missing
+build M="$root/mod" modules 2>&1 |tee evidence/modpost.log
+test -s mod/qseecom_dlkm.ko
+modinfo mod/qseecom_dlkm.ko >evidence/modinfo
