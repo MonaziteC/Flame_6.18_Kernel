@@ -4,7 +4,7 @@ mkdir -p work evidence
 cp "$NDK/source.properties" evidence/
 cd work
 curl -fLsS --retry 3 https://archive.mesa3d.org/mesa-26.1.0.tar.xz -o mesa.tar.xz
-curl -fLsS --retry 3 https://dri.freedesktop.org/libdrm/libdrm-2.4.131.tar.xz -o drm.tar.xz
+curl -fLsS --retry 3 https://dri.freedesktop.org/libdrm/libdrm-2.4.131.tar.xz -o drm.tar.xz || curl -fsSL --retry 3 https://sources.buildroot.net/libdrm/libdrm-2.4.131.tar.xz -o drm.tar.xz
 echo 'a5095e6dc2986c78f0cef4c5555dc803e93b6bfe5670e991f9e8bd49395bae19  mesa.tar.xz
 45ba9983b51c896406a3d654de81d313b953b76e6391e2797073d543c5f617d5  drm.tar.xz' | sha256sum -c -
 tar xf mesa.tar.xz
@@ -45,6 +45,22 @@ meson setup --cross-file "$D/android-arm64.ini" --prefix "$D/prefix" --libdir li
   "$D/drm-out" "$D/libdrm-2.4.131"
 meson compile -C "$D/drm-out" -j4
 meson install -C "$D/drm-out" --no-rebuild
+u=$D/mesa-26.1.0/src/util/u_gralloc
+cp research/independent/flame.h "$u/"
+python3 - "$u/u_gralloc.c" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1])
+s=p.read_text()
+a=s.index('   /* Prefer the CrOS')
+b=s.index('   {.type = U_GRALLOC_TYPE_FALLBACK',a)
+s=s[:a]+s[b:]
+s=s.replace('static simple_mtx_t u_gralloc_mutex','#include "flame.h"\nstatic simple_mtx_t u_gralloc_mutex')
+s=s.replace('         assert(u_gralloc_cache[type].u_gralloc->ops.get_buffer_basic_info);',
+            '         u_gralloc_cache[type].u_gralloc->ops.get_buffer_basic_info = flame_info;')
+assert '= flame_info;' in s
+p.write_text(s)
+PY
 # Android platform imports are link-only. Do not distribute the import shims.
 test -x "$(command -v flex)" && test -x "$(command -v bison)"
 meson setup --cross-file "$D/android-arm64.ini" --prefix "$D/mesa-prefix" --libdir lib \
@@ -73,5 +89,5 @@ for f in libEGL.so libGLESv1_CM.so libGLESv2.so libgallium_dri.so libvulkan_free
     cp -L "$so" evidence/$f
 done
 grep -E ' HMI$| vk_icdGetInstanceProcAddr$' evidence/libvulkan_freedreno.so.txt
-echo 'Link validation only. Missing real Android mapper and composer. Do not install.' >evidence/README.txt
+echo 'Link validation only. Flame linear RGBA only. Platform imports and device rendering unverified. Do not install.' >evidence/README.txt
 (cd evidence && sha256sum *.so >SHA256SUMS)
