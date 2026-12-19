@@ -38,6 +38,7 @@ def main():
     cli.add_argument("ndk", type=Path)
     cli.add_argument("binder_ndk", type=Path, help="exact Android 17 frameworks/native/libs/binder/ndk")
     cli.add_argument("out", type=Path)
+    cli.add_argument("--allocator-only", action="store_true")
     a = cli.parse_args()
     a.interfaces = a.interfaces.resolve(strict=True)
     a.aidl = a.aidl.resolve(strict=True)
@@ -59,6 +60,8 @@ def main():
     active = set()
     total_aidl = total_cpp = 0
     for module, path, min_sdk, deps in MODULES:
+        if a.allocator_only and module not in (COMMON, GRAPHICS, "android.hardware.graphics.allocator-V3"):
+            continue
         assert set(deps) <= active
         name, version = module.rsplit("-V", 1)
         api = a.interfaces / path / "aidl_api" / name / version

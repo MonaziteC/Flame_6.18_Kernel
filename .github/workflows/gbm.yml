@@ -30,6 +30,13 @@ jobs:
           cat "$ndk/source.properties"
           echo "NDK=$ndk" >> "$GITHUB_ENV"
       - run: bash research/gbm-independent/build.sh
+      - uses: actions/cache@v4
+        with:
+          path: |
+            work/interfaces
+            work/native
+          key: flame-android17-0162af69-ae266dcb
+      - run: bash research/gbm-independent/allocator.sh
       - if: always()
         run: ccache -s
       - uses: actions/upload-artifact@v4
