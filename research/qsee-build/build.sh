@@ -80,6 +80,23 @@ for sym in dma_buf_attach dma_buf_detach dma_buf_map_attachment_unlocked dma_buf
     grep -qx "$sym" evidence/imports
 done
 echo 'Compile-only ordinary memory comparison. No protected heap support or phone binding.' >evidence/README.txt
+mkdir -p scm-check
+cp common/drivers/firmware/qcom/{qcom_scm.c,qcom_scm-smc.c,qcom_scm.h,qcom_tzmem.h} scm-check/
+cp mod/vendor/soc/qcom/qseecom_scm.h scm-check/
+curl -fsSL --retry 3 "${headers%/include}/drivers/firmware/qcom/qcom_scm.c" -o scm-check/downstream.c
+echo '91a45793c72dbc39c0c3eaf95ab375e6b30a49c4353d61675c80df19432c9ff8  scm-check/downstream.c' |sha256sum -c -
+grep -qx '# CONFIG_QCOM_QSEECOM is not set' out/.config
+python3 research/qsee-build/scm-check.py
+echo 'obj-m := qcom_scm.o qcom_scm-smc.o' > scm-check/Makefile
+build M="$root/scm-check" qcom_scm.o qcom_scm-smc.o 2>&1 |tee evidence/scm-build.log
+# Require both the downstream ABI and no-retry implementation to resolve.
+# This relocatable link is not a rebuilt kernel or a loadable module.
+ld.lld -r scm-check/{qcom_scm,qcom_scm-smc}.o mod/qseecom_dlkm.o -o scm-check/combined.o
+llvm-nm scm-check/combined.o > evidence/scm-symbols.txt
+for sym in qcom_scm_qseecom_call flame_call_once __scm_smc_call; do
+    grep -E " T $sym$" evidence/scm-symbols.txt
+done
+echo 'SCM combined object link passed. Stock kernel modpost follows.'
 build M="$root/mod" modules 2>&1 |tee evidence/modpost.log
 test -s mod/qseecom_dlkm.ko
 modinfo mod/qseecom_dlkm.ko >evidence/modinfo
