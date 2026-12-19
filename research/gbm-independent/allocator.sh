@@ -24,7 +24,7 @@ host prebuilts/build-tools linux-x86/lib64/libc++.so libc++.so 613fd08cc473b0a3e
 host system/tools/aidl build/hash_gen.sh hash_gen.sh e06724bf1e17a0bd6c2ef0754f034c875db6661c512029095235bd5490bf2308
 chmod +x "$H/aidl" "$H/hash_gen.sh"
 B=$D/native/libs/binder/ndk
-LD_LIBRARY_PATH="$H" python3 research/graphics/android17-split/build_frozen_aidl.py --allocator-only "$D/interfaces" "$H/aidl" "$H/hash_gen.sh" "$NDK" "$B" "$D/abi"
+LD_LIBRARY_PATH="$H" python3 research/graphics/android17-split/build_frozen_aidl.py --display "$D/interfaces" "$H/aidl" "$H/hash_gen.sh" "$NDK" "$B" "$D/abi"
 cc=("$bin/aarch64-linux-android35-clang++" -std=c++20 -fvisibility=hidden -O2 -static-libstdc++ -I"$D/gbm/cros_gralloc" -I"$D/core/libcutils/include" -Wl,-z,defs)
 exe=evidence/flame-allocator
 "${cc[@]}" -fPIE -pie -DBINDER_STABILITY_SUPPORT -D__ANDROID_VENDOR__ \
@@ -39,5 +39,16 @@ if grep -E 'TEXTREL|RPATH|RUNPATH' evidence/allocator-elf.txt; then exit 1; fi
 "$bin/llvm-nm" -D evidence/mapper.flame-test.so > evidence/mapper-exports.txt
 grep ' T AIMapper_loadIMapper$' evidence/mapper-exports.txt
 grep ' D ANDROID_HAL_MAPPER_VERSION$' evidence/mapper-exports.txt
+C=$D/abi/android.hardware.graphics.composer3-V5/include/aidl/android/hardware/graphics/composer3
+python3 research/gbm-independent/methods.py "$C/IComposerClient.h" > "$D/methods.inc" || { grep 'executeCommands' "$C/IComposerClient.h"; exit 1; }
+"$bin/aarch64-linux-android35-clang" -std=gnu11 -O2 -fPIE -ffunction-sections -I"$D/headers" -DFLAME_GBM -I"$D/gbm" -c research/gbm-independent/kms.c -o "$D/kms.o"
+"${cc[@]}" -fPIE -pie -DBINDER_STABILITY_SUPPORT -D__ANDROID_VENDOR__ \
+    -I"$B"/include_{cpp,ndk,platform} -I"$D/gbm" -I"$D/prefix/include" -I"$D/prefix/include/libdrm" -I"$D/headers" \
+    -I"$D"/abi/{android.hardware.common-V2,android.hardware.graphics.common-V7,android.hardware.graphics.composer3-V5,android.hardware.drm.common-V1}/include \
+    research/gbm-independent/composer.cpp -I"$D" "$D/kms.o" -Wl,--start-group "$D"/abi/*/*.a "$D/prefix/lib/libdrm.a" -Wl,--end-group \
+    -Wl,--wrap=AIBinder_markVintfStability,--gc-sections -lbinder_ndk -llog -ldl -o evidence/flame-composer
+
+"$bin/llvm-readelf" -hlWd evidence/flame-composer > evidence/composer-elf.txt
+grep -F libbinder_ndk.so evidence/composer-elf.txt
 echo 'Engineering only. Linear RGBA subset. No init, VINTF or policy deployment. Not a boot image.' > evidence/README
-(cd evidence && sha256sum flame-allocator mapper.flame-test.so >> SHA256SUMS)
+(cd evidence && sha256sum flame-composer flame-allocator mapper.flame-test.so >> SHA256SUMS)
