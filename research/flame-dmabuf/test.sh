@@ -15,9 +15,12 @@ build olddefconfig
 diff -u "$k/flame.config" out/.config
 build modules_prepare
 cp "$k/Module.symvers" out/
-cp probe/qseecom-preflight/qsee-dmabuf-range.[ch] research/flame-dmabuf/{window-ci.c,flame-window.[ch]} mod/
-printf 'obj-m := window.o\nwindow-y := qsee-dmabuf-range.o flame-window.o window-ci.o\n' > mod/Makefile
+cp probe/qseecom-preflight/qsee-dmabuf-range.[ch] research/flame-dmabuf/{window-ci.c,stage.[ch],flame-window.[ch]} mod/
+printf 'obj-m := window.o\nwindow-y := qsee-dmabuf-range.o flame-window.o stage.o window-ci.o\n' > mod/Makefile
 build M="$root/mod" modules
+for api in qcom_tzmem_alloc qcom_tzmem_free; do
+    llvm-nm -u mod/window.ko | grep -E " U $api$"
+done
 cp mod/window.ko tiny/
 sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 aarch64-linux-gnu-gcc -Wall -Werror -static -Os research/flame-dmabuf/init-test.c -o tiny/init

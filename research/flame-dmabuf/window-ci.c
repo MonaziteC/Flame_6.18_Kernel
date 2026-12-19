@@ -3,6 +3,7 @@
 #include <linux/module.h>
 #include <linux/mm.h>
 #include "flame-window.h"
+#include "stage.h"
 static int fd = -1;
 module_param(fd, int, 0);
 
@@ -13,13 +14,32 @@ static int visit(void *ptr, size_t len, void *arg)
         return -EIO;
     if (!arg)
         return -ECANCELED;
-    memset(p, 0x56, len);
+    struct flame_stage view = { .data = p, .len = len };
+    u8 pattern[20];
+    memset(pattern, 0x56, sizeof(pattern));
+    if (flame_stage_write(&view, SIZE_MAX, pattern, 1) != -ERANGE ||
+        flame_stage_write(&view, 1, pattern, SIZE_MAX) != -ERANGE ||
+        flame_stage_write(&view, len, pattern, 1) != -ERANGE ||
+        flame_stage_write(&view, len-1, pattern, 2) != -ERANGE ||
+        memchr_inv(p, 0x31, len))
+        return -EIO;
+    if (flame_stage_write(&view, 0, pattern, len-1) ||
+        flame_stage_write(&view, len-1, pattern, 1))
+        return -EIO;
     return 0;
 }
 static int __init test_window(void)
 {
     struct flame_qsee_dmabuf_range r = {};
+    struct flame_stage stage = {};
     int rc = -EINVAL;
+    if (flame_stage_alloc(&stage, NULL, 0, PAGE_SIZE) != -EINVAL ||
+        flame_stage_alloc(&stage, NULL, SIZE_MAX, SIZE_MAX) != -E2BIG ||
+        flame_stage_alloc(&stage, NULL, PAGE_SIZE+1, PAGE_SIZE) != -E2BIG ||
+        flame_stage_alloc(&stage, NULL, 64, PAGE_SIZE) != -EINVAL ||
+        stage.data || stage.len)
+        return -EIO;
+    flame_stage_free(&stage);
     if (flame_qsee_dmabuf_hold(&r, fd, PAGE_SIZE * 2 - 1, 2) != -ERANGE ||
         flame_qsee_dmabuf_hold(&r, fd, U64_MAX, 1) != -ERANGE ||
         flame_qsee_dmabuf_hold(&r, fd, 0, 0) != -EINVAL ||
