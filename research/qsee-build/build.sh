@@ -100,7 +100,11 @@ llvm-nm scm-check/combined.o > evidence/scm-symbols.txt
 for sym in qcom_scm_qseecom_call flame_call_once __scm_smc_call; do
     grep -E " T $sym$" evidence/scm-symbols.txt
 done
-echo 'SCM combined object link passed. Stock kernel modpost follows.'
-build M="$root/mod" modules 2>&1 |tee evidence/modpost.log
-test -s mod/qseecom_dlkm.ko
-modinfo mod/qseecom_dlkm.ko >evidence/modinfo
+# Preserve the original negative control independently from the built-in test.
+if build M="$root/mod" modules >evidence/modpost.log 2>&1; then
+    echo "Unexpected change to stock exports"; exit 1
+fi
+grep -F 'ERROR: modpost: "qcom_scm_qseecom_call"' evidence/modpost.log
+test "$(grep -c 'ERROR:' evidence/modpost.log)" = 1
+test "$(cat evidence/missing)" = qcom_scm_qseecom_call
+bash research/qsee-build/virt.sh
