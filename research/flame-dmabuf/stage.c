@@ -22,10 +22,10 @@ int flame_stage_alloc(struct flame_stage *s, struct qcom_tzmem_pool *pool,
         return -E2BIG;
     if (IS_ERR_OR_NULL(pool))
         return -EINVAL;
-    p = qcom_tzmem_alloc(pool, len, GFP_KERNEL);
+    p = qcom_tzmem_alloc(pool, PAGE_ALIGN(len), GFP_KERNEL);
     if (IS_ERR_OR_NULL(p))
         return p ? PTR_ERR(p) : -ENOMEM;
-    memset(p, 0, len);
+    memset(p, 0, PAGE_ALIGN(len));
     s->data = p;
     s->len = len;
     return 0;
@@ -45,7 +45,7 @@ void flame_stage_free(struct flame_stage *s)
 {
     if (!s || !s->data)
         return;
-    memzero_explicit(s->data, s->len);
+    memzero_explicit(s->data, PAGE_ALIGN(s->len));
     qcom_tzmem_free(s->data);
     *s = (struct flame_stage){};
 }
