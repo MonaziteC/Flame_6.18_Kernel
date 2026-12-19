@@ -41,14 +41,15 @@ done
 ! grep -F '__ksymtab_qcom_scm_qseecom_call' symbols || exit 1
 sha256sum virt-out/arch/arm64/boot/Image >evidence/image.sha256
 mkdir -p rootfs/{dev,sys}
-sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross python3-venv ninja-build
+sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross python3-venv ninja-build
 python3 -m venv vmtools
 vmtools/bin/pip install meson==1.9.2
 export PATH="$PWD/vmtools/bin:$PATH"
 bash research/qsee-build/gbm.sh
+bash research/qsee-build/mapper.sh
 vm headers
 test -s virt-out/usr/include/drm/vgem_drm.h
-aarch64-linux-gnu-gcc -DFLAME_ARM64_VM -Igraphics-deps/gbm -isystem virt-out/usr/include -static -Os -Wall -Werror research/qsee-build/init.c research/graphics/kms_vgem_smoke.c graphics-deps/libminigbm.a graphics-deps/prefix/lib/libdrm.a -lpthread -lm -o rootfs/init
+aarch64-linux-gnu-gcc -DFLAME_ARM64_VM -Igraphics-deps/gbm -isystem virt-out/usr/include -static -Os -Wall -Werror research/qsee-build/init.c research/graphics/kms_vgem_smoke.c mapper.o -lstdc++ graphics-deps/libminigbm.a graphics-deps/prefix/lib/libdrm.a -lpthread -lm -o rootfs/init
 qemu-system-aarch64 -machine virt,gic-version=3,dumpdtb=base.dtb -cpu max -m 768 -smp 1 -nodefaults -display none -nic none
 dtc -@ -I dts -O dtb research/qsee-build/bench.dts -o bench.dtbo
 fdtoverlay -i base.dtb -o test.dtb bench.dtbo
@@ -56,6 +57,7 @@ fdtoverlay -i base.dtb -o test.dtb bench.dtbo
 timeout 60 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -m 768 -smp 1 -nodefaults -display none -serial stdio -no-reboot -nic none -monitor none -dtb test.dtb -kernel virt-out/arch/arm64/boot/Image -initrd rootfs.gz -append 'console=ttyAMA0 rdinit=/init panic=1' |tee evidence/boot.log
 grep -F 'FLAME SCM BUILTIN DRIVER REGISTERED UNBOUND' evidence/boot.log
 grep -F 'KMS_BENCH_DEVICE vgem -> simpledrm mode=1080x2280' evidence/boot.log
+test "$(grep -c FLAME_MAPPER5_ROUNDTRIP evidence/boot.log)" -eq 2
 test "$(grep -c MINIGBM_VGEM_LINEAR evidence/boot.log)" -eq 2
 grep -F KMS_BENCH_GUEST_PASS evidence/boot.log
 grep -F FLAME_REJECT_BRIDGE_REQUIRED evidence/boot.log

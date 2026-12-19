@@ -118,6 +118,8 @@ static int import(int src, int dst, const struct guest_pipe *d, struct guest_buf
     uint64_t size=(uint64_t)b->pitch*d->h;
     if(lseek(b->prime,0,SEEK_END)<(off_t)size || lseek(b->prime,0,SEEK_SET)<0) return -1;
     printf("MINIGBM_VGEM_LINEAR pitch=%u bytes=%llu\n", b->pitch,(unsigned long long)size);
+    extern int mapper_frame(int,uint32_t,uint32_t,uint32_t,uint32_t);
+    if(mapper_frame(b->prime,d->w,d->h,b->pitch,color)) return -1;
     struct drm_prime_handle h;
 #else
     struct drm_mode_create_dumb m={.width=d->w,.height=d->h,.bpp=32};
@@ -127,7 +129,6 @@ static int import(int src, int dst, const struct guest_pipe *d, struct guest_buf
     if(xioctl(src,DRM_IOCTL_PRIME_HANDLE_TO_FD,&h)<0) return -1;
     b->prime=h.fd;
     uint64_t size=m.size;
-#endif
     uint32_t *mem=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,b->prime,0);
     if(mem==MAP_FAILED) return -1;
     struct dma_buf_sync sync={.flags=DMA_BUF_SYNC_START|DMA_BUF_SYNC_WRITE};
@@ -137,6 +138,7 @@ static int import(int src, int dst, const struct guest_pipe *d, struct guest_buf
             mem[y*(b->pitch/4)+x]=color;
     sync.flags=DMA_BUF_SYNC_END|DMA_BUF_SYNC_WRITE;
     if(xioctl(b->prime,DMA_BUF_IOCTL_SYNC,&sync)<0 || munmap(mem,size)<0) return -1;
+#endif
     h=(struct drm_prime_handle){.fd=b->prime};
     if(xioctl(dst,DRM_IOCTL_PRIME_FD_TO_HANDLE,&h)<0) return -1;
     b->imported=h.handle;

@@ -1,0 +1,45 @@
+#include "linear.cpp"
+#include <cstdio>
+extern "C" int mapper_frame(int fd,uint32_t width,uint32_t height,uint32_t pitch,uint32_t color) {
+    AIMapper *api=nullptr;
+#define CHECK(x) do { if(!(x)){fprintf(stderr,"mapper failure at %d errno=%d\n",__LINE__,errno);return -1;} }while(0)
+    CHECK(AIMapper_loadIMapper(&api)==ok && api->version==AIMAPPER_VERSION_5);
+    auto &m=api->v5;
+    H h{};
+    h.version=sizeof(native_handle_t);h.numFds=1;h.numInts=ints;
+    h.fds[0]=fd;h.magic=0xABCDDCBA;h.id=color;
+    h.num_planes=1;h.droid_format=1;h.format=rgba;
+    h.width=width;h.height=height;h.pixel_stride=pitch/4;
+    h.strides[0]=pitch;h.sizes[0]=h.total_size=uint64_t(pitch)*height;
+    B a=nullptr,b=nullptr;
+    h.usage=0x433;CHECK(m.importBuffer(&h,&a)==bad&&!a);
+    h.usage=0x33;h.format_modifier=1;CHECK(m.importBuffer(&h,&a)==bad&&!a);
+    h.format_modifier=0;h.strides[0]--;CHECK(m.importBuffer(&h,&a)==bad&&!a);
+    h.strides[0]++;
+    CHECK(m.importBuffer(&h,&a)==ok&&m.importBuffer(&h,&b)==ok&&a!=b);
+    uint32_t nf,ni;
+    CHECK(m.getTransportSize(a,&nf,&ni)==ok&&nf==1&&ni==ints);
+    char meta[128]={};
+    int n=m.getStandardMetadata(a,23,nullptr,0);
+    CHECK(n>4 && n<=128 && m.getStandardMetadata(a,23,meta,n)==n);
+    uint32_t stride;memcpy(&stride,meta+n-4,4);
+    CHECK(stride*4==pitch);
+    void *ptr=nullptr;
+    ARect full{0,0,int(width),int(height)};
+    CHECK(m.lock(a,0x30,{0,0,int(width)+1,int(height)},-1,&ptr)==invalid);
+    CHECK(m.lock(a,0x30,full,-1,&ptr)==ok);
+    CHECK(m.freeBuffer(a)==busy);
+    auto pixels=static_cast<uint32_t*>(ptr);
+    for(uint32_t y=0;y<height;y++)
+        for(uint32_t x=0;x<width;x++)pixels[y*stride+x]=color;
+    int fence=0;
+    CHECK(m.unlock(a,&fence)==ok&&fence==-1);
+    CHECK(m.freeBuffer(a)==ok);
+    CHECK(m.lock(b,3,full,-1,&ptr)==ok);
+    pixels=static_cast<uint32_t*>(ptr);
+    for(uint32_t y=0;y<height;y++)
+        for(uint32_t x=0;x<width;x++)CHECK(pixels[y*stride+x]==color);
+    CHECK(m.unlock(b,&fence)==ok&&m.freeBuffer(b)==ok);
+    printf("FLAME_MAPPER5_ROUNDTRIP pixels=%u stride=%u\n",width*height,stride);
+    return 0;
+}
