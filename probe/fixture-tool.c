@@ -1,11 +1,6 @@
 // CI only. This executable is never included in the phone images.
 #define _GNU_SOURCE
 #include <stdio.h>
-#include <sys/sysmacros.h>
-#include <termios.h>
-#include <stdlib.h>
-static int loopback(int log);
-
 #include <string.h>
 #include <unistd.h>
 #include <sys/statfs.h>
@@ -43,6 +38,10 @@ int main(int argc,char **argv){
     if(getpid()!=1||argc!=2||strcmp(argv[1],"selinux_setup"))return 1;
     char buf[2048]={0};int f=open("/vendor/etc/fstab.sm8150",O_RDONLY);
     if(read(f,buf,sizeof buf-1)<=0||strstr(buf,"formattable")||!strstr(buf,"system_ext"))return 2;
+    const char *firmware=strstr(buf,"/dev/block/bootdevice/by-name/modem /vendor/firmware_mnt vfat ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait,slotselect\n");
+    if(!firmware||strstr(firmware+1,"/dev/block/bootdevice/by-name/modem")||strstr(buf,"rw,")||
+       strstr(buf,"/data ")||strstr(buf," extra"))return 17;
+    dprintf(log,"<4>V18 CI FIRMWARE FSTAB OK\n");
     close(f);memset(buf,0,sizeof buf);
     f=open("/vendor/etc/init/hw/init.sm8150.rc",O_RDONLY);
     if(read(f,buf,sizeof buf-1)<=0||strstr(buf,"wait_for_prop")||
@@ -78,41 +77,7 @@ int main(int argc,char **argv){
     if(check_group("system",0)||check_group("system",1000)||check_group("apps",10123))return 11;
     dprintf(log,"<4>V18 CI CGROUP MIGRATION OK\n");
     dprintf(log,"<4>init: V18 fixture reboot test\n");
-    if(loopback(log))return 16;
     dprintf(log,"<4>V18 CI PID1 HANDOFF OK\n");
     reboot(RB_AUTOBOOT);
     return 7;
-}
-
-
-static int loopback(int log){
-    FILE *dev=fopen("/sys/class/tty/ttyACM0/dev","r");
-    unsigned ma,mi;
-    if(!dev||fscanf(dev,"%u:%u",&ma,&mi)!=2)return 1;
-    fclose(dev);
-    if(mknod("/dev/testacm",S_IFCHR|0600,makedev(ma,mi)))return 2;
-    int fd=open("/dev/testacm",O_RDWR|O_NONBLOCK|O_NOCTTY);
-    struct termios t;
-    if(fd<0||tcgetattr(fd,&t))return 3;
-    cfmakeraw(&t);
-    if(tcsetattr(fd,TCSANOW,&t))return 4;
-    int bits=TIOCM_DTR;
-    ioctl(fd,TIOCMBIS,&bits);
-    dprintf(log,"<4>V18 token=CI_REDACTION_SENTINEL\n");
-    dprintf(log,"<4>V18 POST_HANDOFF_CANARY\n");
-    static char data[131072];
-    size_t n=0;
-    for(int i=0;i<200;i++){
-        ssize_t r=read(fd,data+n,sizeof data-1-n);
-        if(r>0)n+=r;
-        if(strstr(data,"POST_HANDOFF_CANARY")){
-            if(strstr(data,"CI_REDACTION_SENTINEL")||!strstr(data,"FLAME18 LIVE")||
-               !strstr(data,"V18 PID1 exec"))return 5;
-            close(fd);
-            dprintf(log,"<4>V18 CI CDC ROUNDTRIP OK\n");
-            return 0;
-        }
-        usleep(25000);
-    }
-    return 6;
 }

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!-- Use before repo sync, only on an independent PixelOS Flame checkout. -->
+  <extend-project name="platform/external/drm_hwcomposer" path="external/drm_hwcomposer"
+                  revision="87daba89b05fabc7f1e9316e3f283f19fd0c45cd"
+                  upstream="refs/tags/android-17.0.0_r1" />
+  <extend-project name="platform/external/minigbm" path="external/minigbm"
+                  revision="ce79bbee67b3e2ea7abb110e1415e9ceceaa6471"
+                  upstream="refs/tags/android-17.0.0_r1" />
+  <extend-project name="platform/external/libdrm" path="external/libdrm"
+                  revision="12b44e2c3b5186a7e84a5f21830b077cb8587861"
+                  upstream="refs/tags/android-17.0.0_r1" />
+  <!-- The upstream Mesa source, with its own Android Kati/Meson build. -->
+  <extend-project name="platform/external/mesa3d" path="external/mesa3d"
+                  revision="1d7b6318b9e4f86b4bb5a60c5d5fa873deb6e517"
+                  upstream="refs/tags/upstream-mesa-26.1.0" />
+  <extend-project name="PixelOS-AOSP/android_hardware_interfaces" path="hardware/interfaces"
+                  revision="557052f4f3c8bbf3175e4dc74d428a13f298ccc1"
+                  upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_frameworks_native" path="frameworks/native"
+                  revision="3e11c2b9ced2443c1a3cfd9d839a6449318e85e6"
+                  upstream="refs/heads/seventeen" />
+</manifest>

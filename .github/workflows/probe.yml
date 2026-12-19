@@ -9,7 +9,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 165
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,20 +33,25 @@ jobs:
           $errors = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile("$PWD/probe/LastBoot.ps1",[ref]$null,[ref]$errors)
           if ($errors) { throw "$errors" }
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile("$PWD/probe/UsbCapture.ps1",[ref]$null,[ref]$errors)
+          if ($errors) { throw "$errors" }
+      - name: Verify USB log correlation and desktop acceptance
+        run: python3 probe/test_usb_capture.py
       - name: Wait for pinned kernel build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for i in {1..145}; do
-            result=$(gh api repos/$GITHUB_REPOSITORY/actions/runs/50223002421 --jq '.conclusion // "waiting"')
+          for i in {1..280}; do
+            result=$(gh api repos/$GITHUB_REPOSITORY/actions/runs/50328030598 --jq '.conclusion // "waiting"')
             case "$result" in success) exit 0;; waiting) sleep 30;; *) echo "$result"; exit 1;; esac
           done
           exit 1
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50223002421
-          name: flame-6.18-experimental-50223002421
+          run-id: 50328030598
+          name: flame-6.18-experimental-50328030598
           path: kernel
       - uses: actions/download-artifact@v4
         with:
@@ -69,6 +74,11 @@ jobs:
           cmake --build ph-build --target pahole -j4
           "$RUNNER_TEMP/ph-build/pahole" --version
           echo "$RUNNER_TEMP/ph-build" >> "$GITHUB_PATH"
+      - name: Verify V18 graphics patch matches pinned kernel inputs
+        run: |
+          sha256sum -c kernel/artifacts/graphics-source.sha256
+          test -s kernel/artifacts/graphics-objects.sha256
+          python3 probe/qseecom-preflight/test-range.py
       - run: bash probe/modules12.sh
       - run: sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - run: bash probe/pack.sh
@@ -79,9 +89,9 @@ jobs:
           name: virtual-arm64-log
           path: serial.txt
           if-no-files-found: ignore
-      - run: cp probe/Probe.ps1 probe/LastBoot.ps1 kit/
+      - run: cp probe/Probe.ps1 probe/LastBoot.ps1 probe/UsbCapture.ps1 kit/
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-6.18-V18-Android
+          name: Flame-6.18-V18-Handoff-Engineering
           path: kit/
           retention-days: 30

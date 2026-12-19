@@ -13,6 +13,11 @@ shopt -s nullglob
 for patch in patches/{android,sm8150,flame,drivers}/*.patch; do
   git -C common apply "$root/$patch"
 done
+gfx=research/graphics/0001-simpledrm-accept-android-linear-abgr8888.patch
+git -C common apply --check "$root/$gfx"
+git -C common apply "$root/$gfx"
+git -C common apply --reverse --check "$root/$gfx"
+sha256sum "$gfx" > artifacts/graphics-source.sha256
 compiler=()
 if [[ ${USE_CCACHE:-0} == 1 ]]; then
   command -v ccache >/dev/null
@@ -37,6 +42,11 @@ if grep -q 'sm8150-google-flame\.dtb' artifacts/boards.txt; then
 fi
 bash scripts/check-dtb.sh artifacts/sm8150-google-flame.dtb
 build Image Image.lz4 modules
+test -s out/drivers/gpu/drm/sysfb/simpledrm.o
+test -s out/drivers/gpu/drm/drm_format_helper.o
+grep -Fx CONFIG_DRM_SIMPLEDRM=y out/.config
+grep -Fx CONFIG_DRM_MSM=y out/.config
+sha256sum out/drivers/gpu/drm/{sysfb/simpledrm,drm_format_helper}.o > artifacts/graphics-objects.sha256
 cp out/arch/arm64/boot/{Image,Image.lz4} out/Module.symvers artifacts/
 find out -name '*.ko' -print0 | tar -czf artifacts/modules.tar.gz --null -T -
 (cd artifacts && sha256sum * > ../sums && mv ../sums SHA256SUMS)

@@ -1,18 +1,13 @@
-# Pixel 4 Flame V18 · PixelOS 17 Android startup
+# Flame V18 handoff engineering build
 
-Unlocked small Pixel 4, active slot B only. Extract next to fastboot.exe. In original bootloader fastboot run
+Pixel 4 (flame), unlocked, original bootloader fastboot and active slot B only.
+Temporary U-Boot and ACK 6.18 boot. The archive contains no replacement vendor image.
+System partitions remain read-only. Data and metadata are temporary. Do not flash.
 
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Probe.ps1 -Boot
+This path releases early CDC before Android init. With previously authorized Android USB debugging, Probe.ps1 accepts only the same boot ID under enforcing policy. LastBoot.ps1 can correlate retained records if the original OS makes them available. Missing evidence is unknown. This is separate from the develop CDC-only experiment.
 
-Keep USB connected. The boot console reserves CDC for this test. Probe.ps1 saves selected kernel and Android init messages to boot-v18-*.log for up to five minutes. Ctrl+C ends PC capture. No ADB during capture. Logs may contain device information. Review before sharing.
+The kernel includes the linear ABGR8888 simpledrm patch. The existing PixelOS vendor still needs a compatible graphics stack and functional QSEECom services. No desktop acceptance or on-device validation is implied.
 
-Temporary U-Boot and Linux. No flashing or slot switches. Uses read-only system mounts and temporary data and metadata. No scheduled reboot. Hold power for about 30 seconds if stuck or overheating. Do not leave unattended. LastBoot.ps1 can check for retained logs after reboot with authorized ADB. Review logs before sharing.
+The workflow checks the generated DT, SPI modules and synthetic ARM64 PID1 transition. Neither the dummy HCD nor a replacement Keymaster is installed.
 
-ARM64 CI uses synthetic partitions and a fixture instead of PixelOS. Desktop startup and hardware support remain unverified.
-
-V18 keeps the four active read-only DM mappings under their Android slot names. The kernel repeats the first shutdown context when visible. No desktop or graphics validation on hardware yet.
-
-Citadel SPI and UAPI adapted from https://android.googlesource.com/kernel/msm/+/refs/heads/android-msm-coral-4.14-android13/ (drivers/misc/citadel-spi.c, include/uapi/linux/citadel.h, arch/arm64/boot/dts/google/sm8150-floral-citadel.dtsi). Hardware not validated. Qualcomm QSEECom userspace compatibility remains unresolved.
-
-RAM-only floral init changes defer IPA and display calibration until their real readiness properties. qseecomd restarts are spaced out. No success properties are forged. StrongBox readiness is still required.
-
+Only the exact stock slot-selected read-only VFAT modem firmware rule is retained for Android mount_all. This does not start the modem remote processor or prove that firmware files or QSEECom are available.

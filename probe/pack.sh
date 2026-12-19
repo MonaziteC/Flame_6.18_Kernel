@@ -5,7 +5,7 @@ mkdir -p root/{dev,sys,proc} kit
 (cd stage1 && sha256sum -c SHA256SUMS)
 cd kernel/artifacts
 test ! -s missing-builtins.txt
-for k in EXT4_FS EROFS_FS BLK_DEV_DM VT_CONSOLE DRM_MSM DRM_SIMPLEDRM SM_GPUCC_8150 DMABUF_HEAPS_SYSTEM PID_NS FRAMEBUFFER_CONSOLE QCOM_WDT WATCHDOG_HANDLE_BOOT_ENABLED DEVTMPFS BLK_DEV_INITRD RD_GZIP USB_CONFIGFS_ACM SCSI_UFS_QCOM; do grep -Fx "CONFIG_$k=y" flame.config; done
+for k in EXT4_FS EROFS_FS VFAT_FS NLS_CODEPAGE_437 BLK_DEV_DM VT_CONSOLE DRM_MSM DRM_SIMPLEDRM SM_GPUCC_8150 DMABUF_HEAPS_SYSTEM PID_NS FRAMEBUFFER_CONSOLE QCOM_WDT WATCHDOG_HANDLE_BOOT_ENABLED DEVTMPFS BLK_DEV_INITRD RD_GZIP USB_CONFIGFS_ACM USB_CONFIGFS_F_FS USB_F_FS PSTORE PSTORE_CONSOLE PSTORE_RAM SCSI_UFS_QCOM; do grep -Fx "CONFIG_$k=y" flame.config; done
 grep -Fx 'CONFIG_WATCHDOG_OPEN_TIMEOUT=0' flame.config
 grep -Fx 'CONFIG_CMDLINE=""' flame.config
 for addr in 2400000 4080000 8300000 17300000; do
@@ -16,10 +16,7 @@ for addr in 2400000 4080000 8300000 17300000; do test "$(fdtget artifacts/probe.
 (cd drivers && sha256sum -c SHA256SUMS)
 mkdir -p root/drivers
 cp drivers/*.ko root/drivers/
-rm root/drivers/{dummy_hcd,cdc-acm}.ko
-test -s root/drivers/flamelog.ko
-test -s root/drivers/citadel-spi.ko
-test "$(fdtget artifacts/probe.dtb /soc@0/geniqup@8c0000/spi@898000/citadel@0 compatible)" = google,citadel
+bash probe/check-spi-payload.sh artifacts/probe.dtb root/drivers
 
 aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -static -s probe/init.c -o root/init
 curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.c -o sha256.c
@@ -42,4 +39,3 @@ python3 mkbootimg/mkbootimg.py --header_version 2 --base 0x10000000 --kernel_off
 python3 probe/verify.py
 cp probe/README.md kit/
 (cd kit && sha256sum *.img > SHA256SUMS)
-

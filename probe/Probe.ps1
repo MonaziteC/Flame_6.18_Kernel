@@ -64,6 +64,8 @@ if ($slotInfo -notmatch '(?m)current-slot:\s*([ab])\s*$') { throw 'Cannot confir
 $slot = $Matches[1]
 if ($slot -ne 'b') { throw 'V18 needs active slot b. Stop and report slot. Do not switch.' }
 Write-Host "Original active slot: $slot"
+. (Join-Path $PSScriptRoot 'UsbCapture.ps1')
+$adbPath=Get-FlameAdb
 $ports = @([System.IO.Ports.SerialPort]::GetPortNames())
 Save-UsbState 'Original fastboot'
 Write-Host 'Sending temporary loader v2 (18D1:4EE0).'
@@ -87,54 +89,57 @@ if (-not $ready) {
 Save-UsbState 'U-Boot verified'
 Write-Host 'V18: PixelOS startup attempt. USB may disconnect. No scheduled reboot. A panic may hold the screen for 30s.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
-$logfile = 'boot-v18-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'
-Write-Host "Saving filtered kernel and init messages to $logfile"
-$limit = (Get-Date).AddSeconds(315)
-$found = $false
-$live = $false
-$last = Get-Date
-$writer = [System.IO.StreamWriter]::new((Join-Path $PSScriptRoot $logfile),$false,[System.Text.Encoding]::UTF8)
-$writer.AutoFlush = $true
+$logfile='boot-v18-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.log'
+$limit=(Get-Date).AddSeconds(300)
+$earlyUntil=(Get-Date).AddSeconds(50)
+$writer=[IO.StreamWriter]::new((Join-Path $PSScriptRoot $logfile),$false,[Text.Encoding]::UTF8)
+$writer.AutoFlush=$true
+$runId=''; $lastState=''; $lastReport=Get-Date; $nextAndroid=Get-Date; $lastProbe=$false
 try {
-$nextUsb = (Get-Date).AddSeconds(4)
-while ((Get-Date) -lt $limit) {
-
-    Start-Sleep -Milliseconds 500
-    if ((Get-Date) -gt $nextUsb) {
-        Save-UsbState 'Linux CDC 0525:A4A7'
-        $nextUsb = (Get-Date).AddSeconds(12)
-    }
-    $new = @(Get-CimInstance Win32_SerialPort | Where-Object {
-        $_.PNPDeviceID -match 'VID_0525&PID_A4A7' -and $_.DeviceID -notin $ports
-    })
-    if ($new.Count -eq 0) {
-        $new = @(Get-CimInstance Win32_PnPEntity -Filter "Present = TRUE" | Where-Object {
-            $_.PNPDeviceID -match 'VID_0525&PID_A4A7' -and $_.Name -match '\(COM\d+\)'
-        } | ForEach-Object {
-            if ($_.Name -match '\((COM\d+)\)' -and $Matches[1] -notin $ports) {
-                [pscustomobject]@{ DeviceID=$Matches[1] }
+    while ((Get-Date) -lt $limit) {
+        if (!$runId -and (Get-Date) -lt $earlyUntil) {
+            $new=@()
+            try {
+                $new=@(Get-CimInstance Win32_SerialPort -OperationTimeoutSec 2 |
+                    Where-Object { $_.PNPDeviceID -match 'VID_0525&PID_A4A7' -and $_.DeviceID -notin $ports } |
+                    ForEach-Object { $_.DeviceID })
+                if (!$new.Count) {
+                    $new=@(Get-CimInstance Win32_PnPEntity -Filter 'Present = TRUE' -OperationTimeoutSec 3 |
+                        Where-Object { $_.PNPDeviceID -match 'VID_0525&PID_A4A7' -and $_.Name -match '\(COM\d+\)' } |
+                        ForEach-Object { if ($_.Name -match '\((COM\d+)\)' -and $Matches[1] -notin $ports) { $Matches[1] } })
+                }
+            } catch { $new=@() }
+            if ($new.Count -eq 1) {
+                $serial=New-Object System.IO.Ports.SerialPort($new[0],115200)
+                $serial.ReadTimeout=900; $serial.DtrEnable=$true
+                try {
+                    $serial.Open()
+                    $msg=$serial.ReadLine().Trim()
+                    if ($msg -cmatch '^FLAME18 RUN ([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$') {
+                        $runId=$Matches[1]; $writer.WriteLine($msg)
+                        Write-Host 'Early boot identified. Waiting for normal Android USB authorization.'
+                    }
+                } catch {} finally { $serial.Dispose() }
             }
-        })
-    }
-    if ($new.Count -ne 1) { continue }
-    $serial = New-Object System.IO.Ports.SerialPort($new[0].DeviceID,115200)
-    $serial.ReadTimeout = 5000
-    $serial.ReadBufferSize = 131072
-    $serial.DtrEnable = $true
-    try {
-        $serial.Open()
-        while ((Get-Date) -lt $limit) {
-            try { $msg = $serial.ReadLine().Trim() } catch [System.TimeoutException] { continue }
-            if ($msg -match '^FLAME18 ') {
-                $found = $true
-                $last = Get-Date
-                $writer.WriteLine($msg)
-                if ($msg -match 'V18 t=([0-9]+)' -and [int]$Matches[1] -ge 25) { $live=$true }
-                if ($msg -match 'V18 t=|V18 cause|EARLY_END|PID1 exec|restart request') { Write-Host $msg }
+        } elseif (!$runId) {
+            Write-Warning 'Early USB boot ID not observed. Cannot associate later Android records with this test.'
+            break
+        } elseif (!$adbPath) {
+            Write-Warning 'No Android platform-tools adb found. Early CDC ended; no live Android state collected.'
+            break
+        } elseif ((Get-Date) -ge $nextAndroid) {
+            $s=Get-FlameLive $adbPath $runId
+            $nextAndroid=(Get-Date).AddSeconds(5)
+            if ($s) {
+                $lastProbe=$true
+                if ($s -ne $lastState -or ((Get-Date)-$lastReport).TotalSeconds -ge 30) {
+                    $writer.WriteLine("$(Get-Date -Format o) $s"); Write-Host $s
+                    $lastState=$s; $lastReport=Get-Date
+                }
+                if ($s -cmatch '^V18LIVE boot=1 sf=running binder=1 home=1 focus=1 ') { break }
             }
         }
-    } catch [System.TimeoutException] { continue } catch { if ($found) { Start-Sleep -Milliseconds 300 } } finally { $serial.Dispose() }
-}
+        Start-Sleep -Milliseconds 250
+    }
 } finally { $writer.Dispose(); Write-Host "Saved $logfile" }
-if (!$live) { Write-Warning 'No sample after 25s in serial log. Include usb.log.' }
-
+if ($runId -and !$lastProbe) { Write-Warning 'No authorized enforcing Android transport for this boot. CDC silence alone is not a device reboot. Matching retained records, if available, can be checked via LastBoot.ps1 after recovery.' }

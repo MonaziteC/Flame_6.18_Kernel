@@ -12,6 +12,11 @@
 #include <linux/sched/signal.h>
 #include <linux/workqueue.h>
 
+// Do not write to a userspace tty from a kworker. Policy and USB ownership
+// transfer to Android at handoff. Retain only fixed-format states for the
+// already-configured kernel console/pstore; there is no new transport.
+static char runid[37];
+module_param_string(runid,runid,sizeof(runid),0);
 static void reasons(void)
 {
     static char msg[1024], saved[6][240];
@@ -57,7 +62,11 @@ static void check_services(struct work_struct *work)
     rcu_read_unlock();
     pr_notice("V18 t=%llu ueventd=%d apexd=%d sm=%d sf=%d z64=%d z32=%d system_server=%d bootanim=%d\n",
               now,pid[0],pid[1],pid[2],pid[3],pid[4],pid[5],pid[6],pid[7]);
-    if(now<295)schedule_delayed_work(&service_work,5*HZ);
+    if(runid[0])
+        pr_notice("V18STATE run=%s t=%llu uev=%u apex=%u sm=%u sf=%u z64=%u z32=%u sys=%u anim=%u\n",
+                  runid,now,!!pid[0],!!pid[1],!!pid[2],!!pid[3],
+                  !!pid[4],!!pid[5],!!pid[6],!!pid[7]);
+    if(now<240)schedule_delayed_work(&service_work,10*HZ);
 }
 
 #define KEEP 8
@@ -88,6 +97,9 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
         line[strcspn(line,"\r\n")]=0;
         strscpy(history[n++%KEEP],line,sizeof(history[0]));
     }
+    if(runid[0])
+        pr_emerg("V18EVENT run=%s t=%llu kind=restart pid1=%u\n",
+                 runid,now,(unsigned int)(current->pid==1));
     pr_emerg("V18 restart request pid=%d task=%.16s uptime=%llu second_stage_seen=%d\n",
              current->pid,current->comm,now,second);
     for(i=n>KEEP?n-KEEP:0;i<n;i++)
@@ -100,6 +112,9 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
 }
 static int on_panic(struct notifier_block *nb,unsigned long event,void *arg)
 {
+    if(runid[0])
+        pr_emerg("V18EVENT run=%s t=%llu kind=panic pid1=%u\n",
+                 runid,ktime_get_seconds(),(unsigned int)(current->pid==1));
     pr_emerg("V18 kernel panic pid=%d task=%.16s\n",current->pid,current->comm);
     return NOTIFY_DONE;
 }
@@ -124,4 +139,3 @@ static void __exit boot_watch_exit(void)
 module_init(boot_watch_init);
 module_exit(boot_watch_exit);
 MODULE_LICENSE("GPL");
-

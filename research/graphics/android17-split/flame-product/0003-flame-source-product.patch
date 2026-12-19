@@ -1,0 +1,201 @@
+diff --git a/device-common.mk b/device-common.mk
+--- a/device-common.mk
++++ b/device-common.mk
+@@ -189,19 +189,8 @@
+ PRODUCT_COPY_FILES += \
+     device/google/coral/configs/permissions/default-permissions.xml:$(TARGET_COPY_OUT_PRODUCT)/etc/default-permissions/default-permissions.xml
+ 
+-# Display
+-$(call soong_config_set,qtidisplay,drmpp,true)
+-$(call soong_config_set,qtidisplay,gralloc4,true)
+-$(call soong_config_set,qtidisplay,gralloc_handle_has_reserved_size,true)
+-
+-# Display
+-PRODUCT_PACKAGES += \
+-    android.hardware.graphics.composer@2.4-service-sm8150 \
+-    android.hardware.graphics.mapper@3.0-impl-qti-display \
+-    android.hardware.graphics.mapper@4.0-impl-qti-display \
+-    gralloc.qcom \
+-    hwcomposer.qcom \
+-    vendor.qti.hardware.display.allocator-service
++# V18 source-built graphics (disposable product tree only).
++include $(LOCAL_PATH)/flame-v18-graphics.mk
+ 
+ # DRM
+ PRODUCT_PACKAGES += \
+@@ -306,11 +295,7 @@
+ $(call soong_config_set,lineage_health,fast_charge_value_none,1)
+ $(call soong_config_set,lineage_health,fast_charge_value_fast_charge,0)
+ 
+-# LiveDisplay
+-PRODUCT_PACKAGES += \
+-    vendor.lineage.livedisplay-service.sdm
+-
+-$(call soong_config_set_bool,livedisplay_sdm,enable_dm,false)
++# Qualcomm LiveDisplay depends on the replaced vendor display service.
+ 
+ # LMKD
+ TARGET_LMKD_STATS_LOG := true
+diff --git a/BoardConfig-common.mk b/BoardConfig-common.mk
+--- a/BoardConfig-common.mk
++++ b/BoardConfig-common.mk
+@@ -155,3 +155,10 @@
+ # Standalone Floral plugins; append policy without replacing the base lists.
+ include vendor/hecker/floral/motionsense/BoardConfigMotionSense.mk
+ include vendor/hecker/floral/faceid/BoardConfigFaceID.mk
++
++# V18: use Mesa's upstream Kati/Meson integration against this Android tree.
++BOARD_MESA3D_USES_MESON_BUILD := true
++BOARD_MESA3D_GALLIUM_DRIVERS := freedreno
++BOARD_MESA3D_VULKAN_DRIVERS := freedreno
++BOARD_MESA3D_BUILD_LIBGBM := false
++BOARD_MESA3D_MESON_ARGS += -Dandroid-stub=false -Dandroid-strict=true -Dfreedreno-kmds=msm
+diff --git a/vendor.prop b/vendor.prop
+--- a/vendor.prop
++++ b/vendor.prop
+@@ -76,15 +76,12 @@
+ vendor.gatekeeper.disable_spu = true
+ 
+ # Gralloc
+-ro.hardware.gralloc=qcom
+ 
+ # Graphics
+ debug.sf.enable_gl_backpressure=1
+ persist.sys.sf.color_mode=0
+ persist.sys.sf.color_saturation=1.0
+ persist.sys.sf.native_mode=0
+-ro.hardware.egl=adreno
+-ro.hardware.vulkan=adreno
+ debug.sf.enable_adpf_cpu_hint=true
+ 
+ # HWUI
+@@ -103,7 +100,6 @@
+ vendor.display.qdcm.mode_combine=1
+ 
+ # HWC
+-ro.hardware.hwcomposer=qcom
+ 
+ # IMS
+ persist.vendor.ims.mm_minqp=1
+@@ -141,8 +137,8 @@
+ debug.sf.late.app.duration=20500000
+ debug.sf.late.sf.duration=10500000
+ debug.sf.use_phase_offsets_as_durations=1
+-ro.surface_flinger.has_HDR_display=true
+-ro.surface_flinger.has_wide_color_display=true
++ro.surface_flinger.has_HDR_display=false
++ro.surface_flinger.has_wide_color_display=false
+ ro.surface_flinger.protected_contents=true
+ ro.surface_flinger.set_display_power_timer_ms=1000
+ ro.surface_flinger.set_idle_timer_ms=80
+diff --git a/manifest.xml b/manifest.xml
+--- a/manifest.xml
++++ b/manifest.xml
+@@ -82,68 +82,7 @@
+         </interface>
+     </hal>
+     <!-- /video Codec2 hal -->
+-    <!-- display -->
+-    <hal format="hidl">
+-        <name>android.hardware.graphics.allocator</name>
+-        <transport>hwbinder</transport>
+-        <impl level="generic"></impl>
+-        <version>3.0</version>
+-        <version>4.0</version>
+-        <interface>
+-            <name>IAllocator</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.graphics.mapper</name>
+-        <transport arch="32+64">passthrough</transport>
+-        <impl level="generic"></impl>
+-        <version>3.0</version>
+-        <version>4.0</version>
+-        <interface>
+-            <name>IMapper</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+-    <hal format="hidl">
+-        <name>vendor.qti.hardware.display.allocator</name>
+-        <transport>hwbinder</transport>
+-        <version>3.0</version>
+-        <version>4.0</version>
+-        <interface>
+-            <name>IQtiAllocator</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+-    <hal format="hidl">
+-        <name>vendor.qti.hardware.display.mapper</name>
+-        <transport arch="32+64">passthrough</transport>
+-        <version>3.0</version>
+-        <version>4.0</version>
+-        <interface>
+-            <name>IQtiMapper</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.graphics.composer</name>
+-        <transport>hwbinder</transport>
+-        <impl level="generic"></impl>
+-        <version>2.4</version>
+-        <interface>
+-            <name>IComposer</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+-    <hal format="hidl">
+-        <name>vendor.display.config</name>
+-        <transport>hwbinder</transport>
+-        <version>1.11</version>
+-        <interface>
+-            <name>IDisplayConfig</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
++    <!-- V18 graphics declarations come from the installed graphics modules. -->
+     <hal format="hidl">
+         <name>vendor.google.radioext</name>
+         <transport>hwbinder</transport>
+diff --git a/init/init.hardware.rc b/init/init.hardware.rc
+--- a/init/init.hardware.rc
++++ b/init/init.hardware.rc
+@@ -208,8 +208,6 @@
+     start vendor.power-hal-aidl
+     start surfaceflinger
+     start bootanim
+-    start vendor.hwcomposer-2-4
+-    start vendor.qti.hardware.display.allocator
+ 
+     # Wait for keymaster HALs (TEE and StrongBox)
+     exec_start wait_for_strongbox
+diff --git a/flame-v18-graphics.mk b/flame-v18-graphics.mk
+new file mode 100644
+--- /dev/null
++++ b/flame-v18-graphics.mk
+@@ -0,0 +1,21 @@
++# Only for the disposable Flame V18 userspace product tree.
++# Keep the genuine product name custom_flame, with its original variant wiring.
++$(call soong_config_set,minigbm,platform,msm)
++
++PRODUCT_PACKAGES += \
++    com.android.hardware.graphics.composer.drm_hwcomposer \
++    android.hardware.graphics.allocator-service.minigbm \
++    mapper.minigbm \
++    libgallium_dri \
++    libEGL_mesa \
++    libGLESv1_CM_mesa \
++    libGLESv2_mesa \
++    vulkan.freedreno
++
++PRODUCT_VENDOR_PROPERTIES += \
++    vendor.hwc.drm.device=driver:simpledrm \
++    vendor.minigbm.debug=nocompression \
++    ro.hardware.gralloc=minigbm \
++    ro.hardware.egl=mesa \
++    ro.hardware.vulkan=freedreno \
++    debug.hwui.renderer=skiagl

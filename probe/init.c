@@ -56,13 +56,24 @@ static int guard(void) {
     globfree(&g);
     return n;
 }
-static char statefile[256];
+static char boot_id[37];
+static void read_boot_id(void) {
+    char raw[38];
+    int fd=open("/proc/sys/kernel/random/boot_id",O_RDONLY|O_CLOEXEC);
+    if(fd<0)return;
+    ssize_t n=read(fd,raw,sizeof raw);close(fd);
+    if(n!=37 || raw[36]!='\n')return;
+    for(int i=0;i<36;i++){
+        if(i==8||i==13||i==18||i==23){if(raw[i]!='-')return;}
+        else if(!((raw[i]>='0'&&raw[i]<='9')||(raw[i]>='a'&&raw[i]<='f')))return;
+    }
+    memcpy(boot_id,raw,36);
+}
 static int bind_usb(void) {
     glob_t g = {0};
     int rc=glob("/sys/class/udc/*",0,NULL,&g);
     if (rc==GLOB_NOMATCH) return 0;
     if (rc || g.gl_pathc!=1) stop();
-    snprintf(statefile,sizeof statefile,"%s/state",g.gl_pathv[0]);
     put("UDC",strrchr(g.gl_pathv[0],'/')+1);
     globfree(&g);
     return 1;
@@ -75,7 +86,10 @@ static int load_module(const char *name) {
     snprintf(path,sizeof path,"/drivers/%s.ko",name);
     int fd=open(path,O_RDONLY|O_CLOEXEC);
     if(fd<0) return errno;
-    int rc=syscall(SYS_finit_module,fd,"",0);
+    char args[48]={0};
+    if(boot_id[0] && !strcmp(name,"boot_watch"))
+        snprintf(args,sizeof args,"runid=%s",boot_id);
+    int rc=syscall(SYS_finit_module,fd,args,0);
     int err=rc<0?errno:0;
     close(fd);
     return err;
@@ -94,13 +108,23 @@ static void wdt_state(void){
         snprintf(s,sizeof s,"V18 watchdog0 %s=%s",fields[i],buf);logline(s);
     }
 }
+// No helper survives the handoff. Capture only the early first-stage log.
 static void finish_console(int bound){
-    if(bound){
-        must(chdir("/"));
-        logline("V18 CDC retained");
-        return;
+    int serial=bound?open("/dev/ttyGS0",O_RDWR|O_NONBLOCK|O_NOCTTY|O_CLOEXEC):-1;
+    if(serial>=0){
+        struct termios t;
+        if(!tcgetattr(serial,&t)){cfmakeraw(&t);tcsetattr(serial,TCSANOW,&t);}
+        // The early CDC port is unauthenticated: send no kernel or Android logs.
+        // The per-boot nonce binds later, authorized ADB reads to this exact boot.
+        for(int i=0;i<20;i++){
+            if(boot_id[0])dprintf(serial,"FLAME18 RUN %s\r\n",boot_id);
+            dprintf(serial,"FLAME18 EARLY_END Android controls USB after handoff\r\n");
+            usleep(250000);
+        }
+        close(serial);
     }
-    if(unlink("configs/c.1/flamelog.usb0")||rmdir("functions/flamelog.usb0")||
+    if(bound)put("UDC","\n"); // configfs removes the gadget from the UDC
+    if(unlink("configs/c.1/acm.usb0")||rmdir("functions/acm.usb0")||
        rmdir("configs/c.1")||rmdir("strings/0x409"))logline("V18 configfs cleanup incomplete");
     must(chdir("/"));
     if(rmdir("/sys/kernel/config/usb_gadget/flame"))logline("V18 gadget directory retained");
@@ -113,11 +137,6 @@ int main(void) {
     must(mount("devtmpfs","/dev","devtmpfs",MS_NOSUID,NULL));
     must(mount("proc","/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
     must(mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
-    if(!access("/drivers/dummy_hcd.ko",F_OK)){
-        must(load_module("dummy_hcd")?-1:0);
-        must(load_module("cdc-acm")?-1:0);
-    }
-    if(load_module("flamelog")){logline("V18 USB module failed");stop();}
     must(mount("configfs","/sys/kernel/config","configfs",0,NULL));
     must(chdir("/sys/kernel/config/usb_gadget"));
     must(mkdir("flame",0700));
@@ -132,12 +151,13 @@ int main(void) {
     put("strings/0x409/product","Pixel 4 boot console");
     put("strings/0x409/serialnumber","FLAME-RAM-03");
     must(mkdir("configs/c.1",0700));
-    must(mkdir("functions/flamelog.usb0",0700));
-    must(symlink("/sys/kernel/config/usb_gadget/flame/functions/flamelog.usb0","configs/c.1/flamelog.usb0"));
+    must(mkdir("functions/acm.usb0",0700));
+    must(symlink("/sys/kernel/config/usb_gadget/flame/functions/acm.usb0","configs/c.1/acm.usb0"));
     struct utsname u;
     must(uname(&u));
     logline("PID1_READY");
 
+    read_boot_id();
     wdt_state();
 
     int usb=0,stable=0,prev=-1;
@@ -162,4 +182,3 @@ int main(void) {
     execl("/mount-android","/mount-android",(char*)NULL);
     stop();
 }
-
