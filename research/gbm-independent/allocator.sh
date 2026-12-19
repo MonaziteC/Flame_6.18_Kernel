@@ -3,6 +3,7 @@ set -euo pipefail
 D=$PWD/work
 bin="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 fetch() {
+    if [[ -d "$D/$1/.git" && $(git -C "$D/$1" rev-parse HEAD) == "$3" ]]; then return; fi
     git init -q "$D/$1"
     for attempt in 1 2 3; do
         git -C "$D/$1" -c http.version=HTTP/1.1 fetch -q --depth=1 "https://android.googlesource.com/platform/$2" "$3" && break
@@ -50,5 +51,9 @@ python3 research/gbm-independent/methods.py "$C/IComposerClient.h" > "$D/methods
 
 "$bin/llvm-readelf" -hlWd evidence/flame-composer > evidence/composer-elf.txt
 grep -F libbinder_ndk.so evidence/composer-elf.txt
-echo 'Engineering only. Linear RGBA subset. No init, VINTF or policy deployment. Not a boot image.' > evidence/README
+echo 'Engineering only. Linear RGBA subset. Staged vendor files only. Product policy, GPU and device integration unverified. Not a boot image.' > evidence/README
 (cd evidence && sha256sum flame-composer flame-allocator mapper.flame-test.so >> SHA256SUMS)
+
+g++ -std=c++17 -I"$D/gbm/cros_gralloc" -I"$D/core/libcutils/include" research/gbm-independent/import-test.cpp -o "$D/import-test"
+"$D/import-test"
+bash research/gbm-independent/stage.sh

@@ -101,6 +101,8 @@ def main():
         objects.mkdir(exist_ok=True)
         common_cc = [clang, "-std=c++20", "-O2", "-fPIC", "-DBINDER_STABILITY_SUPPORT",
                      "-I" + str(h)]
+        if a.display:
+            common_cc.insert(0, "ccache")
         common_cc += ["-I" + str(i) for i in binder_includes]
         common_cc += ["-I" + str(out / d / "include") for d in deps]
 

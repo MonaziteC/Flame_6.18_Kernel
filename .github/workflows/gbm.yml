@@ -2,7 +2,7 @@ name: Independent Flame GBM to KMS
 on:
   push:
     branches: [develop]
-    paths: ['research/graphics/kms_witness.c', 'research/gbm-independent/**', '.github/workflows/gbm.yml']
+    paths: ['research/independent/flame.h', 'research/graphics/kms_witness.c', 'research/gbm-independent/**', '.github/workflows/gbm.yml']
 permissions:
   contents: read
 jobs:

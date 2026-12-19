@@ -3,8 +3,8 @@
 import re,sys
 from pathlib import Path
 methods={
-'createLayer':'if(layers.size()>=1024)return fail(6); *out=++serial; layers[serial]=Composition::INVALID;',
-'destroyLayer':'if(!layers.erase(in_layer))return fail(3);',
+'createLayer':'if(layers.size()>=1024)return fail(6); validated=false; *out=++serial; layers[serial]=Composition::INVALID;',
+'destroyLayer':'validated=false; if(!layers.erase(in_layer))return fail(3);',
 'executeCommands':'return execute(in_commands,out);',
 'getDisplayConfigurations':'''DisplayConfiguration c{}; c.width=1080;c.height=2280;c.vsyncPeriod=period;
 c.dpi.emplace();c.dpi->x=c.dpi->y=444;out->push_back(c);''',
@@ -23,7 +23,7 @@ default:return fail(8);}''',
 'getDisplayVsyncPeriod':'*out=period;',
 'getDisplayPhysicalOrientation':'*out={};',
 'registerCallback':'''if(!in_callback)return fail(4);
-callback=in_callback; guard.unlock();
+callback=in_callback; wake.notify_all(); guard.unlock();
 return in_callback->onHotplugEvent(0,common::DisplayHotplugEvent::CONNECTED);''',
 'setClientTargetSlotCount':'''if(in_clientTargetSlotCount<1||in_clientTargetSlotCount>64)return fail(4);
 slots.resize(in_clientTargetSlotCount);''',

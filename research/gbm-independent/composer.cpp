@@ -82,8 +82,8 @@ class Client final: public BnComposerClient {
             s.fd.set(copy);s.pitch=h.strides[0];
         }
         if(s.fd.get()<0)return 4;
-        acquire.set(b.fence?fcntl(b.fence->get(),F_DUPFD_CLOEXEC,0):-1);
-        if(b.fence&&acquire.get()<0)return 6;
+        acquire.set(b.fence.get()>=0?fcntl(b.fence.get(),F_DUPFD_CLOEXEC,0):-1);
+        if(b.fence.get()>=0&&acquire.get()<0)return 6;
         slot=b.slot;return 0;
     }
     using R=CommandResultPayload;
