@@ -94,7 +94,7 @@ $limit=(Get-Date).AddSeconds(300)
 $earlyUntil=(Get-Date).AddSeconds(50)
 $writer=[IO.StreamWriter]::new((Join-Path $PSScriptRoot $logfile),$false,[Text.Encoding]::UTF8)
 $writer.AutoFlush=$true
-$runId=''; $lastState=''; $lastReport=Get-Date; $nextAndroid=Get-Date; $lastProbe=$false
+$runId=''; $lastState=''; $lastReport=Get-Date; $nextAndroid=Get-Date; $lastProbe=$false; $desktopSince=$null; $stableCount=0
 try {
     while ((Get-Date) -lt $limit) {
         if (!$runId -and (Get-Date) -lt $earlyUntil) {
@@ -136,7 +136,25 @@ try {
                     $writer.WriteLine("$(Get-Date -Format o) $s"); Write-Host $s
                     $lastState=$s; $lastReport=Get-Date
                 }
-                if ($s -cmatch '^V18LIVE boot=1 sf=running binder=1 home=1 focus=1 ') { break }
+                if ($s -cmatch '^V18LIVE boot=1 sf=running binder=1 home=1 focus=1 zygote=running anim=stopped ') {
+                    if ($null -eq $desktopSince) { $desktopSince=Get-Date }
+                    $stableCount++
+                    $registered=$s -cmatch ' keystore_binder=1 listeners=1 km40_default=1 km41_strongbox=1
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+} finally { $writer.Dispose(); Write-Host "Saved $logfile" }
+if ($runId -and !$lastProbe) { Write-Warning 'No authorized enforcing Android transport for this boot. CDC silence alone is not a device reboot. Matching retained records, if available, can be checked via LastBoot.ps1 after recovery.' }
+
+                    if (($stableCount -ge 3 -and $registered) -or ((Get-Date)-$desktopSince).TotalSeconds -ge 30) {
+                        $writer.WriteLine("$(Get-Date -Format o) $s")
+                        Write-Host "Desktop samples=$stableCount. Security registration observed together=$registered. Hardware operations untested."
+                        break
+                    }
+                } else { $desktopSince=$null; $stableCount=0 }
+            } else {
+                $desktopSince=$null; $stableCount=0
             }
         }
         Start-Sleep -Milliseconds 250

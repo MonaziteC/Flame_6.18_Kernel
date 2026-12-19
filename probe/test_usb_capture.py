@@ -21,14 +21,19 @@ timeout() {
   printf '%s\n' "$KM_LIST"
   return "$KM_RC"
 }
-service() { echo "$IPC"; }
+service() {
+    if [ "$2" = android.system.keystore2.IKeystoreService/default ]; then
+        printf '%s\n' "$KS"; return "$KS_RC"
+    fi
+    echo "$IPC"
+}
 cmd() { echo "$HOME_COMPONENT"; }
 dumpsys() {
   case "$1" in activity) printf '%s\n' "$ACT";; window) printf '%s\n' "$WIN";; dropbox) printf '%s\n' "$BOX";; esac
 }
 '''
 def run(file="UsbCapture.ps1", **env):
-    cfg=dict(ID=RUN,POLICY="Enforcing",DEVICE="flame",BOOT="1",SF="running",
+    cfg=dict(KS="",KS_RC="0",ID=RUN,POLICY="Enforcing",DEVICE="flame",BOOT="1",SF="running",
              LISTENERS="",PROP_RC="0",HW_READY="true",KM_PRESENT="0",KM_LIST="",KM_RC="0",
              IPC="Service SurfaceFlinger: found",HOME_COMPONENT="com.example.home/.Home",
              ACT="topResumedActivity=ActivityRecord{c0 u0 com.example.home/com.example.home.Home t3}",
@@ -36,8 +41,16 @@ def run(file="UsbCapture.ps1", **env):
     return subprocess.run(["sh"],input=PRE+body(file),text=True,capture_output=True,
                           env={**os.environ,**cfg,**env})
 class Usb(unittest.TestCase):
+    def test_keystore_is_independent(self):
+        prefix = "Service android.system.keystore2.IKeystoreService/default: "
+        for msg, rc, expected in (("found","0","1"), ("not found","0","0"),
+                                  ("found","1","unknown"), ("found\nprivate","0","unknown")):
+            x = run(KS=prefix+msg, KS_RC=rc, BOOT="0")
+            self.assertIn("keystore_binder="+expected+" listeners=unknown",x.stdout)
+            self.assertNotIn("private",x.stdout)
+
     def test_enforced_desktop(self):
-        self.assertEqual(run().stdout, "V18LIVE boot=1 sf=running binder=1 home=1 focus=1 zygote=running anim=stopped listeners=unknown km40_default=unknown km41_strongbox=unknown\n")
+        self.assertEqual(run().stdout, "V18LIVE boot=1 sf=running binder=1 home=1 focus=1 zygote=running anim=stopped qsee_node=unknown citadel_node=unknown keystore_binder=unknown listeners=unknown km40_default=unknown km41_strongbox=unknown\n")
     def test_registration_values_do_not_depend_on_desktop(self):
         for value, expected in [("true", "1"), ("false", "0"), ("1", "1"), ("0", "0"),
                                 ("", "unknown"), ("TRUE", "unknown"), ("false\ntrue", "unknown")]:

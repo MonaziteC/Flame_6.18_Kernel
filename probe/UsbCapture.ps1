@@ -31,7 +31,7 @@ function Get-FlameLive([string]$AdbPath,[string]$RunId) {
 [ "$(getprop ro.product.device)" = flame ] || exit 1
 [ "$(getenforce)" = Enforcing ] || exit 1
 state() {
-    v=$(getprop "$1")
+    v=$(getprop "$1" 2>/dev/null) || { printf unknown; return; }
     case "$v" in running|stopped|restarting|stopping) printf %s "$v";; *) printf unknown;; esac
 }
 bc=$(getprop sys.boot_completed)
@@ -39,6 +39,17 @@ case "$bc" in 0|1) ;; *) bc=unknown;; esac
 sf=$(state init.svc.surfaceflinger)
 ipc=$(service check SurfaceFlinger 2>/dev/null)
 case "$ipc" in 'Service SurfaceFlinger: found') ipc=1;; 'Service SurfaceFlinger: not found') ipc=0;; *) ipc=unknown;; esac
+ks=unknown
+if response=$(service check android.system.keystore2.IKeystoreService/default 2>/dev/null); then
+    case "$response" in
+      'Service android.system.keystore2.IKeystoreService/default: found') ks=1;;
+      'Service android.system.keystore2.IKeystoreService/default: not found') ks=0;;
+    esac
+fi
+# Node visibility is positive evidence only. SELinux can hide an existing node.
+qnode=unknown; cnode=unknown
+[ -c /dev/qseecom ] && qnode=1
+[ -c /dev/citadel0 ] && cnode=1
 listeners=unknown
 if registered=$(getprop vendor.sys.listeners.registered 2>/dev/null); then
     case "$registered" in 1|true) listeners=1;; 0|false) listeners=0;; esac
@@ -85,13 +96,13 @@ if [ "$bc" = 1 ] && [ "$sf" = running ] && [ "$ipc" = 1 ]; then
           END { if(matchhome)print "1"; else if(seen)print "0"; else print "unknown" }');;
     esac
 fi
-printf 'V18LIVE boot=%s sf=%s binder=%s home=%s focus=%s zygote=%s anim=%s listeners=%s km40_default=%s km41_strongbox=%s\n' \
-    "$bc" "$sf" "$ipc" "$home" "$focus" "$(state init.svc.zygote)" "$(state init.svc.bootanim)" "$listeners" "$km40" "$km41"
+printf 'V18LIVE boot=%s sf=%s binder=%s home=%s focus=%s zygote=%s anim=%s qsee_node=%s citadel_node=%s keystore_binder=%s listeners=%s km40_default=%s km41_strongbox=%s\n' \
+    "$bc" "$sf" "$ipc" "$home" "$focus" "$(state init.svc.zygote)" "$(state init.svc.bootanim)" "$qnode" "$cnode" "$ks" "$listeners" "$km40" "$km41"
 '@
     $line=Invoke-FlameShell $AdbPath ($body.Replace('@RUN@',$RunId))
     if (!$line) { return }
     $line=$line.Trim()
     $state='(?:running|stopped|restarting|stopping|unknown)'
     $flag='(?:0|1|unknown)'
-    if ($line -cmatch "^V18LIVE boot=$flag sf=$state binder=$flag home=$flag focus=$flag zygote=$state anim=$state listeners=$flag km40_default=$flag km41_strongbox=$flag$") { return $line }
+    if ($line -cmatch "^V18LIVE boot=$flag sf=$state binder=$flag home=$flag focus=$flag zygote=$state anim=$state qsee_node=$flag citadel_node=$flag keystore_binder=$flag listeners=$flag km40_default=$flag km41_strongbox=$flag$") { return $line }
 }
