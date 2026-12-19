@@ -42,10 +42,9 @@ done
 sha256sum virt-out/arch/arm64/boot/Image >evidence/image.sha256
 mkdir -p rootfs/{dev,sys}
 sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-sudo apt-get install -y libdrm-dev
-mkdir -p uapi
-ln -s /usr/include/libdrm uapi/drm
-aarch64-linux-gnu-gcc -DFLAME_ARM64_VM -Iuapi -static -Os -Wall -Werror research/qsee-build/init.c research/graphics/kms_vgem_smoke.c -o rootfs/init
+vm headers
+test -s virt-out/usr/include/drm/vgem_drm.h
+aarch64-linux-gnu-gcc -DFLAME_ARM64_VM -isystem virt-out/usr/include -static -Os -Wall -Werror research/qsee-build/init.c research/graphics/kms_vgem_smoke.c -o rootfs/init
 qemu-system-aarch64 -machine virt,gic-version=3,dumpdtb=base.dtb -cpu max -m 768 -smp 1 -nodefaults -display none -nic none
 dtc -@ -I dts -O dtb research/qsee-build/bench.dts -o bench.dtbo
 fdtoverlay -i base.dtb -o test.dtb bench.dtbo

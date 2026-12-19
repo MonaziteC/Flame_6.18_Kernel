@@ -8,6 +8,8 @@
 int flame_kms_vm(void);
 int main(void) {
     if (getpid()!=1 || mount("devtmpfs","/dev","devtmpfs",0,NULL)) return 1;
+    int console=open("/dev/console",O_RDWR);
+    if (console<0 || dup2(console,1)<0 || dup2(console,2)<0) return 2;
     int log=open("/dev/kmsg",O_WRONLY);
     if (mount("sysfs","/sys","sysfs",MS_RDONLY,NULL)==0 &&
         access("/sys/bus/platform/drivers/qseecom",F_OK)==0 &&
