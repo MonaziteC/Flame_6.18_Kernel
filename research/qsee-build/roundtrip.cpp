@@ -11,6 +11,12 @@ extern "C" int mapper_frame(int fd,uint32_t width,uint32_t height,uint32_t pitch
     h.num_planes=1;h.droid_format=1;h.format=rgba;
     h.width=width;h.height=height;h.pixel_stride=pitch/4;
     h.strides[0]=pitch;h.sizes[0]=h.total_size=uint64_t(pitch)*height;
+    if(color==0xffdda020u) {
+        h.fds[1]=memfd_create("mapper-test",MFD_CLOEXEC);
+        CHECK(h.fds[1]>=0 && ftruncate(h.fds[1],4096)==0);
+        h.reserved_region_size=4096;h.total_size+=4096;
+        h.numFds++;h.numInts--;
+    }
     B a=nullptr,b=nullptr;
     h.usage=0x433;CHECK(m.importBuffer(&h,&a)==bad&&!a);
     h.usage=0x33;h.format_modifier=1;CHECK(m.importBuffer(&h,&a)==bad&&!a);
@@ -18,7 +24,15 @@ extern "C" int mapper_frame(int fd,uint32_t width,uint32_t height,uint32_t pitch
     h.strides[0]++;
     CHECK(m.importBuffer(&h,&a)==ok&&m.importBuffer(&h,&b)==ok&&a!=b);
     uint32_t nf,ni;
-    CHECK(m.getTransportSize(a,&nf,&ni)==ok&&nf==1&&ni==ints);
+    CHECK(m.getTransportSize(a,&nf,&ni)==ok&&nf==uint32_t(h.numFds)&&ni==uint32_t(h.numInts));
+    if(nf==2)close(h.fds[1]);
+    char planes[640]={};
+    int count=m.getStandardMetadata(a,15,planes,sizeof planes);
+    CHECK(count>64 && count<=640);
+    uint64_t tail[8];memcpy(tail,planes+count-64,64);
+    CHECK(!tail[0]&&tail[1]==32&&tail[2]==pitch&&tail[3]==width&&tail[4]==height&&
+          tail[5]==uint64_t(pitch)*height&&tail[6]==1&&tail[7]==1);
+    printf("FLAME_LAYOUT_RGBA fds=%u row=%u bytes=%u\n",nf,pitch,h.sizes[0]);
     char meta[128]={};
     int n=m.getStandardMetadata(a,23,nullptr,0);
     CHECK(n>4 && n<=128 && m.getStandardMetadata(a,23,meta,n)==n);

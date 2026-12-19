@@ -13,6 +13,7 @@
 #include <linux/dma-buf.h>
 #include <linux/sync_file.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/mman.h>
 #include "IMapper.h"
 #include "cros_gralloc_handle.h"
@@ -47,26 +48,39 @@ bool sync_fd(int fd,uint64_t flags) {
 }
 E acquire(B raw,B *out) {
     *out=nullptr;
-    if(raw->version!=sizeof(native_handle_t)||raw->numFds!=1||raw->numInts!=ints) return bad;
+    if(raw->version!=sizeof(native_handle_t)||(raw->numFds!=1&&raw->numFds!=2)||raw->numInts!=ints+1-raw->numFds) return bad;
     H h{};
     memcpy(&h,raw,sizeof h);
     if(h.magic!=0xABCDDCBA || h.num_planes!=1 || h.format!=rgba || h.droid_format!=1 ||
-       h.format_modifier || h.tiling || h.offsets[0] || h.reserved_region_size ||
+       h.format_modifier || h.tiling || h.offsets[0] ||
+       bool(h.reserved_region_size)!=(h.numFds==2) || h.reserved_region_size>=h.total_size ||
        (h.usage&0x400) || (h.use_flags&256) || !h.width || !h.height ||
        h.width>16384 || h.height>16384 || h.pixel_stride<h.width ||
        uint64_t(h.pixel_stride)*4!=h.strides[0] ||
-       uint64_t(h.strides[0])*h.height>h.sizes[0] || h.sizes[0]>h.total_size ||
+       uint64_t(h.strides[0])*h.height>h.sizes[0] || h.sizes[0]>h.total_size-h.reserved_region_size ||
        h.total_size>UINT32_MAX) return bad;
     int fd=fcntl(h.fds[0],F_DUPFD_CLOEXEC,0);
     if(fd<0) return bad;
     // Require a real DMA-BUF. Query its size and pollable reservation fences.
     dma_buf_export_sync_file check{DMA_BUF_SYNC_READ,-1};
-    if(lseek(fd,0,SEEK_END)<off_t(h.total_size) || lseek(fd,0,SEEK_SET)<0 ||
+    if(lseek(fd,0,SEEK_END)<off_t(h.total_size-h.reserved_region_size) || lseek(fd,0,SEEK_SET)<0 ||
        ioctl(fd,DMA_BUF_IOCTL_EXPORT_SYNC_FILE,&check)<0) {close(fd);return bad;}
     close(check.fd);
+    // Preserve the separate minigbm metadata fd, never map it as pixels.
+    int extra=-1;
+    if(h.numFds==2) {
+        extra=fcntl(h.fds[1],F_DUPFD_CLOEXEC,0);
+        struct stat st{};
+        if(extra<0 || fstat(extra,&st) || !S_ISREG(st.st_mode) ||
+           st.st_size<off_t(h.reserved_region_size)) {
+            if(extra>=0) close(extra);
+            close(fd);
+            return bad;
+        }
+    }
     auto e=new(std::nothrow) Entry{};
-    if(!e) {close(fd);return busy;}
-    e->h=h; e->h.fds[0]=fd;
+    if(!e) {if(extra>=0)close(extra);close(fd);return busy;}
+    e->h=h; e->h.fds[0]=fd;e->h.fds[1]=extra;
     std::lock_guard<std::mutex> guard(mutex);
     e->next=head;head=e;*out=&e->h;
     return ok;
@@ -76,15 +90,15 @@ E release(B b) {
     for(Entry **p=&head;*p;p=&(*p)->next) if(&(*p)->h==b) {
         auto e=*p;
         if(e->map) return busy;
-        *p=e->next;close(e->h.fds[0]);delete e;
+        *p=e->next;close(e->h.fds[0]);if(e->h.numFds==2)close(e->h.fds[1]);delete e;
         return ok;
     }
     return bad;
 }
 E transport(B b,uint32_t *fds,uint32_t *n) {
     std::lock_guard<std::mutex> guard(mutex);
-    if(!find(b)) return bad;
-    *fds=1;*n=ints;return ok;
+    auto e=find(b);if(!e) return bad;
+    *fds=e->h.numFds;*n=e->h.numInts;return ok;
 }
 E lockBuffer(B b,uint64_t use,ARect r,int fence,void **out) {
     *out=nullptr;
@@ -107,10 +121,10 @@ E lockBuffer(B b,uint64_t use,ARect r,int fence,void **out) {
            uint32_t(r.right)>h.width||uint32_t(r.bottom)>h.height) return invalid;
     }
     int prot=(use&3?PROT_READ:0)|(use&48?PROT_WRITE:0);
-    void *ptr=mmap(nullptr,h.total_size,prot,MAP_SHARED,h.fds[0],0);
+    void *ptr=mmap(nullptr,h.sizes[0],prot,MAP_SHARED,h.fds[0],0);
     if(ptr==MAP_FAILED) return busy;
     auto flags=(use&3?DMA_BUF_SYNC_READ:0)|(use&48?DMA_BUF_SYNC_WRITE:0);
-    if(!sync_fd(h.fds[0],flags|DMA_BUF_SYNC_START)) {munmap(ptr,h.total_size);return busy;}
+    if(!sync_fd(h.fds[0],flags|DMA_BUF_SYNC_START)) {munmap(ptr,h.sizes[0]);return busy;}
     e->map=ptr;e->access=flags;*out=ptr;return ok;
 }
 E unlockBuffer(B b,int *fence) {
@@ -119,7 +133,7 @@ E unlockBuffer(B b,int *fence) {
     auto e=find(b); if(!e) return bad;
     if(!e->map) return invalid;
     bool done=sync_fd(e->h.fds[0],e->access|DMA_BUF_SYNC_END);
-    int rc=munmap(e->map,e->h.total_size);e->map=nullptr;
+    int rc=munmap(e->map,e->h.sizes[0]);e->map=nullptr;
     return done&&!rc?ok:busy;
 }
 E resync(B b) {
@@ -132,8 +146,24 @@ E resync(B b) {
 #define FIELD(k) {{standard,k},nullptr,true,false,{}}
 constexpr AIMapper_MetadataTypeDescription fields[]={
     FIELD(1),FIELD(3),FIELD(4),FIELD(5),FIELD(6),FIELD(7),FIELD(8),
-    FIELD(9),FIELD(10),FIELD(11),FIELD(23)};
+    FIELD(9),FIELD(10),FIELD(11),FIELD(15),FIELD(23)};
 int32_t encode(const H& h,int64_t key,void *dest,size_t capacity) {
+    if(key==15) {
+        // Android 17 StandardMetadataType.PLANE_LAYOUTS wire format.
+        char bytes[640]; size_t pos=0;
+        auto number=[&](int64_t x){memcpy(bytes+pos,&x,8);pos+=8;};
+        auto name=[&](const char *str){size_t len=strlen(str);number(len);memcpy(bytes+pos,str,len);pos+=len;};
+        name(standard);number(key);number(1);number(4);
+        const int64_t channels[]={1024,2048,4096,1073741824};
+        for(int i=0;i<4;i++) {
+            name("android.hardware.graphics.common.PlaneLayoutComponentType");
+            number(channels[i]);number(i*8);number(8);
+        }
+        number(0);number(32);number(h.strides[0]);number(h.width);number(h.height);
+        number(h.sizes[0]);number(1);number(1);
+        if(dest&&capacity>=pos)memcpy(dest,bytes,pos);
+        return int32_t(pos);
+    }
     uint64_t v;
     size_t n=8;
     switch(key) {
@@ -176,7 +206,7 @@ AIMapper make() {
         H copy{};
         {std::lock_guard<std::mutex> guard(mutex);auto e=find(b);if(!e)return bad;copy=e->h;}
         for(auto &f:fields) {
-            char bytes[128];auto n=encode(copy,f.metadataType.value,bytes,sizeof bytes);
+            char bytes[640];auto n=encode(copy,f.metadataType.value,bytes,sizeof bytes);
             cb(ctx,f.metadataType,bytes,n);
         }
         return ok;
