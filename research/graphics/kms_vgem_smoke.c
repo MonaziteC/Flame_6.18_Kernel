@@ -256,6 +256,12 @@ int main(void) {
     error="signal the real VGEM fence; require out-fence completion";
     if (xioctl(src,DRM_IOCTL_VGEM_FENCE_SIGNAL,&sig)<0 ||
         fence_done(exp.fd)<0 || fence_done(out)<0) goto fail;
+#ifdef FLAME_ARM64_VM
+    extern int check_scanout(int,int,int,unsigned,int);
+    error="Composer KMS client-target reimport and two fenced commits";
+    if(red.pitch!=blue.pitch || check_scanout(dst,red.prime,blue.prime,blue.pitch,out))goto fail;
+    checkpoint("FLAME_COMPOSER_KMS_PASS");
+#endif
     close(exp.fd); close(out);
     checkpoint("KMS_BENCH_PRESENT_COMPLETE");
     sleep(4);

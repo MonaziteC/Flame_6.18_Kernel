@@ -65,7 +65,7 @@ bash research/qsee-build/gbm.sh
 bash research/qsee-build/mapper.sh
 vm headers
 test -s virt-out/usr/include/drm/vgem_drm.h
-aarch64-linux-gnu-gcc -DFLAME_ARM64_VM -Igraphics-deps/gbm -isystem virt-out/usr/include -static -Os -Wall -Werror research/qsee-build/init.c research/graphics/kms_vgem_smoke.c mapper.o -lstdc++ graphics-deps/libminigbm.a graphics-deps/prefix/lib/libdrm.a -lpthread -lm -o rootfs/init
+aarch64-linux-gnu-gcc -DFLAME_ARM64_VM -Igraphics-deps/gbm -isystem virt-out/usr/include -static -Os -Wall -Werror research/qsee-build/init.c research/graphics/kms_vgem_smoke.c research/qsee-build/scanout.c mapper.o -lstdc++ graphics-deps/libminigbm.a graphics-deps/prefix/lib/libdrm.a -lpthread -lm -o rootfs/init
 qemu-system-aarch64 -machine virt,gic-version=3,dumpdtb=base.dtb -cpu max -m 768 -smp 1 -nodefaults -display none -nic none
 dtc -@ -I dts -O dtb research/qsee-build/bench.dts -o bench.dtbo
 fdtoverlay -i base.dtb -o test.dtb bench.dtbo
