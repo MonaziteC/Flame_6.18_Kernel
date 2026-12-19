@@ -108,4 +108,5 @@ fi
 grep -F 'ERROR: modpost: "qcom_scm_qseecom_call"' evidence/modpost.log
 test "$(grep -c 'ERROR:' evidence/modpost.log)" = 1
 test "$(grep -vx __this_module evidence/missing)" = qcom_scm_qseecom_call
+bash research/qsee-build/phone.sh
 bash research/qsee-build/virt.sh
