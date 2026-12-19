@@ -3,8 +3,23 @@ set -euo pipefail
 mkdir -p work evidence
 cp "$NDK/source.properties" evidence/
 cd work
-curl -fLsS --retry 3 https://archive.mesa3d.org/mesa-26.1.0.tar.xz -o mesa.tar.xz
-curl -fLsS --retry 3 https://dri.freedesktop.org/libdrm/libdrm-2.4.131.tar.xz -o drm.tar.xz || curl -fsSL --retry 3 https://sources.buildroot.net/libdrm/libdrm-2.4.131.tar.xz -o drm.tar.xz
+fetch_archive() {
+    local dst=$1 sha=$2 url
+    shift 2
+    if [[ -f $dst ]] && echo "$sha  $dst" | sha256sum -c -; then return; fi
+    for url in "$@"; do
+        if curl -fsSL --connect-timeout 10 --max-time 180 "$url" -o "$dst.part" &&
+           echo "$sha  $dst.part" | sha256sum -c -; then
+            mv "$dst.part" "$dst"
+            return 0
+        fi
+    done
+    return 1
+}
+fetch_archive mesa.tar.xz a5095e6dc2986c78f0cef4c5555dc803e93b6bfe5670e991f9e8bd49395bae19 \
+    https://sources.buildroot.net/mesa3d/mesa-26.1.0.tar.xz https://archive.mesa3d.org/mesa-26.1.0.tar.xz
+fetch_archive drm.tar.xz 45ba9983b51c896406a3d654de81d313b953b76e6391e2797073d543c5f617d5 \
+    https://sources.buildroot.net/libdrm/libdrm-2.4.131.tar.xz https://dri.freedesktop.org/libdrm/libdrm-2.4.131.tar.xz
 echo 'a5095e6dc2986c78f0cef4c5555dc803e93b6bfe5670e991f9e8bd49395bae19  mesa.tar.xz
 45ba9983b51c896406a3d654de81d313b953b76e6391e2797073d543c5f617d5  drm.tar.xz' | sha256sum -c -
 tar xf mesa.tar.xz
