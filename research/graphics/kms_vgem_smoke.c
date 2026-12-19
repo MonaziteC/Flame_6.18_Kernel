@@ -11,6 +11,10 @@
 #include "kms_witness.c"
 #undef main
 
+#ifdef FLAME_ARM64_VM
+#include <gbm.h>
+static struct gbm_device *allocator;
+#endif
 #define NOBJ 3
 #define NPLANE_PROPS 11
 struct guest_pipe {
@@ -100,13 +104,31 @@ static int add_fb(int dst, const struct guest_pipe *d, struct guest_buf *b, bool
 }
 
 static int import(int src, int dst, const struct guest_pipe *d, struct guest_buf *b, uint32_t color) {
+#ifdef FLAME_ARM64_VM
+    if (!allocator) allocator = gbm_create_device(src);
+    if (!allocator) { errno=ENODEV; return -1; }
+    uint64_t linear = DRM_FORMAT_MOD_LINEAR;
+    struct gbm_bo *bo = gbm_bo_create_with_modifiers(allocator,d->w,d->h,DRM_FORMAT_ABGR8888,&linear,1);
+    if (!bo || gbm_bo_get_modifier(bo)!=linear || gbm_bo_get_plane_count(bo)!=1 ||
+        gbm_bo_get_offset(bo,0)!=0) {errno=EINVAL; return -1;}
+    b->local=gbm_bo_get_handle(bo).u32;
+    b->pitch=gbm_bo_get_stride(bo);
+    b->prime=gbm_bo_get_fd(bo);
+    if(b->prime<0 || b->pitch<d->w*4 || b->pitch%4 || b->pitch>UINT32_MAX/d->h) return -1;
+    uint64_t size=(uint64_t)b->pitch*d->h;
+    if(lseek(b->prime,0,SEEK_END)<(off_t)size || lseek(b->prime,0,SEEK_SET)<0) return -1;
+    printf("MINIGBM_VGEM_LINEAR pitch=%u bytes=%llu\n", b->pitch,(unsigned long long)size);
+    struct drm_prime_handle h;
+#else
     struct drm_mode_create_dumb m={.width=d->w,.height=d->h,.bpp=32};
     if(xioctl(src,DRM_IOCTL_MODE_CREATE_DUMB,&m)<0) return -1;
     b->local=m.handle; b->pitch=m.pitch;
     struct drm_prime_handle h={.handle=m.handle,.flags=DRM_CLOEXEC|DRM_RDWR,.fd=-1};
     if(xioctl(src,DRM_IOCTL_PRIME_HANDLE_TO_FD,&h)<0) return -1;
     b->prime=h.fd;
-    uint32_t *mem=mmap(NULL,m.size,PROT_READ|PROT_WRITE,MAP_SHARED,b->prime,0);
+    uint64_t size=m.size;
+#endif
+    uint32_t *mem=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,b->prime,0);
     if(mem==MAP_FAILED) return -1;
     struct dma_buf_sync sync={.flags=DMA_BUF_SYNC_START|DMA_BUF_SYNC_WRITE};
     if(xioctl(b->prime,DMA_BUF_IOCTL_SYNC,&sync)<0) return -1;
@@ -114,7 +136,7 @@ static int import(int src, int dst, const struct guest_pipe *d, struct guest_buf
         for (uint32_t x=0;x<d->w;x++)
             mem[y*(b->pitch/4)+x]=color;
     sync.flags=DMA_BUF_SYNC_END|DMA_BUF_SYNC_WRITE;
-    if(xioctl(b->prime,DMA_BUF_IOCTL_SYNC,&sync)<0 || munmap(mem,m.size)<0) return -1;
+    if(xioctl(b->prime,DMA_BUF_IOCTL_SYNC,&sync)<0 || munmap(mem,size)<0) return -1;
     h=(struct drm_prime_handle){.fd=b->prime};
     if(xioctl(dst,DRM_IOCTL_PRIME_FD_TO_HANDLE,&h)<0) return -1;
     b->imported=h.handle;
