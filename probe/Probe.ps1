@@ -139,14 +139,7 @@ try {
                 if ($s -cmatch '^V18LIVE boot=1 sf=running binder=1 home=1 focus=1 zygote=running anim=stopped ') {
                     if ($null -eq $desktopSince) { $desktopSince=Get-Date }
                     $stableCount++
-                    $registered=$s -cmatch ' keystore_binder=1 listeners=1 km40_default=1 km41_strongbox=1
-            }
-        }
-        Start-Sleep -Milliseconds 250
-    }
-} finally { $writer.Dispose(); Write-Host "Saved $logfile" }
-if ($runId -and !$lastProbe) { Write-Warning 'No authorized enforcing Android transport for this boot. CDC silence alone is not a device reboot. Matching retained records, if available, can be checked via LastBoot.ps1 after recovery.' }
-
+                    $registered=$s -cmatch ' keystore_binder=1 listeners=1 km40_default=1 km41_strongbox=1$'
                     if (($stableCount -ge 3 -and $registered) -or ((Get-Date)-$desktopSince).TotalSeconds -ge 30) {
                         $writer.WriteLine("$(Get-Date -Format o) $s")
                         Write-Host "Desktop samples=$stableCount. Security registration observed together=$registered. Hardware operations untested."
