@@ -40,6 +40,7 @@ done
 ! grep -F '__ksymtab_qcom_scm_qseecom_call' symbols || exit 1
 sha256sum virt-out/arch/arm64/boot/Image >evidence/image.sha256
 mkdir -p rootfs/{dev,sys}
+sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 aarch64-linux-gnu-gcc -static -Os -Wall -Werror research/qsee-build/init.c -o rootfs/init
 (cd rootfs; find . -print0|cpio --null -o -H newc --owner=0:0) |gzip -n > rootfs.gz
 timeout 60 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -m 768 -smp 1 -nodefaults -display none -serial stdio -no-reboot -nic none -monitor none -kernel virt-out/arch/arm64/boot/Image -initrd rootfs.gz -append 'console=ttyAMA0 rdinit=/init panic=1' |tee evidence/boot.log
