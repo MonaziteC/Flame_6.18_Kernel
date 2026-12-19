@@ -1,3 +1,4 @@
+#include "../gbm-independent/transport.h"
 #include "linear.cpp"
 #include <cstdio>
 extern "C" int mapper_frame(int fd,uint32_t width,uint32_t height,uint32_t pitch,uint32_t color) {
@@ -6,11 +7,13 @@ extern "C" int mapper_frame(int fd,uint32_t width,uint32_t height,uint32_t pitch
     CHECK(AIMapper_loadIMapper(&api)==ok && api->version==AIMAPPER_VERSION_5);
     auto &m=api->v5;
     H h{};
-    h.version=sizeof(native_handle_t);h.numFds=1;h.numInts=ints;
-    h.fds[0]=fd;h.magic=0xABCDDCBA;h.id=color;
-    h.num_planes=1;h.droid_format=1;h.format=rgba;
-    h.width=width;h.height=height;h.pixel_stride=pitch/4;
-    h.strides[0]=pitch;h.sizes[0]=h.total_size=uint64_t(pitch)*height;
+    const uint64_t bytes=uint64_t(pitch)*height;
+    CHECK(!flame::supported(width,height,2,1,0x33));
+    CHECK(!flame::supported(width,height,1,1,0x433));
+    CHECK(!flame::pack(h,fd,color,width,height,pitch,bytes-1,0x33));
+    CHECK(!flame::pack(h,fd,color,width,height,pitch-1,bytes,0x33));
+    CHECK(flame::pack(h,fd,color,width,height,pitch,bytes,0x33));
+    CHECK(h.numInts==ints && h.numFds==1 && h.fds[0]==fd);
     if(color==0xffdda020u) {
         h.fds[1]=memfd_create("mapper-test",MFD_CLOEXEC);
         CHECK(h.fds[1]>=0 && ftruncate(h.fds[1],4096)==0);
