@@ -29,5 +29,6 @@ aarch64-linux-gnu-gcc -Wall -Werror -static -Os research/flame-dmabuf/init-test.
 timeout 90 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -smp 2 -m 1536 -nodefaults -nographic -no-reboot -serial stdio -monitor none -nic none \
  -kernel "$k/Image" -initrd tiny.gz -append 'console=ttyAMA0 rdinit=/init panic=2' |tee window.log
 grep -F 'FLAME GENERIC TZMEM ALLOC EXHAUST REUSE PASS' window.log
+grep -F 'FLAME B2 DMA ATTACH MAP UNMAP DETACH x2 PASS' window.log
 grep -F 'FLAME ARM64 DMABUF WINDOW PASS' window.log
 ! grep -E 'BUG:|WARNING: CPU|Kernel panic' window.log || exit 1

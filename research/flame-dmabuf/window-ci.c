@@ -13,6 +13,45 @@
 #error This VM test must not enable the SHM bridge
 #endif
 
+#include <linux/dma-buf.h>
+#include <linux/scatterlist.h>
+static struct device *vm_device;
+
+/* B2 attachment lifecycle adapted to ACK 6.18. VM system heap only.
+ * Check aggregate DMA extent without exposing addresses to the caller. */
+static int test_attach(struct dma_buf *buf)
+{
+    struct dma_buf_attachment *attach;
+    struct sg_table *table;
+    struct scatterlist *sg;
+    unsigned int i;
+    size_t remaining = buf->size;
+    int rc = -ERANGE;
+
+    attach = dma_buf_attach(buf, vm_device);
+    if (IS_ERR(attach))
+        return PTR_ERR(attach);
+    table = dma_buf_map_attachment_unlocked(attach, DMA_BIDIRECTIONAL);
+    if (IS_ERR(table)) {
+        rc = PTR_ERR(table);
+        goto detach;
+    }
+    for_each_sgtable_dma_sg(table, sg, i) {
+        size_t len = sg_dma_len(sg);
+
+        if (!len || len > remaining)
+            goto unmap;
+        remaining -= len;
+    }
+    if (!remaining)
+        rc = 0;
+unmap:
+    dma_buf_unmap_attachment_unlocked(attach, table, DMA_BIDIRECTIONAL);
+detach:
+    dma_buf_detach(buf, attach);
+    return rc;
+}
+
 static int test_pool(void)
 {
     struct qcom_tzmem_pool_config cfg = {
@@ -37,6 +76,7 @@ static int test_pool(void)
         return rc;
     }
     /* ACK retains the device until this disposable guest powers off. */
+    vm_device = &dev->dev;
     pool = qcom_tzmem_pool_new(&cfg);
     if (IS_ERR(pool))
         return PTR_ERR(pool);
@@ -111,6 +151,12 @@ static int __init test_window(void)
         flame_qsee_dmabuf_hold(&r, fd, 0, 1) != -EBUSY ||
         flame_cpu_window(&r, visit, NULL) != -ECANCELED)
         goto release;
+    for (int round = 0; round < 2; round++) {
+        rc = test_attach(r.buf);
+        if (rc)
+            goto release;
+    }
+    pr_notice("FLAME B2 DMA ATTACH MAP UNMAP DETACH x2 PASS\n");
     rc = flame_cpu_window(&r, visit, &r);
 release:
     flame_qsee_dmabuf_release(&r);
