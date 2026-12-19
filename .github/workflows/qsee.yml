@@ -2,7 +2,7 @@ name: Flame 6.18 ARM64 QSEECom strict build
 on:
   push:
     branches: [develop]
-    paths: ['research/qsee-build/**', '.github/workflows/qsee.yml']
+    paths: ['research/graphics/kms_vgem_smoke.c', 'research/graphics/kms_witness.c', 'research/qsee-build/**', '.github/workflows/qsee.yml']
 permissions:
   contents: read
   actions: read

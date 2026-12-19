@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Internal x86 QEMU initramfs only. Never use this as a phone or AOSP init. */
 #define _GNU_SOURCE
+#ifndef FLAME_ARM64_VM
 #include <cpuid.h>
+#endif
 #include <drm/vgem_drm.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
@@ -64,7 +66,7 @@ static int init_kms(int fd, struct guest_pipe *d) {
         errno=ENODEV; return -1;
     }
     d->w=modes[0].hdisplay; d->h=modes[0].vdisplay;
-    if (d->w<320||d->h<200||d->w>1920||d->h>1200) {errno=EOVERFLOW; return -1;}
+    if (d->w<320||d->h<200||d->w>1920||d->h>2400) {errno=EOVERFLOW; return -1;}
     struct drm_mode_create_blob b = {.data=PTR(&modes[0]),.length=sizeof(modes[0])};
     if(xioctl(fd,DRM_IOCTL_MODE_CREATEPROPBLOB,&b)<0) return -1;
     d->mode=b.blob_id;
@@ -146,6 +148,10 @@ static void checkpoint(const char *text) {
     puts(text); fflush(stdout);
 }
 
+#ifdef FLAME_ARM64_VM
+int flame_kms_vm(void) {
+    if(getpid()!=1) return 2;
+#else
 int main(void) {
     /* Do not allow this init to run on a physical computer or phone. */
     unsigned int a,b,c,d;
@@ -155,9 +161,12 @@ int main(void) {
     if (getpid()!=1 || memcmp(signature,"TCGTCGTCGTCG",12)!=0) {
         fputs("Only QEMU TCG guest PID1 is supported\n",stderr); return 2;
     }
+#endif
     setvbuf(stdout,NULL,_IOLBF,0);
     const char *error="mount devtmpfs";
+#ifndef FLAME_ARM64_VM
     if(mount("devtmpfs","/dev","devtmpfs",0,NULL)<0) goto fail;
+#endif
     struct guest_pipe scan={
       .cp={{.name="CRTC_ID"}}, .crt={{.name="ACTIVE"},{.name="MODE_ID"},{.name="OUT_FENCE_PTR"}},
       .pp={{.name="CRTC_ID"},{.name="FB_ID"},{.name="CRTC_X"},{.name="CRTC_Y"},

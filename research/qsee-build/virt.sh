@@ -4,6 +4,7 @@ root=$PWD
 git clone -q --local --no-checkout common virt-src
 git -C virt-src checkout --quiet --detach "$(cat kernel/artifacts/ACK_SHA)"
 cp scm-check/{qcom_scm.c,qcom_scm-smc.c,qseecom_scm.h} virt-src/drivers/firmware/qcom/
+patch -d virt-src -p1 < research/graphics/0001-simpledrm-accept-android-linear-abgr8888.patch
 dir=virt-src/drivers/misc/flame_vm
 mkdir "$dir"
 cp -r mod/{vendor,config,include,linux,qseecom,stage.c,stage.h,Makefile} "$dir/"
@@ -22,12 +23,12 @@ mkdir -p virt-out
 vm() { make -s -C virt-src ARCH=arm64 LLVM=1 O="$root/virt-out" -j4 "$@"; }
 vm allnoconfig
 cfg=virt-out/.config
-for key in PRINTK TTY SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE ARM_AMBA ARM_PSCI_FW COMPAT BINFMT_ELF BLK_DEV_INITRD RD_GZIP DEVTMPFS SYSFS PROC_FS TMPFS SHMEM MULTIUSER POSIX_TIMERS FUTEX SYSCTL KALLSYMS BUG DEBUG_KERNEL DEBUG_FS FW_LOADER DMA_SHARED_BUFFER COMMON_CLK REGULATOR INTERCONNECT QCOM_TZMEM_MODE_GENERIC; do
+for key in DRM DRM_VGEM DRM_SIMPLEDRM SYNC_FILE HIGH_RES_TIMERS OF_RESERVED_MEM PRINTK TTY SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE ARM_AMBA ARM_PSCI_FW COMPAT BINFMT_ELF BLK_DEV_INITRD RD_GZIP DEVTMPFS SYSFS PROC_FS TMPFS SHMEM MULTIUSER POSIX_TIMERS FUTEX SYSCTL KALLSYMS BUG DEBUG_KERNEL DEBUG_FS FW_LOADER DMA_SHARED_BUFFER COMMON_CLK REGULATOR INTERCONNECT QCOM_TZMEM_MODE_GENERIC; do
   virt-src/scripts/config --file "$cfg" -e "$key"
 done
 vm olddefconfig
 cp "$cfg" evidence/virt.config
-for key in COMPAT QCOM_SCM DMA_SHARED_BUFFER SERIAL_AMBA_PL011_CONSOLE QCOM_TZMEM_MODE_GENERIC BLK_DEV_INITRD; do
+for key in DRM_VGEM DRM_SIMPLEDRM SYNC_FILE COMPAT QCOM_SCM DMA_SHARED_BUFFER SERIAL_AMBA_PL011_CONSOLE QCOM_TZMEM_MODE_GENERIC BLK_DEV_INITRD; do
     grep -x "CONFIG_$key=y" "$cfg" || { echo "missing $key"; exit 1; }
 done
 if grep -Eq '^CONFIG_QCOM_(QSEECOM|TZMEM_MODE_SHMBRIDGE)=y' "$cfg"; then exit 1; fi
@@ -41,8 +42,17 @@ done
 sha256sum virt-out/arch/arm64/boot/Image >evidence/image.sha256
 mkdir -p rootfs/{dev,sys}
 sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-aarch64-linux-gnu-gcc -static -Os -Wall -Werror research/qsee-build/init.c -o rootfs/init
+sudo apt-get install -y libdrm-dev
+mkdir -p uapi
+ln -s /usr/include/libdrm uapi/drm
+aarch64-linux-gnu-gcc -DFLAME_ARM64_VM -Iuapi -static -Os -Wall -Werror research/qsee-build/init.c research/graphics/kms_vgem_smoke.c -o rootfs/init
+qemu-system-aarch64 -machine virt,gic-version=3,dumpdtb=base.dtb -cpu max -m 768 -smp 1 -nodefaults -display none -nic none
+dtc -@ -I dts -O dtb research/qsee-build/bench.dts -o bench.dtbo
+fdtoverlay -i base.dtb -o test.dtb bench.dtbo
 (cd rootfs; find . -print0|cpio --null -o -H newc --owner=0:0) |gzip -n > rootfs.gz
-timeout 60 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -m 768 -smp 1 -nodefaults -display none -serial stdio -no-reboot -nic none -monitor none -kernel virt-out/arch/arm64/boot/Image -initrd rootfs.gz -append 'console=ttyAMA0 rdinit=/init panic=1' |tee evidence/boot.log
+timeout 60 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -m 768 -smp 1 -nodefaults -display none -serial stdio -no-reboot -nic none -monitor none -dtb test.dtb -kernel virt-out/arch/arm64/boot/Image -initrd rootfs.gz -append 'console=ttyAMA0 rdinit=/init panic=1' |tee evidence/boot.log
 grep -F 'FLAME SCM BUILTIN DRIVER REGISTERED UNBOUND' evidence/boot.log
+grep -F 'KMS_BENCH_DEVICE vgem -> simpledrm mode=1080x2280' evidence/boot.log
+grep -F KMS_BENCH_GUEST_PASS evidence/boot.log
+grep -F FLAME_REJECT_BRIDGE_REQUIRED evidence/boot.log
 ! grep -E 'BUG:|WARNING: CPU|Kernel panic' evidence/boot.log || exit 1

@@ -49,8 +49,10 @@ change("flame_pool = devm_qcom_tzmem_pool_new", """
         !of_machine_is_compatible("linux,dummy-virt") ||
         of_find_property(pdev->dev.of_node, "qseecom_ta_mem", NULL) ||
         of_find_property(pdev->dev.of_node, "qseecom_mem", NULL) ||
-        of_find_property(pdev->dev.of_node, "user_contig_mem", NULL))
+        of_find_property(pdev->dev.of_node, "user_contig_mem", NULL)) {
+        dev_notice(&pdev->dev, "FLAME_REJECT_BRIDGE_REQUIRED\\n");
         return -EOPNOTSUPP;
+    }
     flame_pool = devm_qcom_tzmem_pool_new""")
 splice("rc = qseecom_register_shmbridge(pdev);", "rc = qseecom_init_control();", "")
 change("goto exit_unregister_bridge;", "return rc;", 2)

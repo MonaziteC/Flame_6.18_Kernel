@@ -1,0 +1,26 @@
+/dts-v1/;
+/plugin/;
+&{/} {
+    flame-virt-test;
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+        display@68000000 {
+            reg = <0 0x68000000 0 0x00a00000>;
+            no-map;
+        };
+    };
+    framebuffer@68000000 {
+        compatible = "simple-framebuffer";
+        reg = <0 0x68000000 0 0x00964b00>;
+        width = <1080>;
+        height = <2280>;
+        stride = <4320>;
+        format = "x8r8g8b8";
+    };
+    rejected-qsee {
+        compatible = "test,flame-b2-ordinary-only";
+        qseecom_ta_mem;
+    };
+};
