@@ -49,6 +49,8 @@ mkdir -p evidence/baseline
 mv evidence/{imports,missing,*.o,compile.log} evidence/baseline/
 cp research/flame-dmabuf/stage.[ch] mod/
 patch -d mod -p1 < research/qsee-build/tzmem.patch
+grep -qx CONFIG_QCOM_TZMEM_MODE_GENERIC=y out/.config
+python3 research/qsee-build/coherent.py |tee evidence/coherent.log
 echo 'qseecom_dlkm-y += stage.o' >>mod/Makefile
 echo 'ccflags-y += -I$(src)' >>mod/Makefile
 build M="$root/mod" qseecom_dlkm.o 2>&1 |tee evidence/compile.log
@@ -59,6 +61,10 @@ comm -23 evidence/imports <(awk '{print $2}' out/Module.symvers|sort -u) |tee ev
 comm -23 evidence/baseline/missing evidence/missing >evidence/removed
 grep -qx qtee_shmbridge_allocate_shm evidence/removed
 grep -qx qtee_shmbridge_free_shm evidence/removed
+grep -qx qtee_shmbridge_flush_shm_buf evidence/removed
+llvm-objdump -d mod/qseecom/qseecom.o > evidence/arm64.txt
+grep -Eq 'dsb[[:space:]]+st' evidence/arm64.txt
+grep -Eq 'dsb[[:space:]]+ld' evidence/arm64.txt
 grep -qx qcom_tzmem_alloc evidence/imports
 grep -qx qcom_tzmem_free evidence/imports
 build M="$root/mod" modules 2>&1 |tee evidence/modpost.log
