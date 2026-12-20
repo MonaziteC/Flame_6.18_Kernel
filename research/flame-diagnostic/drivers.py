@@ -51,8 +51,8 @@ change('#include <linux/mm.h>', '''#include <linux/mm.h>
 #include <linux/security.h>
 #include <linux/device.h>''')
 change('{ "qsecom_ta", 4, 19, {} }','{ "qsecom_ta", 4, 19, {} }, { "system", 0, 25, {} }')
-sig='static struct dma_buf *allocate(const struct allocation *req)'
-change(sig,r'''static struct dma_buf *flame_system_alloc(const struct allocation *req)
+sig='static struct dma_buf *allocate(const struct flame_allocation *req)'
+change(sig,r'''static struct dma_buf *flame_system_alloc(const struct flame_allocation *req)
 {
     struct dma_heap *heap;
     struct file *file;
