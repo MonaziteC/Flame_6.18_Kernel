@@ -35,6 +35,18 @@ module() {
     info=$(readelf -p .modinfo "$path" | sed -nE 's/^[[:space:]]*\[[[:space:]]*[[:xdigit:]]+\][[:space:]]*//p') || die "cannot read module metadata for $1"
     grep -Fx "name=$2" <<<"$info" >/dev/null && grep -Fx "alias=of:N*T*C$3" <<<"$info" >/dev/null || die "wrong module or incompatible modalias: $1"
 }
+if [[ ${FLAME_SECURITY_BUILTIN:-0} = 1 ]]; then
+    for ko in gpi spi-geni-qcom citadel-spi; do test ! -e "$drivers/$ko.ko"; done
+    cmp "$dtb" artifacts/engineering.dtb
+    cmp kernel/artifacts/Image artifacts/Image
+    grep -Fx CONFIG_QCOM_GPI_DMA=y artifacts/flame.config
+    grep -Fx CONFIG_SPI_QCOM_GENI=y artifacts/flame.config
+    grep -E ' [Tt] citadel_probe$' artifacts/linked.txt
+    grep -E ' [Tt] qseecom_probe$' artifacts/linked.txt
+    grep -E ' [Tt] flame_ion_register$' artifacts/linked.txt
+    echo 'Flame SPI and security drivers are built into the matched kernel'
+    exit 0
+fi
 module gpi gpi qcom,sm8150-gpi-dma
 module spi-geni-qcom spi_geni_qcom qcom,geni-spi
 module citadel-spi citadel_spi google,citadel

@@ -61,6 +61,21 @@ jobs:
           key: flame-qsee-ack-3dd93d5-50223002421-v1
       - name: Build independent Flame board and full Image
         run: bash research/flame-security/image.sh
+      - name: Prepare tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross python3-pil fonts-dejavu-core fdisk e2fsprogs device-tree-compiler cpio qemu-system-arm
+          git init -q mkbootimg
+          git -C mkbootimg fetch --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
+          git -C mkbootimg checkout --detach FETCH_HEAD
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50150033231
+          name: temporary-loader
+          path: stage1
+      - name: Assemble matching ramdisk and test ARM64 PID1
+        run: bash research/flame-security/kit.sh
       - name: Report cache statistics
         if: always()
         run: |
@@ -75,5 +90,11 @@ jobs:
         with:
           name: Flame-security-Image-engineering
           path: artifacts/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Flame-security-RAM-engineering
+          path: kit/
           if-no-files-found: error
           retention-days: 7

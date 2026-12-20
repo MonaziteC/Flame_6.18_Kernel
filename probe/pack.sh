@@ -18,7 +18,9 @@ mkdir -p root/drivers
 cp drivers/*.ko root/drivers/
 bash probe/check-spi-payload.sh artifacts/probe.dtb root/drivers
 
-aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror -static -s probe/init.c -o root/init
+initflags=()
+if [[ ${FLAME_SECURITY_BUILTIN:-0} = 1 ]]; then initflags=(-DFLAME_SECURITY_BUILTIN); fi
+aarch64-linux-gnu-gcc "${initflags[@]}" -Os -Wall -Wextra -Werror -static -s probe/init.c -o root/init
 curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.c -o sha256.c
 curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.h -o sha256.h
 echo '4cbc93d30c28cee2a056d6f52cbce6e66ff9450f1d712ee4f59761b9b4486fad  sha256.c

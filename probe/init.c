@@ -170,7 +170,13 @@ int main(void) {
     }
     if(stable<4){logline("V18 no stable read-only storage");stop();}
 
+#ifdef FLAME_SECURITY_BUILTIN
+    const char *mods[]={"i2c-qcom-geni","max1720x_battery","qcom_tsens","qcom-cpufreq-hw","pm8941-pwrkey","rtc-pm8xxx","ftm5",NULL};
+    logline(access("/dev/qseecom",F_OK)?"V18 qseecom pending":"V18 qseecom present");
+    logline(access("/dev/ion",F_OK)?"V18 ion pending":"V18 ion present");
+#else
     const char *mods[]={"gpi","i2c-qcom-geni","max1720x_battery","qcom_tsens","spi-geni-qcom","citadel-spi","qcom-cpufreq-hw","pm8941-pwrkey","rtc-pm8xxx","ftm5",NULL};
+#endif
     for(int i=0;mods[i];i++)if(load_module(mods[i]))logline(mods[i]);
     logline(access("/sys/class/citadel/citadel0",F_OK)?"V18 citadel0 pending":"V18 citadel0 present");
     if(guard()!=prev)stop();
