@@ -113,7 +113,7 @@ static void unmap_kernel(struct dma_buf *buf, struct iosys_map *map)
 {
     iosys_map_clear(map);
 }
-static void release_region(struct flame_region *r)
+static void flame_free_region(struct flame_region *r)
 {
     if (r->pages)
         dma_sync_single_for_cpu(r->dev, r->dma, r->len, DMA_BIDIRECTIONAL);
@@ -130,7 +130,7 @@ static void release_region(struct flame_region *r)
 }
 static void release_buffer(struct dma_buf *buf)
 {
-    release_region(buf->priv);
+    flame_free_region(buf->priv);
 }
 static int begin_cpu(struct dma_buf *buf, enum dma_data_direction dir)
 {
@@ -182,7 +182,7 @@ static struct dma_buf *allocate(const struct flame_allocation *req)
             goto fail;
         }
         if (r->dma != page_to_phys(r->pages)) {
-            release_region(r);
+            flame_free_region(r);
             return ERR_PTR(-EOPNOTSUPP);
         }
         dma_sync_single_for_cpu(owner, r->dma, r->len, DMA_BIDIRECTIONAL);
@@ -191,7 +191,7 @@ static struct dma_buf *allocate(const struct flame_allocation *req)
         if (!r->cpu)
             goto fail;
         if (r->dma < 0x9e800000ULL || r->dma > 0x9fc00000ULL - r->len) {
-            release_region(r);
+            flame_free_region(r);
             return ERR_PTR(-ERANGE);
         }
     }
@@ -201,7 +201,7 @@ static struct dma_buf *allocate(const struct flame_allocation *req)
     exp.ops = &ops;
     buf = dma_buf_export(&exp);
     if (IS_ERR(buf))
-        release_region(r);
+        flame_free_region(r);
     return buf;
 fail:
     kfree(r);
