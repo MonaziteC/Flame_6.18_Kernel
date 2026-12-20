@@ -7,10 +7,10 @@ for index,(path,prefix) in enumerate([
  ('misc/flame_security/qseecom/qseecom.c','qseecom'),
  ('misc/flame_security/citadel-spi.c','citadel'),
  ('gpu/drm/drm_ioctl.c','drm'),
- ('gpu/drm/drm_file.c','drm')]):
+ ('gpu/drm/drm_file.c','drm'), ('scsi/sg.c','sg')]):
     p=root/path
     s=p.read_text()
-    for op in (['open','ioctl'] if index<2 else [['ioctl'],['open']][index-2]):
+    for op in (['open','ioctl'] if index in (0,1,4) else [['ioctl'],['open']][index-2]):
         name=prefix+'_'+op
         m=re.search(r'(?m)^(?:static\s+)?(?:long|int)\s+'+name+r'\s*\([^;{}]*\)\s*\{',s)
         assert m,name
@@ -20,7 +20,7 @@ for index,(path,prefix) in enumerate([
         params='struct inode *inode, struct file *file' if op=='open' else 'struct file *file, unsigned int cmd, unsigned long arg'
         signature=sig[:sig.index('(')]+'('+params+')'
         inner='static '+s[m.start():end].removeprefix('static ').replace(name+'(',name+'_v20_impl(',1)
-        key=min(index,2)*2+int(op=='ioctl')
+        key=(7 if index==4 else min(index,2)*2)+int(op=='ioctl')
         body='''
 %s
 {
@@ -36,3 +36,69 @@ for index,(path,prefix) in enumerate([
 '''%(signature,name,args,key,'0U' if op=='open' else '(unsigned int)_IOC_NR(cmd)')
         s=s[:m.start()]+inner+'\n'+body+s[end:]
     p.write_text(s)
+
+# V21: retain the pinned QSEE pools. Only the ordinary, single-bit
+# downstream SYSTEM heap is delegated to the native DMA heap.
+p=root/'misc/flame_security/flame-ion.c'
+s=p.read_text()
+def change(a,b):
+    global s
+    assert s.count(a)==1,a
+    s=s.replace(a,b)
+change('#include <linux/mm.h>', '''#include <linux/mm.h>
+#include <linux/dma-heap.h>
+#include <uapi/linux/dma-heap.h>
+#include <linux/security.h>
+#include <linux/device.h>''')
+change('{ "qsecom_ta", 4, 19, {} }','{ "qsecom_ta", 4, 19, {} }, { "system", 0, 25, {} }')
+sig='static struct dma_buf *allocate(const struct allocation *req)'
+change(sig,r'''static struct dma_buf *flame_system_alloc(const struct allocation *req)
+{
+    struct dma_heap *heap;
+    struct file *file;
+    struct dma_buf *buf;
+    int rc;
+    if (!req->len || req->len > SZ_64M || req->flags > 1)
+        return ERR_PTR(-EINVAL);
+    heap = dma_heap_find(req->flags ? "system" : "system-uncached");
+    if (IS_ERR_OR_NULL(heap))
+        return ERR_PTR(-ENODEV);
+    file = filp_open(req->flags ? "/dev/dma_heap/system" :
+                     "/dev/dma_heap/system-uncached", O_RDWR|O_NOFOLLOW|O_NONBLOCK, 0);
+    if (IS_ERR(file)) {
+        buf = ERR_CAST(file);
+        goto done;
+    }
+    rc = -ENODEV;
+    if (S_ISCHR(file_inode(file)->i_mode) &&
+        file_inode(file)->i_rdev == dma_heap_get_dev(heap)->devt)
+        rc = security_file_ioctl(file, DMA_HEAP_IOCTL_ALLOC, 0);
+    buf = rc ? ERR_PTR(rc) : dma_heap_buffer_alloc(heap, req->len, O_RDWR|O_CLOEXEC, 0);
+    fput(file);
+done:
+    dma_heap_put(heap);
+    return buf;
+}
+''' +sig)
+change('    if (!flame_request_ok(req->mask, req->flags, req->len))',r'''    if (req->mask == BIT(25)) {
+        static atomic_t samples = ATOMIC_INIT(0);
+        buf = flame_system_alloc(req);
+        if (atomic_inc_return(&samples) <= 16)
+            pr_info("FL20DEV 6 25 %u\n", IS_ERR(buf) ? (unsigned int)-PTR_ERR(buf) : 0U);
+        return buf;
+    }
+    if (!flame_request_ok(req->mask, req->flags, req->len))''')
+p.write_text(s)
+p=root/'misc/flame_security/qseecom/qseecom.c'
+s=p.read_text()
+a=s.index('static int qseecom_probe(')
+b=s.index('exit_deinit_bus:',a)
+z=s[a:b]
+for i,name in enumerate(['flame_board_ready','qseecom_init_control','qseecom_init_dev','qseecom_parse_dt','qseecom_retrieve_ce_data','qseecom_init_clk','qseecom_init_bus','qseecom_send_app_region','qseecom_create_kthreads','qseecom_create_device','flame_ion_register'],1):
+    pattern=r'rc = '+name+r'\([^;]*\);'
+    z,n=re.subn(pattern,lambda m:m.group()+f'\n    pr_info("FL21PROBE {i} %u\\n", rc < 0 ? (unsigned int)-rc : 0U);',z)
+    assert n==1,name
+z=z.replace('if (IS_ERR(flame_pool))',r'''if (IS_ERR(flame_pool))
+        pr_info("FL21PROBE 12 %u\n", (unsigned int)-PTR_ERR(flame_pool));
+    if (IS_ERR(flame_pool))''')
+p.write_text(s[:a]+z+s[b:])

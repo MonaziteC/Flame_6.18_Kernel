@@ -33,14 +33,22 @@ static void flame_pump(struct work_struct *work)
             static const char *const services[]={"Service 'vendor.hwcomposer-2-4'","Service 'surfaceflinger'","Service 'vendor.qseecomd'","Service 'keymaster-4-0'","Service 'vendor.keymaster-4-1-citadel'"};
             unsigned int k,n,e;
             char *v=strstr(a->raw,"FL20DEV ");
-            if(v && sscanf(v,"FL20DEV %u %u %u",&k,&n,&e)==3 && k<6 && n<256 && e<4096){
+            if(v && sscanf(v,"FL20DEV %u %u %u",&k,&n,&e)==3 && k<9 && n<256 && e<4096){
                 a->calls[k]++;
                 if(e && !a->err[k]){a->err[k]=e;a->nr[k]=n;}
+            }
+            v=strstr(a->raw,"FL21PROBE ");
+            if(v && sscanf(v,"FL21PROBE %u %u",&k,&e)==2 && k<=12 && e<4096){
+                a->stage=k;
+                a->probeerr=e;
             }
             for(i=0;i<ARRAY_SIZE(services);i++){
                 if(!strstr(a->raw,services[i]))continue;
                 v=strstr(a->raw,"received signal ");
                 if(v && sscanf(v,"received signal %u",&n)==1 && n<128)a->exits[i]=128+n;
+                if(strstr(a->raw,"received signal SIGABRT"))a->exits[i]=134;
+                if(strstr(a->raw,"received signal SIGSEGV"))a->exits[i]=139;
+                if(strstr(a->raw,"received signal SIGKILL"))a->exits[i]=137;
                 v=strstr(a->raw,"exited with status ");
                 if(v && sscanf(v,"exited with status %u",&n)==1 && n<256)a->exits[i]=256+n;
             }
@@ -59,16 +67,16 @@ static void flame_pump(struct work_struct *work)
             if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
     }
     rcu_read_unlock();
-    a->used=scnprintf(req->buf,8192,"FLAME20 run=%s t=%llu",runid,now);
+    a->used=scnprintf(req->buf,8192,"FLAME21 run=%s t=%llu",runid,now);
     for(i=0;i<ARRAY_SIZE(names);i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
     for(i=0;i<ARRAY_SIZE(marks);i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," m%u=%u",i,a->hits[i]);
-    for(i=0;i<6;i++)
+    for(i=0;i<9;i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," c%u=%u n%u=%u e%u=%u",i,a->calls[i],i,a->nr[i],i,a->err[i]);
     for(i=0;i<5;i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," x%u=%u",i,a->exits[i]);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,"\r\n");
+    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," stage=%u pe=%u\r\n",a->stage,a->probeerr);
     if(a->used){
         req->length=a->used;
         req->zero=1;

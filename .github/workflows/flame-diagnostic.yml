@@ -1,4 +1,4 @@
-name: Flame V20 CDC diagnostics
+name: Flame V21 CDC diagnostics
 on:
   push:
     branches: [develop]
@@ -61,8 +61,11 @@ jobs:
           key: flame-qsee-ack-3dd93d5-50223002421-v1
       - name: Build independent Flame board and full Image
         run: |
+          sed -i '/^phone-src\/scripts\/config .*SPI_QCOM_GENI/s/$/ -e CHR_DEV_SG/' research/qsee-build/phone.sh
           sed -i '/^bash prepare-phone.sh$/a python3 research/flame-diagnostic/drivers.py' research/flame-security/image.sh
           bash research/flame-security/image.sh
+          grep -x CONFIG_CHR_DEV_SG=y phone-out/.config
+          test -s phone-out/drivers/scsi/sg.o
           for sym in qseecom_ioctl citadel_ioctl drm_ioctl drm_open; do grep -w "$sym" phone-symbols; done
       - name: Prepare tools
         run: |
@@ -94,13 +97,13 @@ jobs:
           key: ${{ steps.restore.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-V20-Image-engineering
+          name: Flame-V21-Image-engineering
           path: artifacts/
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-V20-RAM-engineering
+          name: Flame-V21-RAM-engineering
           path: kit/
           if-no-files-found: error
           retention-days: 7
