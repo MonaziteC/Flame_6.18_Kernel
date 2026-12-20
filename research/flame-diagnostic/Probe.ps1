@@ -116,7 +116,7 @@ try {
                     $writer.WriteLine("$(Get-Date -Format o) opened $($new[0])")
                     while ((Get-Date) -lt $limit) {
                         $msg=$serial.ReadLine().Trim()
-                        if ($msg -cmatch '^FLAME23 run=[a-f0-9-]{36} t=\d+( [a-z0-9]+=\d+){86}$') {
+                        if ($msg -cmatch '^FLAME23 run=[a-f0-9-]{36} t=\d+( [a-z0-9_]+=\d+){86}$') {
                             $writer.WriteLine($msg)
                             $count++
                             if ($count % 5 -eq 1) { Write-Host $msg }
