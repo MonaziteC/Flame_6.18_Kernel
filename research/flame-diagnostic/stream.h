@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <linux/sched/signal.h>
+static char runid[37];
+module_param_string(runid,runid,sizeof(runid),0);
+static void flame_done(struct usb_ep *ep, struct usb_request *req)
+{
+    struct f_acm *a=req->context;
+    if(!req->status && req->actual==req->length)a->used=0;
+    atomic_set_release(&a->busy,0);
+}
+static void flame_stop(struct f_acm *a)
+{
+    WRITE_ONCE(a->online,false);
+    if(a->port.in->enabled)usb_ep_disable(a->port.in);
+    if(a->port.out->enabled)usb_ep_disable(a->port.out);
+}
+static void flame_pump(struct work_struct *work)
+{
+    struct f_acm *a=container_of(to_delayed_work(work),struct f_acm,pump);
+    struct usb_request *req=a->tx;
+    static const char *const names[]={"ueventd","apexd","servicemanager","surfaceflinger","zygote64","zygote","system_server","bootanimation","keystore2","qseecomd","citadeld","wait_for_strong","hwservicemanage","vold"};
+    static const char *const labels[]={"uev","apex","sm","sf","z64","z32","sys","anim","ks","qsee","cit","wait","hws","vold"};
+    static const char *const marks[]={"V18 PID1 exec ","init second stage started","Service 'vendor.hwcomposer-2-4'","Service 'surfaceflinger'","CANNOT LINK EXECUTABLE","Fatal signal","Received sys.powerctl","V18EVENT run=","KeymasterDevice/default","Strongbox","/dev/qseecom","/dev/citadel","/dev/kgsl","/dev/dri","/dev/ion","/data failed"};
+    int ids[ARRAY_SIZE(names)]={};
+    struct task_struct *task;
+    size_t len;
+    unsigned int i,budget=4096;
+    u64 now=ktime_get_seconds();
+    if(now>=240)return;
+    while(budget-- && kmsg_dump_get_line(&a->cursor,false,a->raw,sizeof(a->raw)-1,&len)){
+        a->raw[min_t(size_t,len,sizeof(a->raw)-1)]=0;
+        for(i=0;i<ARRAY_SIZE(marks);i++)
+            if(strstr(a->raw,marks[i]))a->hits[i]++;
+    }
+    if(!READ_ONCE(a->online)||!(READ_ONCE(a->port_handshake_bits)&USB_CDC_CTRL_DTR)||
+       atomic_read_acquire(&a->busy))goto again;
+    rcu_read_lock();
+    for_each_process(task){
+        char name[TASK_COMM_LEN];
+        if(READ_ONCE(task->exit_state))continue;
+        get_task_comm(name,task);
+        for(i=0;i<ARRAY_SIZE(names);i++)
+            if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
+    }
+    rcu_read_unlock();
+    a->used=scnprintf(req->buf,8192,"FLAME19 run=%s t=%llu",runid,now);
+    for(i=0;i<ARRAY_SIZE(names);i++)
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
+    for(i=0;i<ARRAY_SIZE(marks);i++)
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," m%u=%u",i,a->hits[i]);
+    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,"\r\n");
+    if(a->used){
+        req->length=a->used;
+        req->zero=1;
+        atomic_set(&a->busy,1);
+        if(usb_ep_queue(a->port.in,req,GFP_ATOMIC))atomic_set_release(&a->busy,0);
+    }
+again:
+    schedule_delayed_work(&a->pump,msecs_to_jiffies(1000));
+}

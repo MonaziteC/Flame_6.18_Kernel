@@ -1,0 +1,103 @@
+name: Flame V19 CDC diagnostics
+on:
+  push:
+    branches: [develop]
+    paths: ['research/flame-diagnostic/**', '.github/workflows/flame-diagnostic.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-flame
+      CCACHE_MAXSIZE: 4G
+      CCACHE_COMPILERCHECK: content
+      CCACHE_COMPRESS: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y kmod ccache clang llvm lld flex bison libelf-dev libssl-dev bc cmake zlib1g-dev libdw-dev libzstd-dev zstd lz4 libcap-dev device-tree-compiler
+      - name: Identify compiler
+        id: toolchain
+        run: |
+          echo "key=flame-ack618-v1-$(clang -dumpversion)-$(sha256sum "$(command -v clang)" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: restore
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.toolchain.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.toolchain.outputs.key }}-
+      - name: Build pinned pahole 1.30 for BTF
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://deb.debian.org/debian/pool/main/d/dwarves/dwarves_1.30.orig.tar.xz -o pahole.tar.xz
+          echo '1c89f47dc4f127c4b9d3fb46c8386a40be45c36ef82e8df472418de9423fc5bb  pahole.tar.xz' | sha256sum -c -
+          mkdir dwarves
+          tar xf pahole.tar.xz -C dwarves --strip-components=1
+          cmake -S dwarves -B ph-build -DCMAKE_BUILD_TYPE=Release -DLIBBPF_EMBEDDED=ON
+          cmake --build ph-build --target pahole -j4
+          "$RUNNER_TEMP/ph-build/pahole" --version
+          echo "$RUNNER_TEMP/ph-build" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50223002421
+          name: flame-6.18-experimental-50223002421
+          path: kernel
+      - uses: actions/cache/restore@v4
+        id: ack
+        with:
+          path: |
+            common
+            out
+          key: flame-qsee-ack-3dd93d5-50223002421-v1
+      - name: Build independent Flame board and full Image
+        run: bash research/flame-security/image.sh
+      - name: Prepare tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross python3-pil fonts-dejavu-core fdisk e2fsprogs device-tree-compiler cpio qemu-system-arm
+          git init -q mkbootimg
+          git -C mkbootimg fetch --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
+          git -C mkbootimg checkout --detach FETCH_HEAD
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50150033231
+          name: temporary-loader
+          path: stage1
+      - name: Assemble matching ramdisk and test ARM64 PID1
+        run: |
+          python3 research/flame-diagnostic/prepare.py
+          pwsh -NoProfile -Command '[void][scriptblock]::Create((Get-Content -Raw probe/Probe.ps1))'
+          bash research/flame-security/kit.sh
+      - name: Report cache statistics
+        if: always()
+        run: |
+          mkdir -p artifacts
+          ccache --show-stats --verbose | tee artifacts/ccache.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Flame-V19-Image-engineering
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Flame-V19-RAM-engineering
+          path: kit/
+          if-no-files-found: error
+          retention-days: 7
