@@ -40,3 +40,14 @@ s=s.replace(needle,r'''        if(!strcmp(p,"wait_for_prop vendor.sys.listeners.
 s=s.replace(r'if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n")){wait++;continue;}','')
 assert s.count('wait_for_prop vendor.sys.listeners.registered true')==1
 p.write_text(s)
+
+p=Path('probe/fixture.py')
+s=p.read_text()
+assert s.count('    exec_start wait_for_strongbox')==1
+p.write_text(s.replace('    exec_start wait_for_strongbox',r'    start surfaceflinger\n    exec_start wait_for_strongbox'))
+p=Path('probe/fixture-tool.c')
+s=p.read_text()
+assert s.count('!strstr(buf,"restart_period 60")')==1
+p.write_text(s.replace('!strstr(buf,"restart_period 60")',r'''!strstr(buf,"restart_period 15\n")||
+       !strstr(buf,"start vendor.qseecomd\n    start keymaster-4-0\n    start vendor.keymaster-4-1-citadel\n")||
+       !strstr(buf,"start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n    start surfaceflinger\n")'''))
