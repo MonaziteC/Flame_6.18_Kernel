@@ -35,11 +35,12 @@ test "$(get u "$spi/citadel@0" spi-max-frequency)" = 1200000
 [[ $(get u "$spi/citadel@0" irq-gpios) == *" 119 0" ]]
 [[ $(get u "$spi/citadel@0" reset-gpios) == *" 59 0" ]]
 cp kernel/artifacts/flame.config phone-out/.config
-phone-src/scripts/config --file phone-out/.config -e QCOM_GPI_DMA -e SPI_QCOM_GENI
+# Retain the tmpfs security xattrs used by Android restorecon on RAM mounts.
+phone-src/scripts/config --file phone-out/.config -e QCOM_GPI_DMA -e SPI_QCOM_GENI -e TMPFS -e TMPFS_XATTR
 phone(){ make -s -C phone-src ARCH=arm64 LLVM=1 O="$root/phone-out" -j4 "$@"; }
 phone olddefconfig
 cp phone-out/.config evidence/phone/flame.config
-for key in QCOM_TZMEM_MODE_GENERIC QCOM_GPI_DMA SPI_QCOM_GENI QCOM_SCM DMABUF_HEAPS_SYSTEM DMA_DECLARE_COHERENT COMPAT; do
+for key in QCOM_TZMEM_MODE_GENERIC QCOM_GPI_DMA SPI_QCOM_GENI QCOM_SCM DMABUF_HEAPS_SYSTEM DMA_DECLARE_COHERENT COMPAT TMPFS TMPFS_XATTR; do
     grep -x "CONFIG_$key=y" phone-out/.config
 done
 objs=(drivers/firmware/qcom/{qcom_scm,qcom_scm-smc}.o drivers/dma-buf/heaps/system_heap.o drivers/dma/qcom/gpi.o drivers/spi/spi-geni-qcom.o)
