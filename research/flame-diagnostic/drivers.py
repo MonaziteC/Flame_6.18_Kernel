@@ -21,6 +21,12 @@ for index,(path,prefix) in enumerate([
         signature=sig[:sig.index('(')]+'('+params+')'
         inner='static '+s[m.start():end].removeprefix('static ').replace(name+'(',name+'_v20_impl(',1)
         key=(7 if index==4 else min(index,2)*2)+int(op=='ioctl')
+        # SG_IO and SG_GET_KEEP_ORPHAN are Linux SCSI uapi; 0x5388 is
+        # the Android UFS vendor query command. Observe its identity only.
+        # Do not read arg, issue a command, or publish unrecognised cmd values.
+        number='0U' if op=='open' else '(unsigned int)_IOC_NR(cmd)'
+        if key==8:
+            number='((cmd == SG_IO || cmd == SG_GET_KEEP_ORPHAN || cmd == 0x5388U) ? cmd : 0U)'
         body='''
 %s
 {
@@ -33,7 +39,7 @@ for index,(path,prefix) in enumerate([
                 result < 0 && result >= -4095 ? (unsigned int)-result : 0U);
     return result;
 }
-'''%(signature,name,args,key,'0U' if op=='open' else '(unsigned int)_IOC_NR(cmd)')
+'''%(signature,name,args,key,number)
         s=s[:m.start()]+inner+'\n'+body+s[end:]
     p.write_text(s)
 
@@ -102,3 +108,6 @@ z=z.replace('if (IS_ERR(flame_pool))',r'''if (IS_ERR(flame_pool))
         pr_info("FL21PROBE 12 %u\n", (unsigned int)-PTR_ERR(flame_pool));
     if (IS_ERR(flame_pool))''')
 p.write_text(s[:a]+z+s[b:])
+
+from display_trace import patch_file
+patch_file('phone-src/drivers/gpu/drm/drm_ioctl.c','drm')

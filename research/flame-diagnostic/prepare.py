@@ -11,7 +11,7 @@ s=s[:s.index('    int serial=bound?')]+'''    if(bound){
     }
 '''+s[s.index('    if(unlink("configs/c.1/acm.usb0")'):]
 s=s.replace('acm.usb0','flamelog.usb0').replace('    read_boot_id();','').replace('    must(mount("configfs"', '''    read_boot_id();
-    if(load_module("flamelog")){logline("V21 CDC failed");stop();}
+    if(load_module("flamelog")){logline("V22 CDC failed");stop();}
     must(mount("configfs"''').replace('&& !strcmp(name,"boot_watch")','&& (!strcmp(name,"boot_watch")||!strcmp(name,"flamelog"))')
 assert s.count('read_boot_id();')==1 and 'load_module("flamelog")' in s
 p.write_text(s)
@@ -26,28 +26,36 @@ p=Path('probe/handoff9.h')
 s=p.read_text()
 assert 'restart_period 60' in s
 s=s.replace('restart_period 60','restart_period 15')
+# Keep the installed vendor post-fs listener barrier and its IPA action in
+# place. Stock floral already starts qseecomd and both keymasters earlier.
+# Don't transform a changed template silently.
+def change_once(s, old, new):
+    assert s.count(old) == 1, old
+    return s.replace(old, new)
+s=change_once(s, r'if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n")){wait++;continue;}',
+                  r'if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n"))wait++;')
+s=change_once(s, r'if(!strcmp(p,"write /dev/ipa 1\n")){ipa++;continue;}',
+                  r'if(!strcmp(p,"write /dev/ipa 1\n"))ipa+=wait==1 ? 1 : 2;')
+s=change_once(s, r'    REQUIRE(fputs("\non property:vendor.sys.listeners.registered=true\n    write /dev/ipa 1\n",out)>=0);' + '\n', '')
 needle='        REQUIRE(fputs(line,out)>=0);'
-assert needle in s
-s=s.replace(needle,r'''        if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n")){
-            wait++;
-            REQUIRE(fputs("    start vendor.qseecomd\n    start keymaster-4-0\n    start vendor.keymaster-4-1-citadel\n",out)>=0);
-            continue;
-        }
-        if(!strcmp(p,"start surfaceflinger\n")){
+s=change_once(s, needle,r'''        if(!strcmp(p,"start surfaceflinger\n")){
             REQUIRE(fputs("    start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n",out)>=0);
         }
-'''+needle,1)
-s=s.replace(r'if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n")){wait++;continue;}','')
-assert s.count('wait_for_prop vendor.sys.listeners.registered true')==1
+'''+needle)
 p.write_text(s)
 
 p=Path('probe/fixture.py')
 s=p.read_text()
-assert s.count('    exec_start wait_for_strongbox')==1
-p.write_text(s.replace('    exec_start wait_for_strongbox',r'    start surfaceflinger\n    exec_start wait_for_strongbox'))
+s=change_once(s, r'    start vendor.citadeld\n    wait_for_prop vendor.sys.listeners.registered true',
+              r'on init\n    start vendor.qseecomd\n    start keymaster-4-0\n    start vendor.citadeld\n    start vendor.keymaster-4-1-citadel\n\non post-fs\n    wait_for_prop vendor.sys.listeners.registered true')
+p.write_text(change_once(s, '    exec_start wait_for_strongbox',r'    start surfaceflinger\n    exec_start wait_for_strongbox'))
 p=Path('probe/fixture-tool.c')
 s=p.read_text()
-assert s.count('!strstr(buf,"restart_period 60")')==1
-p.write_text(s.replace('!strstr(buf,"restart_period 60")',r'''!strstr(buf,"restart_period 15\n")||
-       !strstr(buf,"start vendor.qseecomd\n    start keymaster-4-0\n    start vendor.keymaster-4-1-citadel\n")||
+s=change_once(s,'strstr(buf,"wait_for_prop")','strstr(buf,"wait_for_prop vendor.display.")')
+s=change_once(s,r'!strstr(buf,"on property:vendor.sys.listeners.registered=true\n    write /dev/ipa 1")',
+              r'''!strstr(buf,"on init\n    start vendor.qseecomd\n    start keymaster-4-0\n    start vendor.citadeld\n    start vendor.keymaster-4-1-citadel\n")||
+       !strstr(buf,"on post-fs\n    wait_for_prop vendor.sys.listeners.registered true\n    write /dev/ipa 1\n")||
+       strstr(buf,"on property:vendor.sys.listeners.registered=true")||
+       strstr(buf,"setprop vendor.sys.listeners.registered")''')
+p.write_text(change_once(s,'!strstr(buf,"restart_period 60")',r'''!strstr(buf,"restart_period 15\n")||
        !strstr(buf,"start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n    start surfaceflinger\n")'''))

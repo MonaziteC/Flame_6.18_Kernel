@@ -7,7 +7,8 @@ def sub(a,b):
     global s
     assert a in s,a
     s=s.replace(a,b)
-sub('struct f_acm {','''#include <linux/kmsg_dump.h>
+service_events=Path('research/flame-diagnostic/security_events.h').read_text()
+sub('struct f_acm {',service_events + '\n' + '''#include <linux/kmsg_dump.h>
 #include <linux/timekeeping.h>
 struct f_acm {
     struct delayed_work pump;
@@ -15,10 +16,11 @@ struct f_acm {
     struct usb_request *tx;
     atomic_t busy;
     bool online;
-    unsigned int used;
+    unsigned int used, bootph;
     unsigned int hits[16], calls[9], nr[9], err[9], stage, probeerr, exits[5];
+    struct flame_sec_events sec;
     char raw[1024];''')
-sub('static int acm_set_alt',Path('research/flame-diagnostic/stream.h').read_text()+'\nstatic int acm_set_alt')
+sub('static int acm_set_alt',Path('research/flame-diagnostic/bootmarks.h').read_text()+'\n'+Path('research/flame-diagnostic/stream.h').read_text()+'\nstatic int acm_set_alt')
 sub('acm->port_handshake_bits = w_value;', 'WRITE_ONCE(acm->port_handshake_bits, w_value);')
 sub('gserial_disconnect(&acm->port);','flame_stop(acm);')
 sub('gserial_connect(&acm->port, acm->port_num);','''if (usb_ep_enable(acm->port.in)) return -EIO;
@@ -47,3 +49,6 @@ s=s[:s.index('ret = gserial_alloc_line(')]+s[s.index('config_group_init_type_nam
 sub('DECLARE_USB_FUNCTION_INIT(acm,','DECLARE_USB_FUNCTION_INIT(flamelog,')
 sub('func.name = "acm"','func.name = "flamelog"')
 Path('ext/flamelog.c').write_text(s)
+
+from display_trace import patch_file
+patch_file('ext/flamelog.c','usb')

@@ -29,11 +29,14 @@ static void flame_pump(struct work_struct *work)
     if(now>=240)return;
     while(budget-- && kmsg_dump_get_line(&a->cursor,false,a->raw,sizeof(a->raw)-1,&len)){
         a->raw[min_t(size_t,len,sizeof(a->raw)-1)]=0;
+        a->bootph |= flame_boot_observe(a->raw);
+        flame_sec_observe(&a->sec,a->raw);
         {
             static const char *const services[]={"Service 'vendor.hwcomposer-2-4'","Service 'surfaceflinger'","Service 'vendor.qseecomd'","Service 'keymaster-4-0'","Service 'vendor.keymaster-4-1-citadel'"};
             unsigned int k,n,e;
             char *v=strstr(a->raw,"FL20DEV ");
-            if(v && sscanf(v,"FL20DEV %u %u %u",&k,&n,&e)==3 && k<9 && n<256 && e<4096){
+            if(v && sscanf(v,"FL20DEV %u %u %u",&k,&n,&e)==3 && k<9 && e<4096 &&
+               (k==8 ? (n==0 || n==0x2285 || n==0x2288 || n==0x5388) : n<256)){
                 a->calls[k]++;
                 if(e && !a->err[k]){a->err[k]=e;a->nr[k]=n;}
             }
@@ -67,7 +70,7 @@ static void flame_pump(struct work_struct *work)
             if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
     }
     rcu_read_unlock();
-    a->used=scnprintf(req->buf,8192,"FLAME21 run=%s t=%llu",runid,now);
+    a->used=scnprintf(req->buf,8192,"FLAME22 run=%s t=%llu",runid,now);
     for(i=0;i<ARRAY_SIZE(names);i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
     for(i=0;i<ARRAY_SIZE(marks);i++)
@@ -76,7 +79,12 @@ static void flame_pump(struct work_struct *work)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," c%u=%u n%u=%u e%u=%u",i,a->calls[i],i,a->nr[i],i,a->err[i]);
     for(i=0;i<5;i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," x%u=%u",i,a->exits[i]);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," stage=%u pe=%u\r\n",a->stage,a->probeerr);
+    for(i=0;i<3;i++)
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+            " st%u=%u sn%u=%u se%u=%u",i,a->sec.starts[i],i,a->sec.unknown[i],i,a->sec.endings[i]);
+    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+        " kd=%u kb=%u",a->sec.default_refs,a->sec.strongbox_refs);
+    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," stage=%u pe=%u bph=%u\r\n",a->stage,a->probeerr,a->bootph);
     if(a->used){
         req->length=a->used;
         req->zero=1;
