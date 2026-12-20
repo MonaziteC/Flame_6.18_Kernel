@@ -15,6 +15,7 @@
  */
 
 #include <linux/init.h>
+#include <linux/compat.h>
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/ioctl.h>
@@ -317,8 +318,11 @@ static int citadel_open(struct inode *inode, struct file *filp)
 static unsigned int citadel_poll(struct file *filp, poll_table *wait)
 {
 	struct citadel_data *citadel = filp->private_data;
+	int level;
+
 	poll_wait(filp, &citadel->waitq, wait);
-	return gpiod_get_value_cansleep(citadel->ctdl_ap_irq) ? POLLIN : 0;
+	level = gpiod_get_value_cansleep(citadel->ctdl_ap_irq);
+	return level < 0 ? POLLERR : (level ? POLLIN : 0);
 }
 
 static int citadel_release(struct inode *inode, struct file *filp)
@@ -338,6 +342,9 @@ static const struct file_operations citadel_fops = {
 	.poll =			citadel_poll,
 	.release =		citadel_release,
 	.unlocked_ioctl =	citadel_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl = compat_ptr_ioctl,
+#endif
 };
 
 #ifdef CONFIG_OF
@@ -362,6 +369,7 @@ static int citadel_probe(struct spi_device *spi)
 	int ret;
 	dev_t devt;
 	u32 minor;
+	int irq;
 
 	/* use chip select as minor */
 	minor = (u32)spi_get_chipselect(spi, 0);
@@ -400,8 +408,13 @@ static int citadel_probe(struct spi_device *spi)
 		ret = PTR_ERR(citadel->ctdl_rst);
 		goto free_citadel;
 	}
+	irq = gpiod_to_irq(citadel->ctdl_ap_irq);
+	if (irq < 0) {
+		ret = dev_err_probe(&spi->dev, irq, "Citadel IRQ unavailable\n");
+		goto free_citadel;
+	}
 	ret = devm_request_irq(&citadel->spi->dev,
-			       gpiod_to_irq(citadel->ctdl_ap_irq),
+			       irq,
 			       citadel_irq_handler,
 			       IRQF_TRIGGER_RISING | IRQF_ONESHOT,
 			       dev_name(&spi->dev),

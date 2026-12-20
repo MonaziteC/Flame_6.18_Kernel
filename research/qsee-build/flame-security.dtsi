@@ -6,9 +6,18 @@
 };
 
 / {
+    reserved-memory {
+        flame_ta: flame-ta {
+            compatible = "shared-dma-pool";
+            reusable;
+            size = <0 0x01000000>;
+            alignment = <0 0x00400000>;
+            alloc-ranges = <0 0 0 0xffffffff>;
+        };
+    };
     flame-qseecom {
         compatible = "google,flame-qseecom";
-        memory-region = <&qseecom_mem>;
+        memory-region = <&qseecom_mem>, <&flame_ta>;
         qcom,hlos-num-ce-hw-instances = <1>;
         qcom,hlos-ce-hw-instance = <0>;
         qcom,qsee-ce-hw-instance = <0>;

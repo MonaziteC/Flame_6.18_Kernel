@@ -4,6 +4,7 @@
 #include <linux/iommu.h>
 #include <linux/dma-map-ops.h>
 
+#include "flame-ion.h"
 extern bool flame_is_system_buffer(const struct dma_buf *buf);
 
 static int flame_board_ready(struct platform_device *pdev)
@@ -23,7 +24,7 @@ static int flame_board_ready(struct platform_device *pdev)
         of_property_present(np, "qseecom_mem") ||
         of_property_present(np, "user_contig_mem") ||
         of_property_present(np, "iommus") || device_iommu_mapped(&pdev->dev) ||
-        of_property_count_u32_elems(np, "memory-region") != 1)
+        of_property_count_u32_elems(np, "memory-region") != 2)
         return -ENODEV;
     pool = of_parse_phandle(np, "memory-region", 0);
     if (!pool)
