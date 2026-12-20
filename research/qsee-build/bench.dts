@@ -6,6 +6,16 @@
         #address-cells = <2>;
         #size-cells = <2>;
         ranges;
+        comm: memory@9e800000 {
+            compatible = "shared-dma-pool";
+            reg = <0 0x9e800000 0 0x01400000>;
+            no-map;
+        };
+        ta: memory@94000000 {
+            compatible = "shared-dma-pool";
+            reusable;
+            reg = <0 0x94000000 0 0x01000000>;
+        };
         display@68000000 {
             reg = <0 0x68000000 0 0x00a00000>;
             no-map;
@@ -18,6 +28,10 @@
         height = <2280>;
         stride = <4320>;
         format = "x8r8g8b8";
+    };
+    ion-bench {
+        compatible = "test,flame-ion";
+        memory-region = <&comm>, <&ta>;
     };
     rejected-qsee {
         compatible = "test,flame-b2-ordinary-only";
