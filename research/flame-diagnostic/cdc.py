@@ -16,7 +16,7 @@ struct f_acm {
     atomic_t busy;
     bool online;
     unsigned int used;
-    unsigned int hits[16];
+    unsigned int hits[16], calls[6], nr[6], err[6], exits[5];
     char raw[1024];''')
 sub('static int acm_set_alt',Path('research/flame-diagnostic/stream.h').read_text()+'\nstatic int acm_set_alt')
 sub('acm->port_handshake_bits = w_value;', 'WRITE_ONCE(acm->port_handshake_bits, w_value);')

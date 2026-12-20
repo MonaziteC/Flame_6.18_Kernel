@@ -29,6 +29,22 @@ static void flame_pump(struct work_struct *work)
     if(now>=240)return;
     while(budget-- && kmsg_dump_get_line(&a->cursor,false,a->raw,sizeof(a->raw)-1,&len)){
         a->raw[min_t(size_t,len,sizeof(a->raw)-1)]=0;
+        {
+            static const char *const services[]={"Service 'vendor.hwcomposer-2-4'","Service 'surfaceflinger'","Service 'vendor.qseecomd'","Service 'keymaster-4-0'","Service 'vendor.keymaster-4-1-citadel'"};
+            unsigned int k,n,e;
+            char *v=strstr(a->raw,"FL20DEV ");
+            if(v && sscanf(v,"FL20DEV %u %u %u",&k,&n,&e)==3 && k<6 && n<256 && e<4096){
+                a->calls[k]++;
+                if(e && !a->err[k]){a->err[k]=e;a->nr[k]=n;}
+            }
+            for(i=0;i<ARRAY_SIZE(services);i++){
+                if(!strstr(a->raw,services[i]))continue;
+                v=strstr(a->raw,"received signal ");
+                if(v && sscanf(v,"received signal %u",&n)==1 && n<128)a->exits[i]=128+n;
+                v=strstr(a->raw,"exited with status ");
+                if(v && sscanf(v,"exited with status %u",&n)==1 && n<256)a->exits[i]=256+n;
+            }
+        }
         for(i=0;i<ARRAY_SIZE(marks);i++)
             if(strstr(a->raw,marks[i]))a->hits[i]++;
     }
@@ -43,11 +59,15 @@ static void flame_pump(struct work_struct *work)
             if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
     }
     rcu_read_unlock();
-    a->used=scnprintf(req->buf,8192,"FLAME19 run=%s t=%llu",runid,now);
+    a->used=scnprintf(req->buf,8192,"FLAME20 run=%s t=%llu",runid,now);
     for(i=0;i<ARRAY_SIZE(names);i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
     for(i=0;i<ARRAY_SIZE(marks);i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," m%u=%u",i,a->hits[i]);
+    for(i=0;i<6;i++)
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," c%u=%u n%u=%u e%u=%u",i,a->calls[i],i,a->nr[i],i,a->err[i]);
+    for(i=0;i<5;i++)
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," x%u=%u",i,a->exits[i]);
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,"\r\n");
     if(a->used){
         req->length=a->used;

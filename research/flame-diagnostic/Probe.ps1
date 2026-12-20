@@ -62,7 +62,7 @@ if (-not $Boot) { Write-Host 'Check only. No image sent.'; return }
 $slotInfo = Read-Fastboot "-s $id getvar current-slot"
 if ($slotInfo -notmatch '(?m)current-slot:\s*([ab])\s*$') { throw 'Cannot confirm current slot.' }
 $slot = $Matches[1]
-if ($slot -ne 'b') { throw 'V18 needs active slot b. Stop and report slot. Do not switch.' }
+if ($slot -ne 'b') { throw 'V20 needs active slot b. Stop and report slot. Do not switch.' }
 Write-Host "Original active slot: $slot"
 
 
@@ -87,9 +87,9 @@ if (-not $ready) {
     throw 'U-Boot not detected. Second image withheld. See usb.log.'
 }
 Save-UsbState 'U-Boot verified'
-Write-Host 'V19 diagnostic USB only. No ADB. Recording up to 150 seconds.'
+Write-Host 'V20 diagnostic USB only. No ADB. Recording up to 150 seconds.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
-$logfile='boot-v19-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.log'
+$logfile='boot-v20-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.log'
 $limit=(Get-Date).AddSeconds(150)
 $writer=[IO.StreamWriter]::new((Join-Path $PSScriptRoot $logfile),$false,[Text.Encoding]::UTF8)
 $writer.AutoFlush=$true
@@ -116,7 +116,7 @@ try {
                     $writer.WriteLine("$(Get-Date -Format o) opened $($new[0])")
                     while ((Get-Date) -lt $limit) {
                         $msg=$serial.ReadLine().Trim()
-                        if ($msg -cmatch '^FLAME19 run=[a-f0-9-]{36} t=\d+( [a-z0-9]+=\d+){30}$') {
+                        if ($msg -cmatch '^FLAME20 run=[a-f0-9-]{36} t=\d+( [a-z0-9]+=\d+){53}$') {
                             $writer.WriteLine($msg)
                             $count++
                             if ($count % 5 -eq 1) { Write-Host $msg }
@@ -132,4 +132,4 @@ try {
     $writer.Dispose()
     Write-Host "Saved $logfile"
 }
-if (!$count) { Save-UsbState 'No CDC frames'; Write-Warning 'No V19 frames. Attach usb.log too.' }
+if (!$count) { Save-UsbState 'No CDC frames'; Write-Warning 'No V20 frames. Attach usb.log too.' }
