@@ -111,3 +111,13 @@ p.write_text(s[:a]+z+s[b:])
 
 from display_trace import patch_file
 patch_file('phone-src/drivers/gpu/drm/drm_ioctl.c','drm')
+
+p=root/'ufs/core/ufshcd.c'
+s=p.read_text()
+anchor='static const struct scsi_host_template ufshcd_driver_template = {'
+assert s.count(anchor)==1 and '.ioctl\t' not in s[s.index(anchor):].split('};',1)[0]
+p.write_text(s.replace(anchor,Path(__file__).with_name('ufs-read.h').read_text()+'\n'+anchor+'''
+    .ioctl = flame_ufs_ioctl,
+#ifdef CONFIG_COMPAT
+    .compat_ioctl = flame_ufs_ioctl,
+#endif'''))

@@ -1,4 +1,4 @@
-name: Flame V23 CDC diagnostics
+name: Flame V24 CDC diagnostics
 on:
   push:
     branches: [develop]
@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - name: Test RAM kit contract
         run: |
-          python3 research/flame-diagnostic/verify_ram_kit.py --version 23 --self-test
+          python3 research/flame-diagnostic/verify_ram_kit.py --version 24 --self-test
           python3 -m unittest discover -s research/flame-diagnostic -p 'test_*.py'
           cc -std=c11 -Wall -Wextra -Werror research/flame-diagnostic/security_events_test.c -o "$RUNNER_TEMP/security-events-test"
           "$RUNNER_TEMP/security-events-test"
@@ -74,7 +74,7 @@ jobs:
           bash research/flame-security/image.sh
           grep -x CONFIG_CHR_DEV_SG=y phone-out/.config
           test -s phone-out/drivers/scsi/sg.o
-          for sym in qseecom_ioctl citadel_ioctl drm_ioctl drm_open; do grep -w "$sym" phone-symbols; done
+          for sym in flame_ufs_ioctl qseecom_ioctl citadel_ioctl drm_ioctl drm_open; do grep -w "$sym" phone-symbols; done
       - name: Prepare tools
         run: |
           sudo apt-get update
@@ -94,7 +94,7 @@ jobs:
           python3 research/flame-diagnostic/tmpfs_fixture.py
           pwsh -NoProfile -Command '[void][scriptblock]::Create((Get-Content -Raw probe/Probe.ps1))'
           bash research/flame-security/kit.sh
-          python3 research/flame-diagnostic/verify_ram_kit.py --version 23 --kit kit
+          python3 research/flame-diagnostic/verify_ram_kit.py --version 24 --kit kit
       - name: Report cache statistics
         if: always()
         run: |
@@ -107,13 +107,13 @@ jobs:
           key: ${{ steps.restore.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-V23-Image-engineering
+          name: Flame-V24-Image-engineering
           path: artifacts/
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-V23-RAM-engineering
+          name: Flame-V24-RAM-engineering
           path: kit/
           if-no-files-found: error
           retention-days: 7

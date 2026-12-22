@@ -40,6 +40,11 @@ static void flame_pump(struct work_struct *work)
                 a->calls[k]++;
                 if(e && !a->err[k]){a->err[k]=e;a->nr[k]=n;}
             }
+            v=strstr(a->raw,"FL24U ");
+            if(v && sscanf(v,"FL24U %u %u",&k,&e)==2 && k<4 && e<4096){
+                if(e){a->ufail |= 1U<<k; if(!a->ue[k])a->ue[k]=e;}
+                else a->uok |= 1U<<k;
+            }
             v=strstr(a->raw,"FL21PROBE ");
             if(v && sscanf(v,"FL21PROBE %u %u",&k,&e)==2 && k<=12 && e<4096){
                 a->stage=k;
@@ -70,7 +75,7 @@ static void flame_pump(struct work_struct *work)
             if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
     }
     rcu_read_unlock();
-    a->used=scnprintf(req->buf,8192,"FLAME23 run=%s t=%llu",runid,now);
+    a->used=scnprintf(req->buf,8192,"FLAME24 run=%s t=%llu",runid,now);
     for(i=0;i<ARRAY_SIZE(names);i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
     for(i=0;i<ARRAY_SIZE(marks);i++)
@@ -84,7 +89,7 @@ static void flame_pump(struct work_struct *work)
             " st%u=%u sn%u=%u se%u=%u",i,a->sec.starts[i],i,a->sec.unknown[i],i,a->sec.endings[i]);
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
         " kd=%u kb=%u",a->sec.default_refs,a->sec.strongbox_refs);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," stage=%u pe=%u bph=%u\r\n",a->stage,a->probeerr,a->bootph);
+    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," stage=%u pe=%u bph=%u uok=%u ufail=%u ue0=%u ue1=%u ue2=%u ue3=%u\r\n",a->stage,a->probeerr,a->bootph,a->uok,a->ufail,a->ue[0],a->ue[1],a->ue[2],a->ue[3]);
     if(a->used){
         req->length=a->used;
         req->zero=1;

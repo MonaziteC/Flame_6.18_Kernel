@@ -11,7 +11,7 @@ s=s[:s.index('    int serial=bound?')]+'''    if(bound){
     }
 '''+s[s.index('    if(unlink("configs/c.1/acm.usb0")'):]
 s=s.replace('acm.usb0','flamelog.usb0').replace('    read_boot_id();','').replace('    must(mount("configfs"', '''    read_boot_id();
-    if(load_module("flamelog")){logline("V23 CDC failed");stop();}
+    if(load_module("flamelog")){logline("V24 CDC failed");stop();}
     must(mount("configfs"''').replace('&& !strcmp(name,"boot_watch")','&& (!strcmp(name,"boot_watch")||!strcmp(name,"flamelog"))')
 assert s.count('read_boot_id();')==1 and 'load_module("flamelog")' in s
 p.write_text(s)
