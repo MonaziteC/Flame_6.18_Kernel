@@ -121,3 +121,34 @@ p.write_text(s.replace(anchor,Path(__file__).with_name('ufs-read.h').read_text()
 #ifdef CONFIG_COMPAT
     .compat_ioctl = flame_ufs_ioctl,
 #endif'''))
+
+# Observe only fixed startup endpoints for the vendor daemon. No strings,
+# file descriptors, data, or arbitrary path hashes are logged.
+p=Path('phone-src/fs/open.c')
+s=p.read_text()
+pos=s.index('static int do_sys_openat2(')
+end=s.index('putname(tmp);',pos)
+assert 'do_filp_open(dfd, tmp, &op)' in s[pos:end]
+s=s[:end]+r'''if (unlikely(!strcmp(current->comm, "qseecomd")) &&
+        ktime_get_seconds() < 180) {
+        static const char *const names[] = {
+            "/dev/block/bootdevice/by-name/ssd",
+            "/dev/block/platform/msm_sdcc.1/by-name/ssd",
+            "/dev/disk/by-partlabel/ssd",
+            "/dev/qseecom", "/dev/ion", "/sys/power/wake_lock",
+            "/system/etc/rpmb_sec_parti.cfg", "/dev/block/bootdevice",
+            "/vendor/lib64/librpmb.so", "/vendor/lib64/libssd.so",
+            "/vendor/lib64/libdrmfs.so", "/vendor/lib64/libdrmtime.so"
+        };
+        static atomic_t count[ARRAY_SIZE(names)][2];
+        unsigned int i;
+        for (i=0; i<ARRAY_SIZE(names); i++) {
+            if (strcmp(tmp->name, names[i]))
+                continue;
+            if (atomic_inc_return(&count[i][fd<0]) <= 3)
+                pr_info("FL25OP %u %u\n", i, fd<0 ? (unsigned int)-fd : 0U);
+            break;
+        }
+    }
+    '''+s[end:]
+p.write_text(s)

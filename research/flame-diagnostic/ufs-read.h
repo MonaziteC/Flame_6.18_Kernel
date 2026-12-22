@@ -15,6 +15,8 @@ static int flame_desc_read(struct scsi_device *sdev, void __user *arg,
     struct ufs_hba *hba = shost_priv(sdev->host);
     struct flame_query_header q;
     u8 index = 0, *data;
+    struct device *wlun = NULL;
+    unsigned long flags;
     int rc, len = QUERY_DESC_MAX_SIZE;
 
     if (copy_from_user(&q, arg, sizeof(q)))
@@ -47,12 +49,24 @@ static int flame_desc_read(struct scsi_device *sdev, void __user *arg,
         rc = -EBUSY;
         goto unlock;
     }
-    rc = pm_runtime_resume_and_get(hba->dev);
-    if (rc < 0)
+    /* Match the supplier used by 6.18 ufshcd_rpm_get_sync. Pin it
+     * across runtime PM; removal clears the pointer under host_lock. */
+    spin_lock_irqsave(hba->host->host_lock, flags);
+    if (hba->ufs_device_wlun)
+        wlun = get_device(&hba->ufs_device_wlun->sdev_gendev);
+    spin_unlock_irqrestore(hba->host->host_lock, flags);
+    rc = wlun ? pm_runtime_resume_and_get(wlun) : -ENODEV;
+    if (rc < 0) {
+        pr_info_ratelimited("FL25PM %u\n", (unsigned int)-rc);
+        if (wlun)
+            put_device(wlun);
         goto unlock;
+    }
     rc = ufshcd_query_descriptor_retry(hba, UPIU_QUERY_OPCODE_READ_DESC,
                                         q.idn, index, 0, data, &len);
-    pm_runtime_put_sync(hba->dev);
+    pm_runtime_mark_last_busy(wlun);
+    pm_runtime_put_autosuspend(wlun);
+    put_device(wlun);
 unlock:
     up(&hba->host_sem);
     if (!rc) {

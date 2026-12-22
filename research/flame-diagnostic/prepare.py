@@ -11,7 +11,7 @@ s=s[:s.index('    int serial=bound?')]+'''    if(bound){
     }
 '''+s[s.index('    if(unlink("configs/c.1/acm.usb0")'):]
 s=s.replace('acm.usb0','flamelog.usb0').replace('    read_boot_id();','').replace('    must(mount("configfs"', '''    read_boot_id();
-    if(load_module("flamelog")){logline("V24 CDC failed");stop();}
+    if(load_module("flamelog")){logline("V25 CDC failed");stop();}
     must(mount("configfs"''').replace('&& !strcmp(name,"boot_watch")','&& (!strcmp(name,"boot_watch")||!strcmp(name,"flamelog"))')
 assert s.count('read_boot_id();')==1 and 'load_module("flamelog")' in s
 p.write_text(s)
@@ -33,7 +33,7 @@ def change_once(s, old, new):
     assert s.count(old) == 1, old
     return s.replace(old, new)
 s=change_once(s, r'if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n")){wait++;continue;}',
-                  r'if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n"))wait++;')
+                  r'if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n")){wait++;REQUIRE(fputs("    start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n",out)>=0);}')
 s=change_once(s, r'if(!strcmp(p,"write /dev/ipa 1\n")){ipa++;continue;}',
                   r'if(!strcmp(p,"write /dev/ipa 1\n"))ipa+=wait==1 ? 1 : 2;')
 s=change_once(s, r'    REQUIRE(fputs("\non property:vendor.sys.listeners.registered=true\n    write /dev/ipa 1\n",out)>=0);' + '\n', '')
@@ -54,7 +54,7 @@ s=p.read_text()
 s=change_once(s,'strstr(buf,"wait_for_prop")','strstr(buf,"wait_for_prop vendor.display.")')
 s=change_once(s,r'!strstr(buf,"on property:vendor.sys.listeners.registered=true\n    write /dev/ipa 1")',
               r'''!strstr(buf,"on init\n    start vendor.qseecomd\n    start keymaster-4-0\n    start vendor.citadeld\n    start vendor.keymaster-4-1-citadel\n")||
-       !strstr(buf,"on post-fs\n    wait_for_prop vendor.sys.listeners.registered true\n    write /dev/ipa 1\n")||
+       !strstr(buf,"on post-fs\n    start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n    wait_for_prop vendor.sys.listeners.registered true\n    write /dev/ipa 1\n")||
        strstr(buf,"on property:vendor.sys.listeners.registered=true")||
        strstr(buf,"setprop vendor.sys.listeners.registered")''')
 p.write_text(change_once(s,'!strstr(buf,"restart_period 60")',r'''!strstr(buf,"restart_period 15\n")||
