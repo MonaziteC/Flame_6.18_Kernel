@@ -71,7 +71,7 @@ unlock:
     return rc;
 }
 
-static int flame_ufs_ioctl(struct scsi_device *sdev, int cmd, void __user *arg)
+static int flame_ufs_ioctl(struct scsi_device *sdev, unsigned int cmd, void __user *arg)
 {
     static atomic_t reports[4][2];
     unsigned int kind = 0;
