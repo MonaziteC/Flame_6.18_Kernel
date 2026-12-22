@@ -118,3 +118,8 @@ s=change_once(s,r'!strstr(buf,"on property:vendor.sys.listeners.registered=true\
        strstr(buf,"setprop vendor.sys.listeners.registered")''')
 p.write_text(change_once(s,'!strstr(buf,"restart_period 60")',r'''!strstr(buf,"restart_period 15\n    class core\n    user root\n    group root wakelock\nservice vendor.fixture /vendor/bin/fixture\n    group root\n")||
        !strstr(buf,"start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n    start surfaceflinger\n")'''))
+
+# Match the phone's printk.devkmsg=on in the disposable VM. Otherwise
+# /dev/kmsg drops the PID1 exec marker after a burst of early messages.
+p=Path('probe/smoke.sh')
+p.write_text(change_once(p.read_text(),'console=ttyAMA0 rdinit=/init','console=ttyAMA0 printk.devkmsg=on rdinit=/init'))
