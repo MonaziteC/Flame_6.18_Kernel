@@ -129,8 +129,8 @@ s=p.read_text()
 pos=s.index('static int do_sys_openat2(')
 end=s.index('putname(tmp);',pos)
 assert 'do_filp_open(dfd, tmp, &op)' in s[pos:end]
-s=s[:end]+r'''if (unlikely(!strcmp(current->comm, "qseecomd")) &&
-        ktime_get_seconds() < 180) {
+s=s[:end]+r'''if (unlikely((!strncmp(tmp->name, "/dev/", 5) || !strcmp(current->comm, "qseecomd")) &&
+                 ktime_get_seconds() < 180)) {
         static const char *const names[] = {
             "/dev/block/bootdevice/by-name/ssd",
             "/dev/block/platform/msm_sdcc.1/by-name/ssd",
@@ -138,11 +138,13 @@ s=s[:end]+r'''if (unlikely(!strcmp(current->comm, "qseecomd")) &&
             "/dev/qseecom", "/dev/ion", "/sys/power/wake_lock",
             "/system/etc/rpmb_sec_parti.cfg", "/dev/block/bootdevice",
             "/vendor/lib64/librpmb.so", "/vendor/lib64/libssd.so",
-            "/vendor/lib64/libdrmfs.so", "/vendor/lib64/libdrmtime.so"
+            "/vendor/lib64/libdrmfs.so", "/vendor/lib64/libdrmtime.so",
+            "/dev/dri/card0", "/dev/dri/renderD128", "/dev/kgsl-3d0",
+            "/dev/dma_heap/system", "/dev/dma_heap/system-uncached"
         };
         static atomic_t count[ARRAY_SIZE(names)][2];
         unsigned int i;
-        for (i=0; i<ARRAY_SIZE(names); i++) {
+        for (i=!strcmp(current->comm,"qseecomd") ? 0 : 12; i<ARRAY_SIZE(names); i++) {
             if (strcmp(tmp->name, names[i]))
                 continue;
             if (atomic_inc_return(&count[i][fd<0]) <= 3)

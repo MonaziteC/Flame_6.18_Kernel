@@ -16,7 +16,8 @@ struct f_acm {
     struct usb_request *tx;
     atomic_t busy;
     bool online;
-    unsigned int used, bootph, uok, ufail, ue[4], pmerr, opok, operr, oe[12];
+    unsigned int used, bootph, uok, ufail, ue[4], pmerr, opok, operr, oe[17];
+    unsigned int power_mask, first_exit, first_ok, first_err, first_ufs, first_fail, first_dev;
     unsigned int hits[16], calls[9], nr[9], err[9], stage, probeerr, exits[5];
     struct flame_sec_events sec;
     char raw[1024];''')

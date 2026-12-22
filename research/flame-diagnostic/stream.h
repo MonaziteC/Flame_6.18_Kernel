@@ -40,10 +40,12 @@ static void flame_pump(struct work_struct *work)
                 a->calls[k]++;
                 if(e && !a->err[k]){a->err[k]=e;a->nr[k]=n;}
             }
+            v=strstr(a->raw,"FL26POWER ");
+            if(v && sscanf(v,"FL26POWER %u",&n)==1 && n<8)a->power_mask=n;
             v=strstr(a->raw,"FL25PM ");
             if(v && sscanf(v,"FL25PM %u",&e)==1 && e<4096)a->pmerr=e;
             v=strstr(a->raw,"FL25OP ");
-            if(v && sscanf(v,"FL25OP %u %u",&k,&e)==2 && k<12 && e<4096){
+            if(v && sscanf(v,"FL25OP %u %u",&k,&e)==2 && k<17 && e<4096){
                 if(e){a->operr |= 1U<<k; if(!a->oe[k])a->oe[k]=e;}
                 else a->opok |= 1U<<k;
             }
@@ -66,6 +68,14 @@ static void flame_pump(struct work_struct *work)
                 if(strstr(a->raw,"received signal SIGKILL"))a->exits[i]=137;
                 v=strstr(a->raw,"exited with status ");
                 if(v && sscanf(v,"exited with status %u",&n)==1 && n<256)a->exits[i]=256+n;
+                if(i==2 && a->exits[i] && !a->first_exit){
+                    a->first_exit=a->exits[i];
+                    a->first_ok=a->opok;
+                    a->first_err=a->operr;
+                    a->first_ufs=a->uok;
+                    a->first_fail=a->ufail;
+                    a->first_dev=a->calls[0];
+                }
             }
         }
         for(i=0;i<ARRAY_SIZE(marks);i++)
@@ -82,7 +92,7 @@ static void flame_pump(struct work_struct *work)
             if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
     }
     rcu_read_unlock();
-    a->used=scnprintf(req->buf,8192,"FLAME25 run=%s t=%llu",runid,now);
+    a->used=scnprintf(req->buf,8192,"FLAME26 run=%s t=%llu",runid,now);
     for(i=0;i<ARRAY_SIZE(names);i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
     for(i=0;i<ARRAY_SIZE(marks);i++)
@@ -98,7 +108,10 @@ static void flame_pump(struct work_struct *work)
         " kd=%u kb=%u",a->sec.default_refs,a->sec.strongbox_refs);
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," stage=%u pe=%u bph=%u uok=%u ufail=%u ue0=%u ue1=%u ue2=%u ue3=%u",a->stage,a->probeerr,a->bootph,a->uok,a->ufail,a->ue[0],a->ue[1],a->ue[2],a->ue[3]);
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," pmerr=%u opok=%u operr=%u",a->pmerr,a->opok,a->operr);
-    for(i=0;i<12;i++)
+    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+        " pwr=%u fx=%u fok=%u ferr=%u fu=%u ff=%u fc=%u",
+        a->power_mask,a->first_exit,a->first_ok,a->first_err,a->first_ufs,a->first_fail,a->first_dev);
+    for(i=0;i<17;i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," oe%u=%u",i,a->oe[i]);
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,"\r\n");
     if(a->used){
