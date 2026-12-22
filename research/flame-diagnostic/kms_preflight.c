@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Offline preflight using the active-pipe checks in research/graphics/kms_witness.c.
-// Fresh DMA heap buffer only. No modesets or physical commits.
+// Fresh DMA heap buffer only. Temporary primary plane only. No mode changes.
 #define _GNU_SOURCE
 #include <drm.h>
 #include <drm_fourcc.h>
@@ -149,7 +149,7 @@ static int select_pipe(int fd, struct pipe *s) {
 }
 
 
-static int atom(int fd, const struct pipe *s, uint32_t fb, int32_t *fence) {
+static int atom(int fd, const struct pipe *s, uint32_t fb, uint32_t flags, int32_t *fence) {
     uint32_t object=s->plane, count=10, ids[11];
     uint64_t values[11];
     const uint64_t frame[]={s->crtc,fb,0,0,WIDTH,HEIGHT,0,0,WIDTH<<16,HEIGHT<<16};
@@ -162,7 +162,7 @@ static int atom(int fd, const struct pipe *s, uint32_t fb, int32_t *fence) {
         ids[10]=s->c[2].id; values[10]=PTR(fence);
     }
     struct drm_mode_atomic atomic={
-        .flags=DRM_MODE_ATOMIC_TEST_ONLY,.count_objs=fence?2:1,.objs_ptr=PTR(objs),
+        .flags=flags,.count_objs=fence?2:1,.objs_ptr=PTR(objs),
         .count_props_ptr=PTR(counts),.props_ptr=PTR(ids),.prop_values_ptr=PTR(values)
     };
     return xioctl(fd,DRM_IOCTL_MODE_ATOMIC,&atomic);
@@ -183,6 +183,63 @@ static int dev(const char *path, bool render) {
 
 static void report(int fd,unsigned int step,int err,unsigned int format) {
     if(fd>=0)dprintf(fd,"<5>FL28KMS %u %u %u\n",step,err<0||err>4095?EIO:err,format);
+}
+
+static int paint(int fd, size_t bytes, const struct pipe *s) {
+    uint32_t *pixels=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+    if(pixels==MAP_FAILED)return -1;
+    struct dma_buf_sync sync={.flags=DMA_BUF_SYNC_START|DMA_BUF_SYNC_WRITE};
+    int rc=xioctl(fd,DMA_BUF_IOCTL_SYNC,&sync);
+    if(!rc){
+        static const uint32_t bars[]={0xff0000ffu,0xff00ff00u,0xffff0000u};
+        for(unsigned y=0;y<HEIGHT;y++){
+            uint32_t *row=pixels+(size_t)y*(s->pitch/4);
+            for(unsigned x=0;x<WIDTH;x++)
+                row[x]=y<HEIGHT/10 ? 0xffffffffu : y>=9*HEIGHT/10 ? 0xff101010u :
+                       bars[x/(WIDTH/3)];
+        }
+        sync.flags=DMA_BUF_SYNC_END|DMA_BUF_SYNC_WRITE;
+        rc=xioctl(fd,DMA_BUF_IOCTL_SYNC,&sync);
+    }
+    int saved=errno;
+    if(munmap(pixels,bytes)<0 && !rc)return -1;
+    errno=saved;
+    return rc;
+}
+
+static int completed(int fd) {
+    if(fd<0)return ENODATA;
+    struct pollfd p={.fd=fd,.events=POLLIN};
+    int rc=poll(&p,1,350);
+    if(rc<0)return errno;
+    if(!rc)return ETIMEDOUT;
+    struct sync_file_info info={0};
+    if(xioctl(fd,SYNC_IOC_FILE_INFO,&info)<0)return errno;
+    return info.status>0 ? 0 : EIO;
+}
+
+/* Run only on the active simpledrm plane, before starting Android. */
+static void present(int logfd,int kms,const struct pipe *s,uint32_t fb,int dma,size_t bytes){
+    int32_t fence=-1;
+    unsigned stage=1;
+    int err=0,restore=0;
+    if(s->format!=DRM_FORMAT_ABGR8888 || !s->p[1].old){err=ENOTSUP;goto done;}
+    if(atom(kms,s,0,DRM_MODE_ATOMIC_TEST_ONLY,NULL)<0){err=errno;goto done;}
+    stage=2;
+    if(paint(dma,bytes,s)<0){err=errno;goto done;}
+    stage=3;
+    if(atom(kms,s,fb,0,&fence)<0){err=errno;goto done;}
+    stage=4;
+    err=completed(fence);
+    if(!err){
+        stage=5;
+        usleep(900000);
+    }
+    if(atom(kms,s,0,0,NULL)<0)restore=errno;
+    else if(!err)stage=6;
+done:
+    if(fence>=0)close(fence);
+    dprintf(logfd,"<5>FL29SHOW %u %d %d\n",stage,err,restore);
 }
 
 static void run_test(int logfd) {
@@ -231,8 +288,9 @@ static void run_test(int logfd) {
         .handles={prime.handle},.pitches={s.pitch}};
     if(xioctl(kms,DRM_IOCTL_MODE_ADDFB2,&fb)<0)goto out;
     step=8;
-    if(atom(kms,&s,fb.fb_id,NULL)<0)goto out;
+    if(atom(kms,&s,fb.fb_id,DRM_MODE_ATOMIC_TEST_ONLY,NULL)<0)goto out;
     step=9;
+    present(logfd,kms,&s,fb.fb_id,(int)a.fd,(size_t)a.len);
 out:
     report(logfd,step,step==9?0:errno,format);
     // The short-lived child owns every DRM handle and fd.
@@ -247,7 +305,7 @@ void flame_preflight(void) {
     if(pid<0)report(logfd,0,errno,0);
     else {
         int status=0;
-        for(int i=0;i<60;i++){
+        for(int i=0;i<100;i++){
             pid_t done=waitpid(pid,&status,WNOHANG);
             if(done==pid){
                 if(!WIFEXITED(status)||WEXITSTATUS(status))report(logfd,0,EIO,0);

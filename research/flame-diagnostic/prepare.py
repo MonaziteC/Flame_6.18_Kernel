@@ -11,7 +11,7 @@ s=s[:s.index('    int serial=bound?')]+'''    if(bound){
     }
 '''+s[s.index('    if(unlink("configs/c.1/acm.usb0")'):]
 s=s.replace('acm.usb0','flamelog.usb0').replace('    read_boot_id();','').replace('    must(mount("configfs"', '''    read_boot_id();
-    if(load_module("flamelog")){logline("V28 CDC failed");stop();}
+    if(load_module("flamelog")){logline("V29 CDC failed");stop();}
     must(mount("configfs"''').replace('&& !strcmp(name,"boot_watch")','&& (!strcmp(name,"boot_watch")||!strcmp(name,"flamelog"))')
 assert s.count('read_boot_id();')==1 and 'load_module("flamelog")' in s
 # Keep the controller and its device WLUN awake during this temporary
@@ -32,7 +32,7 @@ s=s.replace(anchor,r'''static unsigned early_ufs(const char *pattern,const char 
     return ok;
 }
 static void ufs_boot_policy(void){
-#define UFS_ROOT "/sys/devices/platform/soc@0/1d84000.ufshc"
+#define UFS_ROOT "/sys/devices/platform/soc/1d84000.ufshc"
     unsigned mask=early_ufs(UFS_ROOT "/power/control","on\n");
     /* UFS device WLUN 0xd0 maps to SCSI 0xc150 (49488). */
     mask|=early_ufs(UFS_ROOT "/host*/target*/*:0:0:49488/power/control","on\n")<<1;
@@ -127,3 +127,8 @@ p.write_text(change_once(p.read_text(),'console=ttyAMA0 rdinit=/init','console=t
 
 p=Path('probe/pack.sh')
 p.write_text(change_once(p.read_text(),'probe/init.c -o root/init','-I/usr/include/libdrm probe/init.c research/flame-diagnostic/kms_preflight.c -o root/init'))
+
+# Match the real platform bus name. DT paths, phandles and DT checks
+# continue to use the upstream /soc@0 node.
+p.write_text(change_once(p.read_text(),'androidboot.boot_devices=soc@0/1d84000.ufshc',
+                         'androidboot.boot_devices=soc/1d84000.ufshc'))

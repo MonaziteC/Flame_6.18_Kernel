@@ -40,6 +40,10 @@ static void flame_pump(struct work_struct *work)
                 a->calls[k]++;
                 if(e && !a->err[k]){a->err[k]=e;a->nr[k]=n;}
             }
+            v=strstr(a->raw,"FL29SHOW ");
+            if(v && sscanf(v,"FL29SHOW %u %u %u",&k,&n,&e)==3 && k<=6 && n<4096 && e<4096){
+                a->show=k; a->showerr=n; a->restoreerr=e;
+            }
             v=strstr(a->raw,"FL28KMS ");
             if(v && sscanf(v,"FL28KMS %u %u %u",&k,&n,&e)==3 && k<10 && n<4096 && e<3){
                 a->kmsstep=k; a->kmserr=n; a->kmsfmt=e;
@@ -125,7 +129,7 @@ static void flame_pump(struct work_struct *work)
             if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
     }
     rcu_read_unlock();
-    a->used=scnprintf(req->buf,8192,"FLAME28 run=%s t=%llu",runid,now);
+    a->used=scnprintf(req->buf,8192,"FLAME29 run=%s t=%llu",runid,now);
     for(i=0;i<ARRAY_SIZE(names);i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
     for(i=0;i<ARRAY_SIZE(marks);i++)
@@ -150,6 +154,8 @@ static void flame_pump(struct work_struct *work)
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
         " kmsstep=%u kmserr=%u kmsfmt=%u perm=%u auditkind=%u",
         a->kmsstep,a->kmserr,a->kmsfmt,a->perm,a->auditkind);
+    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+        " show=%u showerr=%u restoreerr=%u",a->show,a->showerr,a->restoreerr);
     for(i=0;i<17;i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," oe%u=%u",i,a->oe[i]);
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,"\r\n");

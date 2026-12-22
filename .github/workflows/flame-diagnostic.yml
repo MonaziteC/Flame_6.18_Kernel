@@ -1,4 +1,4 @@
-name: Flame V28 CDC diagnostics
+name: Flame V29 CDC diagnostics
 on:
   push:
     branches: [develop]
@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - name: Test RAM kit contract
         run: |
-          python3 research/flame-diagnostic/verify_ram_kit.py --version 28 --self-test
+          python3 research/flame-diagnostic/verify_ram_kit.py --version 29 --self-test
           python3 -m unittest discover -s research/flame-diagnostic -p 'test_*.py'
           cc -std=c11 -Wall -Wextra -Werror research/flame-diagnostic/security_events_test.c -o "$RUNNER_TEMP/security-events-test"
           "$RUNNER_TEMP/security-events-test"
@@ -94,7 +94,7 @@ jobs:
           python3 research/flame-diagnostic/tmpfs_fixture.py
           pwsh -NoProfile -Command '[void][scriptblock]::Create((Get-Content -Raw probe/Probe.ps1))'
           bash research/flame-security/kit.sh
-          python3 research/flame-diagnostic/verify_ram_kit.py --version 28 --kit kit
+          python3 research/flame-diagnostic/verify_ram_kit.py --version 29 --kit kit
       - name: Report cache statistics
         if: always()
         run: |
@@ -107,13 +107,13 @@ jobs:
           key: ${{ steps.restore.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-V28-Image-engineering
+          name: Flame-V29-Image-engineering
           path: artifacts/
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-V28-RAM-engineering
+          name: Flame-V29-RAM-engineering
           path: kit/
           if-no-files-found: error
           retention-days: 7

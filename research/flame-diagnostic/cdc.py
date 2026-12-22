@@ -17,6 +17,7 @@ struct f_acm {
     atomic_t busy;
     bool online;
     unsigned int used, bootph, uok, ufail, ue[4], pmerr, opok, operr, oe[17];
+    unsigned int show, showerr, restoreerr;
     unsigned int kmsstep, kmserr, kmsfmt, perm, auditkind;
     unsigned int srcnodes, dstnodes, ssdo, wakeo, drmok, drmerr, denials;
     unsigned int power_mask, first_exit, first_ok, first_err, first_ufs, first_fail, first_dev;

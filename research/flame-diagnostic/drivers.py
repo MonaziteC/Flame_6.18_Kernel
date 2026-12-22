@@ -197,3 +197,21 @@ part=part.replace(anchor,'return flame_perm_result(inode, security_inode_permiss
 doc=s.rfind('/**',0,start)
 assert 0 < start-doc < 2000
 p.write_text(s[:doc]+helper+s[doc:start]+part+s[end:])
+
+# Floral's shipped ueventd and file_contexts use /platform/soc/ for the
+# real UFS controller. Give the top-level OF platform bus its board name
+# at registration, before any of its children are enumerated.
+p=root/'of/platform.c'
+s=p.read_text()
+start=s.index('struct platform_device *of_device_alloc(')
+end=s.index('EXPORT_SYMBOL(of_device_alloc);',start)
+body=s[start:end]
+marker='if (bus_id)'
+assert body.count(marker)==1
+body=body.replace(marker,'''if (!bus_id && np->parent && !np->parent->parent &&
+	    of_node_name_eq(np, "soc") &&
+	    of_machine_is_compatible("google,floral-sm8150"))
+		bus_id = "soc";
+
+	'''+marker)
+p.write_text(s[:start]+body+s[end:])
