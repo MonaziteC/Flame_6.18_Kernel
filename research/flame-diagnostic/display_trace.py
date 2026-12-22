@@ -14,7 +14,23 @@ static void flame_display_note(const struct drm_device *dev, unsigned int cmd,
 {
     static atomic_t ok[8], fail[8];
     unsigned int slot;
-    if (strcmp(dev->driver->name, "simpledrm")) return;
+    static atomic_t reports[3][8][2];
+    unsigned int driver = !strcmp(dev->driver->name, "simpledrm") ? 0 :
+                          !strcmp(dev->driver->name, "msm") ? 1 : 2;
+    unsigned int op;
+    switch (cmd) {
+    case DRM_IOCTL_VERSION: op=0; break;
+    case DRM_IOCTL_GET_CAP: op=1; break;
+    case DRM_IOCTL_SET_CLIENT_CAP: op=2; break;
+    case DRM_IOCTL_SET_MASTER: op=3; break;
+    case DRM_IOCTL_MODE_GETRESOURCES: op=4; break;
+    case DRM_IOCTL_MODE_GETCONNECTOR: op=5; break;
+    case DRM_IOCTL_MODE_ATOMIC: op=6; break;
+    default: op=7; break;
+    }
+    if (!atomic_cmpxchg(&reports[driver][op][result<0],0,1))
+        pr_info("FL27DRM %u %u %u\n",driver,op,result<0 ? 1U : 0U);
+    if (driver) return;
     switch (cmd) {
     case DRM_IOCTL_MODE_GETRESOURCES: slot = 0; break;
     case DRM_IOCTL_MODE_GETCONNECTOR: slot = 1; break;

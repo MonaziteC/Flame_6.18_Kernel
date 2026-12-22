@@ -40,6 +40,27 @@ static void flame_pump(struct work_struct *work)
                 a->calls[k]++;
                 if(e && !a->err[k]){a->err[k]=e;a->nr[k]=n;}
             }
+            v=strstr(a->raw,"FL27NODE ");
+            if(v && sscanf(v,"FL27NODE %u %u",&k,&n)==2 && k<4 && n<4){
+                a->srcnodes=k; a->dstnodes=n;
+            }
+            v=strstr(a->raw,"FL27MODE ");
+            if(v && sscanf(v,"FL27MODE %u %u",&k,&n)==2 && n<3){
+                if(k==0)a->ssdo|=1U<<n;
+                if(k==5)a->wakeo|=1U<<n;
+            }
+            v=strstr(a->raw,"FL27DRM ");
+            if(v && sscanf(v,"FL27DRM %u %u %u",&k,&n,&e)==3 && k<3 && n<8 && e<2){
+                if(e)a->drmerr|=1U<<(8*k+n);
+                else a->drmok|=1U<<(8*k+n);
+            }
+            if(strstr(a->raw,"avc:") && strstr(a->raw,"denied") && strstr(a->raw,"qseecomd")){
+                a->denials|=1U;
+                if(strstr(a->raw,"wake_lock"))a->denials|=2U;
+                if(strstr(a->raw,"ssd"))a->denials|=4U;
+                if(strstr(a->raw,"ion_device"))a->denials|=8U;
+                if(strstr(a->raw,"qseecom_device"))a->denials|=16U;
+            }
             v=strstr(a->raw,"FL26POWER ");
             if(v && sscanf(v,"FL26POWER %u",&n)==1 && n<8)a->power_mask=n;
             v=strstr(a->raw,"FL25PM ");
@@ -63,9 +84,11 @@ static void flame_pump(struct work_struct *work)
                 if(!strstr(a->raw,services[i]))continue;
                 v=strstr(a->raw,"received signal ");
                 if(v && sscanf(v,"received signal %u",&n)==1 && n<128)a->exits[i]=128+n;
-                if(strstr(a->raw,"received signal SIGABRT"))a->exits[i]=134;
-                if(strstr(a->raw,"received signal SIGSEGV"))a->exits[i]=139;
-                if(strstr(a->raw,"received signal SIGKILL"))a->exits[i]=137;
+                if(strstr(a->raw,"received signal SIGABRT")||strstr(a->raw,"received SIGABRT"))a->exits[i]=134;
+                if(strstr(a->raw,"received signal SIGSEGV")||strstr(a->raw,"received SIGSEGV"))a->exits[i]=139;
+                if(strstr(a->raw,"received signal SIGKILL")||strstr(a->raw,"received SIGKILL"))a->exits[i]=137;
+                if(strstr(a->raw,"received SIGTERM"))a->exits[i]=143;
+                if(strstr(a->raw,"received SIGBUS"))a->exits[i]=135;
                 v=strstr(a->raw,"exited with status ");
                 if(v && sscanf(v,"exited with status %u",&n)==1 && n<256)a->exits[i]=256+n;
                 if(i==2 && a->exits[i] && !a->first_exit){
@@ -92,7 +115,7 @@ static void flame_pump(struct work_struct *work)
             if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
     }
     rcu_read_unlock();
-    a->used=scnprintf(req->buf,8192,"FLAME26 run=%s t=%llu",runid,now);
+    a->used=scnprintf(req->buf,8192,"FLAME27 run=%s t=%llu",runid,now);
     for(i=0;i<ARRAY_SIZE(names);i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
     for(i=0;i<ARRAY_SIZE(marks);i++)
@@ -111,6 +134,9 @@ static void flame_pump(struct work_struct *work)
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
         " pwr=%u fx=%u fok=%u ferr=%u fu=%u ff=%u fc=%u",
         a->power_mask,a->first_exit,a->first_ok,a->first_err,a->first_ufs,a->first_fail,a->first_dev);
+    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+        " srcnodes=%u dstnodes=%u ssdo=%u wakeo=%u drmok=%u drmerr=%u avc=%u",
+        a->srcnodes,a->dstnodes,a->ssdo,a->wakeo,a->drmok,a->drmerr,a->denials);
     for(i=0;i<17;i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," oe%u=%u",i,a->oe[i]);
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,"\r\n");

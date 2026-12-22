@@ -147,8 +147,11 @@ s=s[:end]+r'''if (unlikely((!strncmp(tmp->name, "/dev/", 5) || !strcmp(current->
         for (i=!strcmp(current->comm,"qseecomd") ? 0 : 12; i<ARRAY_SIZE(names); i++) {
             if (strcmp(tmp->name, names[i]))
                 continue;
-            if (atomic_inc_return(&count[i][fd<0]) <= 3)
+            if (atomic_inc_return(&count[i][fd<0]) <= 3) {
+                if (i == 0 || i == 5)
+                    pr_info("FL27MODE %u %u\n",i, (unsigned int)(op.open_flag & O_ACCMODE));
                 pr_info("FL25OP %u %u\n", i, fd<0 ? (unsigned int)-fd : 0U);
+            }
             break;
         }
     }
