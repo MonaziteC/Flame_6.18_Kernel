@@ -18,6 +18,7 @@ static void flame_display_note(const struct drm_device *dev, unsigned int cmd,
     unsigned int driver = !strcmp(dev->driver->name, "simpledrm") ? 0 :
                           !strcmp(dev->driver->name, "msm") ? 1 : 2;
     unsigned int op;
+    if (result < -4095) return;
     switch (cmd) {
     case DRM_IOCTL_VERSION: op=0; break;
     case DRM_IOCTL_GET_CAP: op=1; break;
@@ -43,7 +44,6 @@ static void flame_display_note(const struct drm_device *dev, unsigned int cmd,
     case DRM_IOCTL_MODE_PAGE_FLIP: slot = 7; break;
     default: return;
     }
-    if (result < -4095) return;
     if (!atomic_cmpxchg(result < 0 ? &fail[slot] : &ok[slot], 0, 1))
         pr_info("FLGFX1 %u %u\n", slot, result < 0 ? (unsigned int)-result : 0U);
 }

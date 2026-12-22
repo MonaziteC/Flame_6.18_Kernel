@@ -17,10 +17,15 @@ static int atomic_cmpxchg(int *p, int old, int v){int r=*p;if(r==old)*p=v;return
 struct drm_driver { const char *name; }; struct drm_device { const struct drm_driver *driver; };
 struct drm_mode_atomic { unsigned int flags; };
 enum {DRM_IOCTL_MODE_GETRESOURCES=1, DRM_IOCTL_MODE_GETCONNECTOR, DRM_IOCTL_PRIME_FD_TO_HANDLE,
-      DRM_IOCTL_MODE_ADDFB2, DRM_IOCTL_MODE_ATOMIC, DRM_IOCTL_MODE_SETCRTC, DRM_IOCTL_MODE_PAGE_FLIP};
+      DRM_IOCTL_MODE_ADDFB2, DRM_IOCTL_MODE_ATOMIC, DRM_IOCTL_MODE_SETCRTC, DRM_IOCTL_MODE_PAGE_FLIP,
+      DRM_IOCTL_VERSION, DRM_IOCTL_GET_CAP, DRM_IOCTL_SET_CLIENT_CAP, DRM_IOCTL_SET_MASTER};
 #define DRM_MODE_ATOMIC_TEST_ONLY 256
 static unsigned int out[40][2], count;
-#define pr_info(fmt,i,e) do {out[count][0]=(i);out[count++][1]=(e);}while (0)
+static unsigned int masks[2];
+#define pr_info(fmt,...) do {unsigned int a[]={__VA_ARGS__,0}; \
+    if(!strncmp(fmt,"FL27DRM ",8)){assert(a[0]<3 && a[1]<8 && a[2]<2); \
+        unsigned int bit=1U<<(8*a[0]+a[1]);assert(!(masks[a[2]]&bit));masks[a[2]]|=bit;} \
+    else {out[count][0]=a[0];out[count++][1]=a[1];}}while (0)
 ''' + HEADER + r'''
 int main(void){
     const struct drm_driver d0={"msm"},d1={"simpledrm"};
@@ -44,6 +49,11 @@ int main(void){
         assert(count==n+2 && out[n][0]==(unsigned int)slot && out[n][1]==0 &&
                out[n+1][0]==(unsigned int)slot && out[n+1][1]==22);
     }
+    for(unsigned int cmd=DRM_IOCTL_VERSION;cmd<=DRM_IOCTL_SET_MASTER;cmd++){
+        flame_display_note(&display,cmd,NULL,0);
+        flame_display_note(&display,cmd,NULL,0);
+    }
+    assert(masks[0]==(255U|(1U<<14)) && masks[1]==240U);
     assert(count==15);
     return 0;
 }'''
