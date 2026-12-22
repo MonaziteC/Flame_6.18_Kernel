@@ -11,7 +11,7 @@ s=s[:s.index('    int serial=bound?')]+'''    if(bound){
     }
 '''+s[s.index('    if(unlink("configs/c.1/acm.usb0")'):]
 s=s.replace('acm.usb0','flamelog.usb0').replace('    read_boot_id();','').replace('    must(mount("configfs"', '''    read_boot_id();
-    if(load_module("flamelog")){logline("V27 CDC failed");stop();}
+    if(load_module("flamelog")){logline("V28 CDC failed");stop();}
     must(mount("configfs"''').replace('&& !strcmp(name,"boot_watch")','&& (!strcmp(name,"boot_watch")||!strcmp(name,"flamelog"))')
 assert s.count('read_boot_id();')==1 and 'load_module("flamelog")' in s
 # Keep the controller and its device WLUN awake during this temporary
@@ -45,7 +45,8 @@ static void ufs_boot_policy(void){
 '''+anchor)
 anchor='    if(guard()!=prev)stop();'
 assert s.count(anchor)==1
-s=s.replace(anchor,anchor+'\n    ufs_boot_policy();')
+s=s.replace(anchor,anchor+'\n    ufs_boot_policy();\n    flame_preflight();')
+s='void flame_preflight(void);\n'+s
 p.write_text(s)
 copyfile(here/'Probe.ps1','probe/Probe.ps1')
 p=Path('research/flame-security/kit.sh')
@@ -71,7 +72,7 @@ s=change_once(s, r'if(!strcmp(p,"write /dev/ipa 1\n")){ipa++;continue;}',
 s=change_once(s, r'    REQUIRE(fputs("\non property:vendor.sys.listeners.registered=true\n    write /dev/ipa 1\n",out)>=0);' + '\n', '')
 needle='        REQUIRE(fputs(line,out)>=0);'
 s=change_once(s, needle,r'''        if(!strcmp(p,"start vendor.qseecomd\n")){
-            REQUIRE(fputs("    wait /dev/qseecom 2\n    wait /dev/ion 2\n    wait /dev/block/bootdevice/by-name/ssd 2\n",out)>=0);
+            REQUIRE(fputs("    wait /dev/block/bootdevice/by-name/ssd 2\n    mkdir /mnt/vendor/persist/data 0700 system system\n    mkdir /mnt/vendor/persist/secnvm 0770 system system\n",out)>=0);
         }
         if(!strcmp(p,"start surfaceflinger\n")){
             REQUIRE(fputs("    start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n",out)>=0);
@@ -112,7 +113,7 @@ p=Path('probe/fixture-tool.c')
 s=p.read_text()
 s=change_once(s,'strstr(buf,"wait_for_prop")','strstr(buf,"wait_for_prop vendor.display.")')
 s=change_once(s,r'!strstr(buf,"on property:vendor.sys.listeners.registered=true\n    write /dev/ipa 1")',
-              r'''!strstr(buf,"on init\n    wait /dev/qseecom 2\n    wait /dev/ion 2\n    wait /dev/block/bootdevice/by-name/ssd 2\n    start vendor.qseecomd\n    start keymaster-4-0\n    start vendor.citadeld\n    start vendor.keymaster-4-1-citadel\n")||
+              r'''!strstr(buf,"on init\n    wait /dev/block/bootdevice/by-name/ssd 2\n    mkdir /mnt/vendor/persist/data 0700 system system\n    mkdir /mnt/vendor/persist/secnvm 0770 system system\n    start vendor.qseecomd\n    start keymaster-4-0\n    start vendor.citadeld\n    start vendor.keymaster-4-1-citadel\n")||
        !strstr(buf,"on post-fs\n    start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n    wait_for_prop vendor.sys.listeners.registered true\n    write /dev/ipa 1\n")||
        strstr(buf,"on property:vendor.sys.listeners.registered=true")||
        strstr(buf,"setprop vendor.sys.listeners.registered")''')
@@ -123,3 +124,6 @@ p.write_text(change_once(s,'!strstr(buf,"restart_period 60")',r'''!strstr(buf,"r
 # /dev/kmsg drops the PID1 exec marker after a burst of early messages.
 p=Path('probe/smoke.sh')
 p.write_text(change_once(p.read_text(),'console=ttyAMA0 rdinit=/init','console=ttyAMA0 printk.devkmsg=on rdinit=/init'))
+
+p=Path('probe/pack.sh')
+p.write_text(change_once(p.read_text(),'probe/init.c -o root/init','-I/usr/include/libdrm probe/init.c research/flame-diagnostic/kms_preflight.c -o root/init'))

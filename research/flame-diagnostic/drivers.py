@@ -33,13 +33,15 @@ for index,(path,prefix) in enumerate([
     static atomic_t seen = ATOMIC_INIT(0);
     static atomic_t errors = ATOMIC_INIT(0);
     long result = %s_v20_impl(%s);
+    if (%d && !strcmp(current->comm,"flame-kms"))
+        return result;
     if ((result < 0 && atomic_inc_return(&errors) <= 32) ||
         (result >= 0 && atomic_inc_return(&seen) <= 2))
         pr_info("FL20DEV %d %%u %%u\\n", %s,
                 result < 0 && result >= -4095 ? (unsigned int)-result : 0U);
     return result;
 }
-'''%(signature,name,args,key,number)
+'''%(signature,name,args,int(key in (4,5)),key,number)
         s=s[:m.start()]+inner+'\n'+body+s[end:]
     p.write_text(s)
 
@@ -111,6 +113,11 @@ p.write_text(s[:a]+z+s[b:])
 
 from display_trace import patch_file
 patch_file('phone-src/drivers/gpu/drm/drm_ioctl.c','drm')
+p=root/'gpu/drm/drm_ioctl.c'
+s=p.read_text()
+marker='flame_display_note(dev, ioctl->cmd, kdata, retcode);'
+assert s.count(marker)==1
+p.write_text(s.replace(marker,'if (strcmp(current->comm, "flame-kms"))\n\t\t'+marker))
 
 p=root/'ufs/core/ufshcd.c'
 s=p.read_text()
@@ -130,7 +137,7 @@ pos=s.index('static int do_sys_openat2(')
 end=s.index('putname(tmp);',pos)
 assert 'do_filp_open(dfd, tmp, &op)' in s[pos:end]
 s=s[:end]+r'''if (unlikely((!strncmp(tmp->name, "/dev/", 5) || !strcmp(current->comm, "qseecomd")) &&
-                 ktime_get_seconds() < 180)) {
+                 ktime_get_seconds() < 180 && strcmp(current->comm,"flame-kms"))) {
         static const char *const names[] = {
             "/dev/block/bootdevice/by-name/ssd",
             "/dev/block/platform/msm_sdcc.1/by-name/ssd",
@@ -157,3 +164,36 @@ s=s[:end]+r'''if (unlikely((!strncmp(tmp->name, "/dev/", 5) || !strcmp(current->
     }
     '''+s[end:]
 p.write_text(s)
+
+# Attribute denied inode access by stage and file type. No path, UID,
+# credentials or security contexts leave the kernel. Keep the exact rc.
+p=Path('phone-src/fs/namei.c')
+s=p.read_text()
+start=s.index('int inode_permission(')
+end=s.index('EXPORT_SYMBOL(inode_permission);',start)
+part=s[start:end]
+helper=r'''static int flame_perm_result(struct inode *inode, int rc, unsigned int stage)
+{
+    static atomic_t seen[3][4];
+    unsigned int type;
+    if (likely(rc != -EACCES && rc != -EPERM))
+        return rc;
+    if (strcmp(current->comm,"qseecomd") || ktime_get_seconds() >= 180)
+        return rc;
+    type = S_ISBLK(inode->i_mode) ? 0 : S_ISCHR(inode->i_mode) ? 1 :
+           S_ISDIR(inode->i_mode) ? 2 : 3;
+    if (atomic_inc_return(&seen[stage][type]) <= 2)
+        pr_info("FL28PERM %u %u\n", stage, type);
+    return rc;
+}
+'''
+for i,fn in enumerate(['do_inode_permission(idmap, inode, mask)','devcgroup_inode_permission(inode, mask)']):
+    anchor='retval = '+fn+';'
+    assert part.count(anchor)==1
+    part=part.replace(anchor,'retval = flame_perm_result(inode, '+fn+', '+str(i)+');')
+anchor='return security_inode_permission(inode, mask);'
+assert part.count(anchor)==1
+part=part.replace(anchor,'return flame_perm_result(inode, security_inode_permission(inode, mask), 2);')
+doc=s.rfind('/**',0,start)
+assert 0 < start-doc < 2000
+p.write_text(s[:doc]+helper+s[doc:start]+part+s[end:])

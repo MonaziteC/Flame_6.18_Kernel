@@ -40,6 +40,13 @@ static void flame_pump(struct work_struct *work)
                 a->calls[k]++;
                 if(e && !a->err[k]){a->err[k]=e;a->nr[k]=n;}
             }
+            v=strstr(a->raw,"FL28KMS ");
+            if(v && sscanf(v,"FL28KMS %u %u %u",&k,&n,&e)==3 && k<10 && n<4096 && e<3){
+                a->kmsstep=k; a->kmserr=n; a->kmsfmt=e;
+            }
+            v=strstr(a->raw,"FL28PERM ");
+            if(v && sscanf(v,"FL28PERM %u %u",&k,&n)==2 && k<3 && n<4)
+                a->perm |= 1U<<(4*k+n);
             v=strstr(a->raw,"FL27NODE ");
             if(v && sscanf(v,"FL27NODE %u %u",&k,&n)==2 && k<4 && n<4){
                 a->srcnodes=k; a->dstnodes=n;
@@ -55,6 +62,9 @@ static void flame_pump(struct work_struct *work)
                 else a->drmok|=1U<<(8*k+n);
             }
             if(strstr(a->raw,"avc:") && strstr(a->raw,"denied") && strstr(a->raw,"qseecomd")){
+                static const char *const types[]={"tclass=blk_file","tclass=chr_file","tclass=dir","tclass=file","tclass=capability","permissive=0","permissive=1","sysfs_wake_lock","block_device","dac_override","tclass=property_service","tclass=binder","tclass=service_manager","tclass=hwservice_manager","tclass=unix_stream_socket","tclass=unix_dgram_socket"};
+                for(i=0;i<ARRAY_SIZE(types);i++)
+                    if(strstr(a->raw,types[i]))a->auditkind|=1U<<i;
                 a->denials|=1U;
                 if(strstr(a->raw,"wake_lock"))a->denials|=2U;
                 if(strstr(a->raw,"ssd"))a->denials|=4U;
@@ -115,7 +125,7 @@ static void flame_pump(struct work_struct *work)
             if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
     }
     rcu_read_unlock();
-    a->used=scnprintf(req->buf,8192,"FLAME27 run=%s t=%llu",runid,now);
+    a->used=scnprintf(req->buf,8192,"FLAME28 run=%s t=%llu",runid,now);
     for(i=0;i<ARRAY_SIZE(names);i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
     for(i=0;i<ARRAY_SIZE(marks);i++)
@@ -137,6 +147,9 @@ static void flame_pump(struct work_struct *work)
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
         " srcnodes=%u dstnodes=%u ssdo=%u wakeo=%u drmok=%u drmerr=%u avc=%u",
         a->srcnodes,a->dstnodes,a->ssdo,a->wakeo,a->drmok,a->drmerr,a->denials);
+    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+        " kmsstep=%u kmserr=%u kmsfmt=%u perm=%u auditkind=%u",
+        a->kmsstep,a->kmserr,a->kmsfmt,a->perm,a->auditkind);
     for(i=0;i<17;i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," oe%u=%u",i,a->oe[i]);
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,"\r\n");

@@ -1,4 +1,4 @@
-name: Flame V27 CDC diagnostics
+name: Flame V28 CDC diagnostics
 on:
   push:
     branches: [develop]
@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - name: Test RAM kit contract
         run: |
-          python3 research/flame-diagnostic/verify_ram_kit.py --version 27 --self-test
+          python3 research/flame-diagnostic/verify_ram_kit.py --version 28 --self-test
           python3 -m unittest discover -s research/flame-diagnostic -p 'test_*.py'
           cc -std=c11 -Wall -Wextra -Werror research/flame-diagnostic/security_events_test.c -o "$RUNNER_TEMP/security-events-test"
           "$RUNNER_TEMP/security-events-test"
@@ -78,7 +78,7 @@ jobs:
       - name: Prepare tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross python3-pil fonts-dejavu-core fdisk e2fsprogs device-tree-compiler cpio qemu-system-arm
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross libdrm-dev python3-pil fonts-dejavu-core fdisk e2fsprogs device-tree-compiler cpio qemu-system-arm
           git init -q mkbootimg
           git -C mkbootimg fetch --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
           git -C mkbootimg checkout --detach FETCH_HEAD
@@ -94,7 +94,7 @@ jobs:
           python3 research/flame-diagnostic/tmpfs_fixture.py
           pwsh -NoProfile -Command '[void][scriptblock]::Create((Get-Content -Raw probe/Probe.ps1))'
           bash research/flame-security/kit.sh
-          python3 research/flame-diagnostic/verify_ram_kit.py --version 27 --kit kit
+          python3 research/flame-diagnostic/verify_ram_kit.py --version 28 --kit kit
       - name: Report cache statistics
         if: always()
         run: |
@@ -107,13 +107,13 @@ jobs:
           key: ${{ steps.restore.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-V27-Image-engineering
+          name: Flame-V28-Image-engineering
           path: artifacts/
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-V27-RAM-engineering
+          name: Flame-V28-RAM-engineering
           path: kit/
           if-no-files-found: error
           retention-days: 7
