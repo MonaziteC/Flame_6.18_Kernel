@@ -1,0 +1,197 @@
+--- a/device-common.mk
++++ b/device-common.mk
+@@ -190,17 +190,19 @@
+     device/google/coral/configs/permissions/default-permissions.xml:$(TARGET_COPY_OUT_PRODUCT)/etc/default-permissions/default-permissions.xml
+ 
+-# Display
+-$(call soong_config_set,qtidisplay,drmpp,true)
+-$(call soong_config_set,qtidisplay,gralloc4,true)
+-$(call soong_config_set,qtidisplay,gralloc_handle_has_reserved_size,true)
+-
+-# Display
+-PRODUCT_PACKAGES += \
+-    android.hardware.graphics.composer@2.4-service-sm8150 \
+-    android.hardware.graphics.mapper@3.0-impl-qti-display \
+-    android.hardware.graphics.mapper@4.0-impl-qti-display \
+-    gralloc.qcom \
+-    hwcomposer.qcom \
+-    vendor.qti.hardware.display.allocator-service
++# Flame 6.18 dedicated product checkout only
++ifneq ($(TARGET_PRODUCT),custom_flame)
++$(error This DRM profile is only for flame)
++endif
++$(call soong_config_set,minigbm,platform,msm)
++PRODUCT_PACKAGES += com.android.hardware.graphics.composer.drm_hwcomposer \
++    android.hardware.graphics.allocator-service.minigbm \
++    mapper.minigbm \
++    libGLES_mesa \
++    libEGL_mesa \
++    libGLESv1_CM_mesa \
++    libGLESv2_mesa \
++    libgallium_dri \
++    libglapi \
++    vulkan.freedreno
+ 
+ # DRM
+@@ -306,10 +308,4 @@
+ $(call soong_config_set,lineage_health,fast_charge_value_none,1)
+ $(call soong_config_set,lineage_health,fast_charge_value_fast_charge,0)
+-
+-# LiveDisplay
+-PRODUCT_PACKAGES += \
+-    vendor.lineage.livedisplay-service.sdm
+-
+-$(call soong_config_set_bool,livedisplay_sdm,enable_dm,false)
+ 
+ # LMKD
+--- a/BoardConfig-common.mk
++++ b/BoardConfig-common.mk
+@@ -156,2 +156,6 @@
+ include vendor/hecker/floral/motionsense/BoardConfigMotionSense.mk
+ include vendor/hecker/floral/faceid/BoardConfigFaceID.mk
++
++# MSM Gallium and Turnip for A640
++BOARD_MESA3D_GALLIUM_DRIVERS := freedreno
++BOARD_MESA3D_VULKAN_DRIVERS := freedreno
+--- a/vendor.prop
++++ b/vendor.prop
+@@ -77,5 +77,5 @@
+ 
+ # Gralloc
+-ro.hardware.gralloc=qcom
++ro.hardware.gralloc=minigbm
+ 
+ # Graphics
+@@ -84,6 +84,6 @@
+ persist.sys.sf.color_saturation=1.0
+ persist.sys.sf.native_mode=0
+-ro.hardware.egl=adreno
+-ro.hardware.vulkan=adreno
++ro.hardware.egl=mesa
++ro.hardware.vulkan=freedreno
+ debug.sf.enable_adpf_cpu_hint=true
+ 
+@@ -104,5 +104,5 @@
+ 
+ # HWC
+-ro.hardware.hwcomposer=qcom
++vendor.minigbm.debug=nocompression
+ 
+ # IMS
+@@ -142,6 +142,6 @@
+ debug.sf.late.sf.duration=10500000
+ debug.sf.use_phase_offsets_as_durations=1
+-ro.surface_flinger.has_HDR_display=true
+-ro.surface_flinger.has_wide_color_display=true
++ro.surface_flinger.has_HDR_display=false
++ro.surface_flinger.has_wide_color_display=false
+ ro.surface_flinger.protected_contents=true
+ ro.surface_flinger.set_display_power_timer_ms=1000
+--- a/manifest.xml
++++ b/manifest.xml
+@@ -83,66 +83,5 @@
+     </hal>
+     <!-- /video Codec2 hal -->
+-    <!-- display -->
+-    <hal format="hidl">
+-        <name>android.hardware.graphics.allocator</name>
+-        <transport>hwbinder</transport>
+-        <impl level="generic"></impl>
+-        <version>3.0</version>
+-        <version>4.0</version>
+-        <interface>
+-            <name>IAllocator</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.graphics.mapper</name>
+-        <transport arch="32+64">passthrough</transport>
+-        <impl level="generic"></impl>
+-        <version>3.0</version>
+-        <version>4.0</version>
+-        <interface>
+-            <name>IMapper</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+-    <hal format="hidl">
+-        <name>vendor.qti.hardware.display.allocator</name>
+-        <transport>hwbinder</transport>
+-        <version>3.0</version>
+-        <version>4.0</version>
+-        <interface>
+-            <name>IQtiAllocator</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+-    <hal format="hidl">
+-        <name>vendor.qti.hardware.display.mapper</name>
+-        <transport arch="32+64">passthrough</transport>
+-        <version>3.0</version>
+-        <version>4.0</version>
+-        <interface>
+-            <name>IQtiMapper</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.graphics.composer</name>
+-        <transport>hwbinder</transport>
+-        <impl level="generic"></impl>
+-        <version>2.4</version>
+-        <interface>
+-            <name>IComposer</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+-    <hal format="hidl">
+-        <name>vendor.display.config</name>
+-        <transport>hwbinder</transport>
+-        <version>1.11</version>
+-        <interface>
+-            <name>IDisplayConfig</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
++    <!-- Graphics declarations supplied by the new HALs and composer APEX. -->
+     <hal format="hidl">
+         <name>vendor.google.radioext</name>
+--- a/init/init.hardware.rc
++++ b/init/init.hardware.rc
+@@ -31,7 +31,4 @@
+ 
+ on init
+-    # Load display primaries
+-    start color_init
+-
+     # Boot time fs tuning
+     write /sys/block/sda/queue/iostats 0
+@@ -196,9 +193,4 @@
+ on late-fs
+     # Start services for bootanim
+-    wait_for_prop vendor.display.native_display_primaries_ready 1
+-    setprop ro.surface_flinger.display_primary_red ${vendor.display.primary_red}
+-    setprop ro.surface_flinger.display_primary_green ${vendor.display.primary_green}
+-    setprop ro.surface_flinger.display_primary_blue ${vendor.display.primary_blue}
+-    setprop ro.surface_flinger.display_primary_white ${vendor.display.primary_white}
+     # Permission for hwcomposer
+     chown system system /sys/class/backlight/panel0-backlight/brightness
+@@ -209,6 +201,4 @@
+     start surfaceflinger
+     start bootanim
+-    start vendor.hwcomposer-2-4
+-    start vendor.qti.hardware.display.allocator
+ 
+     # Wait for keymaster HALs (TEE and StrongBox)
+@@ -699,10 +689,4 @@
+     write /sys/module/subsystem_restart/parameters/enable_ramdumps 0
+ 
+-on property:init.svc.vendor.hwcomposer-2-4=stopped
+-    stop ppd
+-
+-on property:init.svc.vendor.hwcomposer-2-4=running
+-    start ppd
+-
+ service insmod_sh /vendor/bin/init.insmod.sh /vendor/etc/init.insmod.${ro.hardware}.cfg
+     class main

@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.flame.hardwarekeytest">
+    <application android:label="Flame Hardware Key Test" android:allowBackup="false"/>
+    <instrumentation android:name="androidx.test.runner.AndroidJUnitRunner"
+        android:targetPackage="org.flame.hardwarekeytest"/>
+</manifest>

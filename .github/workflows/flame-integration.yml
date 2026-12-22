@@ -1,0 +1,40 @@
+name: Flame integration source checks
+on:
+  push:
+    branches: [develop]
+    paths: ['research/flame-integration/**', '.github/workflows/flame-integration.yml', 'DEVELOPMENT.md']
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test evidence checks and refuse an empty report
+        run: |
+          set -eu
+          d=research/flame-integration
+          python3 -m unittest discover -s "$d" -v
+          python3 "$d/review.py" --template > "$RUNNER_TEMP/empty.json"
+          if python3 "$d/review.py" "$RUNNER_TEMP/empty.json"; then exit 1; fi
+      - name: Compile device test source against Android public SDK
+        run: |
+          set -eu
+          jar=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          test -s "$jar"
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar -o "$RUNNER_TEMP/junit.jar"
+          echo "8ac9e16d933b6fb43bc7f576336b8f4d7eb5ba12  $RUNNER_TEMP/junit.jar" | sha1sum -c -
+          javac -proc:none -classpath "$jar:$RUNNER_TEMP/junit.jar" -d "$RUNNER_TEMP/classes" research/flame-integration/keystore/src/HardwareKeyTest.java
+      - name: Check pinned PixelOS patch and retained security actions
+        run: |
+          set -eu
+          dst="$RUNNER_TEMP/coral"
+          mkdir -p "$dst/init"
+          url=https://raw.githubusercontent.com/its-hecker/pixelos_android_device_google_coral/938cd7d973142fa13514e3b763a2c1bb7267bbfd
+          for p in device-common.mk BoardConfig-common.mk vendor.prop manifest.xml init/init.hardware.rc; do
+            curl -fsSL --retry 3 "$url/$p" -o "$dst/$p"
+          done
+          python3 research/flame-integration/check_profile.py "$dst"
