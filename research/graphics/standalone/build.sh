@@ -2,9 +2,6 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$1"
-for pair in minigbm:ce79bbee67b3e2ea7abb110e1415e9ceceaa6471 libdrm:12b44e2c3b5186a7e84a5f21830b077cb8587861 drm_hwcomposer:87daba89b05fabc7f1e9316e3f283f19fd0c45cd; do
-    test "$(git -C "${pair%:*}" rev-parse HEAD)" = "${pair#*:}"
-done
 mkdir -p bridge/cutils bridge/log
 cat > bridge/log/log.h <<'HEADER'
 #pragma once

@@ -16,7 +16,7 @@ EGL = ["egl/libEGL_mesa.so", "egl/libGLESv2_mesa.so"]
 ALLOC = "bin/hw/android.hardware.graphics.allocator-service.minigbm"
 APEX = "com.android.hardware.graphics.composer.drm_hwcomposer"
 EXPECTED = {"ro.hardware.egl": "mesa", "ro.hardware.vulkan": "freedreno",
-            "ro.hardware.gralloc": "minigbm"}
+            "ro.hardware.gralloc": "minigbm", "vendor.minigbm.debug": "nocompression"}
 
 def target_elf(path, bits):
     if not path.is_file():

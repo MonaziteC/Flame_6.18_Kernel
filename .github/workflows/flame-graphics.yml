@@ -2,7 +2,7 @@ name: Flame Android DRM components
 on:
   push:
     branches: [develop]
-    paths: ['research/graphics/standalone/**', 'research/flame-integration/android-drm/**', '.github/workflows/flame-graphics.yml']
+    paths: ['research/graphics/standalone/**', '.github/workflows/flame-graphics.yml']
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch matching Android 17 graphics sources
-        run: bash research/flame-integration/android-drm/sources.sh "$RUNNER_TEMP/drm"
+        run: bash research/graphics/standalone/sources.sh "$RUNNER_TEMP/drm"
       - name: Inspect platform allocator interfaces
         run: bash research/graphics/standalone/gralloc.sh "$RUNNER_TEMP/drm"
       - name: Build DRM components

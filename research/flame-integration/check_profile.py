@@ -64,6 +64,10 @@ def check(src, tmp):
     removed={'android.hardware.graphics.'+i for i in ('allocator','mapper','composer')}
     removed.update(['vendor.display.config','vendor.qti.hardware.display.mapper','vendor.qti.hardware.display.allocator'])
     require(set(old)-set(new)==removed and all(old.get(k)==v for k,v in new.items()),'unexpected HAL changes')
+    props=(tmp/'vendor.prop').read_text().splitlines()
+    for k,v in [('ro.hardware.gralloc','minigbm'), ('ro.hardware.vulkan','freedreno'),
+                ('ro.hardware.egl','mesa'),('vendor.minigbm.debug','nocompression')]:
+        require([line for line in props if line.startswith(k+'=')]==[k+'='+v], k)
     mk=(tmp/'device-common.mk').read_text()
     def settings(body,key):
         return [x for x in body.splitlines() if 'soong_config_set' in x and ','+key+',' in x]
