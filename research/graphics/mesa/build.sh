@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$1"
 cat mesa3d/VERSION
-ls mesa3d/android* | head -50
+ls mesa3d; grep -nE "android|vulkan|glapi|platform-sdk" mesa3d/meson.options || true
 grep -inE 'android|freedreno|libdrm' mesa3d/meson.options mesa3d/meson.build | head -90 || true
 grep -nrE 'BOARD_MESA|vulkan\.|libgallium|libglapi|libGLES' mesa3d/android* mesa3d/Android* | head -80 || true
 python3 -m venv venv
@@ -42,6 +42,6 @@ CROSS
 meson setup out mesa3d --cross-file cross.ini --prefix=/vendor --libdir=lib64 --buildtype=release \
   -Dplatforms=android -Dandroid-stub=true -Dplatform-sdk-version=33 -Dgallium-drivers=freedreno \
   -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm -Dllvm=disabled -Dglx=disabled -Dgbm=disabled \
-  -Degl=enabled -Dgles1=enabled -Dgles2=enabled -Dopengl=false -Dshared-glapi=enabled \
-  -Dshared-llvm=disabled -Dbuild-tests=false -Dvalgrind=disabled -Dzstd=disabled
-DESTDIR="$PWD/stage" ninja -C out -j"$(nproc)" install -v > build.log 2>&1 || { tail -45 build.log | cut -c1-280; exit 1; }
+  -Degl=enabled -Dgles1=enabled -Dgles2=enabled -Dopengl=false \
+  -Dbuild-tests=false -Dvalgrind=disabled -Dzstd=disabled
+DESTDIR="$PWD/stage" ninja -C out -j"$(nproc)" install > build.log 2>&1 || { tail -45 build.log | cut -c1-280; exit 1; }

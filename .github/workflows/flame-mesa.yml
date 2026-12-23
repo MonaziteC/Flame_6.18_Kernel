@@ -21,6 +21,7 @@ jobs:
             git -c http.version=HTTP/1.1 clone -q --depth=1 -b android-17.0.0_r1 "https://android.googlesource.com/platform/external/$name" "$name"
             echo "$name $(git -C "$name" rev-parse HEAD)"
           done
+          test "$(git -C mesa3d rev-parse HEAD)" = 875160ed32cc5bc32777fa04870a0a57ed38c987
           test "$(git -C libdrm rev-parse HEAD)" = 12b44e2c3b5186a7e84a5f21830b077cb8587861
       - name: Configure Android NDK and compile GPU drivers
         run: bash research/graphics/mesa/build.sh "$RUNNER_TEMP"
