@@ -3,9 +3,10 @@ set -euo pipefail
 trap 'echo "failed at $LINENO"' ERR
 cd "$1"
 cat mesa3d/VERSION
-head -30 libdrm/meson.build
-head -70 mesa3d/Android.bp
-find mesa3d -iname '*android*mk' -o -name Android.bp | head -30 || true
+cat mesa3d/README.aosp.md | head -45
+grep -rE 'name: "(vulkan\.|libgallium|libGLES|libEGL|libglapi|.*freedreno)' mesa3d --include=Android.bp | head -60 || true
+sudo apt-get update -qq
+sudo apt-get install -y -qq flex bison glslang-tools
 python3 -m venv venv
 source venv/bin/activate
 pip install -q meson==1.7.2 ninja mako pyyaml packaging ply
@@ -41,9 +42,15 @@ endian = 'little'
 needs_exe_wrapper = true
 pkg_config_libdir = '$PWD/target/lib/pkgconfig'
 CROSS
+cat > target/lib/pkgconfig/zlib.pc <<PC
+Name: zlib
+Description: Android NDK zlib
+Version: $(awk '/^#define ZLIB_VERSION / {gsub(/"/,"",$3);print $3}' "$bin/../sysroot/usr/include/zlib.h")
+Libs: -lz
+PC
 meson setup out mesa3d --cross-file cross.ini --prefix=/vendor --libdir=lib64 --buildtype=release \
   -Dplatforms=android -Dandroid-stub=true -Dplatform-sdk-version=33 -Dgallium-drivers=freedreno \
   -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm -Dllvm=disabled -Dglx=disabled -Dgbm=disabled \
   -Degl=enabled -Dgles1=enabled -Dgles2=enabled -Dopengl=false \
   -Dbuild-tests=false -Dvalgrind=disabled -Dzstd=disabled
-DESTDIR="$PWD/stage" ninja -C out -j"$(nproc)" install > build.log 2>&1 || { tail -45 build.log | cut -c1-280; exit 1; }
+DESTDIR="$PWD/stage" ninja -C out -j"$(nproc)" install > build.log 2>&1 || { grep -E 'error:|FAILED:|fatal |Error:' build.log | head -30 | cut -c1-250 || true; tail -15 build.log | cut -c1-260; exit 1; }
