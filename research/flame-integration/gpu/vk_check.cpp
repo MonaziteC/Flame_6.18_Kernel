@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <jni.h>
 #include <vulkan/vulkan.h>
+#include "grid.h"
 #include <cstring>
 #include <cstdint>
 
 // Only test-owned memory. A completed transfer is separate from window presentation.
 namespace {
 struct Check {
+    Grid grid;
     VkInstance instance{};
     VkDevice device{};
     VkQueue queue{};
@@ -26,6 +28,7 @@ struct Check {
             if (mapped) vkUnmapMemory(device,pixels);
             if (fence) vkDestroyFence(device,fence,nullptr);
             if (pool) vkDestroyCommandPool(device,pool,nullptr);
+            grid.release();
             if (image) vkDestroyImage(device,image,nullptr);
             if (staging) vkDestroyBuffer(device,staging,nullptr);
             if (pixels) vkFreeMemory(device,pixels,nullptr);
@@ -83,7 +86,7 @@ struct Check {
         im.imageType=VK_IMAGE_TYPE_2D;im.extent={64,64,1};
         im.format=VK_FORMAT_R8G8B8A8_UNORM;im.arrayLayers=1;im.mipLevels=1;
         im.samples=VK_SAMPLE_COUNT_1_BIT;im.tiling=VK_IMAGE_TILING_OPTIMAL;
-        im.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        im.usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         if (vkCreateImage(device,&im,nullptr,&image)!=VK_SUCCESS) return 6;
         VkMemoryRequirements r{};
         vkGetImageMemoryRequirements(device,image,&r);
@@ -104,6 +107,7 @@ struct Check {
         if (vkAllocateCommandBuffers(device,&ai,&cmd)!=VK_SUCCESS) return 11;
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         if (vkCreateFence(device,&fi,nullptr,&fence)!=VK_SUCCESS) return 12;
+        if (int error=grid.init(device,image)) return error;
         for (unsigned frame=0;frame<12;frame++) {
             int status=submit(frame%3);
             if (status) return status;
@@ -116,14 +120,13 @@ struct Check {
         VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         ib.srcQueueFamilyIndex=ib.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         ib.image=image;ib.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
-        ib.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;ib.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        ib.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&ib);
-        VkClearColorValue color{};color.float32[c]=1; color.float32[3]=1;
-        vkCmdClearColorImage(cmd,image,ib.newLayout,&color,1,&ib.subresourceRange);
-        ib.oldLayout=ib.newLayout;ib.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        ib.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;ib.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&ib);
+        grid.draw(cmd,c);
+        ib.oldLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        ib.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        ib.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        ib.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&ib);
         VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={64,64,1};
         vkCmdCopyImageToBuffer(cmd,image,ib.newLayout,staging,1,&copy);
         VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -137,8 +140,11 @@ struct Check {
         if (vkWaitForFences(device,1,&fence,VK_TRUE,3000000000ULL)!=VK_SUCCESS) return 16;
         pending=false;
         auto data=static_cast<const uint8_t*>(mapped);
-        for(unsigned i=0;i<64*64*4;i++)
-            if (data[i]!=(i%4==c || i%4==3 ? 255 : 0)) return 17;
+        for(unsigned y=0;y<64;y++) for(unsigned x=0;x<64;x++) {
+            unsigned channel=(x/8+2*(y/8)+c)%3;
+            for(unsigned k=0;k<4;k++)
+                if (data[(64*y+x)*4+k]!=(k==channel || k==3 ? 255 : 0)) return 17;
+        }
         return 0;
     }
 };

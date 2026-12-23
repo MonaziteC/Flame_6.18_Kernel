@@ -66,6 +66,10 @@ jobs:
           jar=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
           javac -proc:none -classpath "$jar" -d "$RUNNER_TEMP/gpu-classes" src/*.java
           ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          shader="$ndk/shader-tools/linux-x86_64/glslc"
+          for stage in vert frag; do
+            "$shader" --target-env=vulkan1.0 -mfmt=c "grid.$stage" -o "grid_${stage}.h"
+          done
           cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++"
           "$cc" -std=c++17 -Wall -Wextra -Werror -Wno-missing-field-initializers -O2 -shared -fPIC -static-libstdc++ -Wl,--no-undefined vk_check.cpp -lvulkan -o "$RUNNER_TEMP/libflame_vk_check.so"
           readelf -h "$RUNNER_TEMP/libflame_vk_check.so" | grep AArch64
@@ -82,11 +86,12 @@ jobs:
           zip -0 -q ../test.apk classes.dex lib/arm64-v8a/libflame_vk_check.so
           unzip -t ../test.apk
           "$bt/aapt2" dump xmltree ../test.apk --file AndroidManifest.xml | grep -F 'GpuCheck'
-      - name: Verify Vulkan transfers with CPU fixture only
+      - name: Verify Vulkan shader rasterization on Mesa CPU with validation layers
         run: |
           set -euo pipefail
           cd research/flame-integration/gpu
           sudo apt-get update -qq
-          sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers
+          sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -DFLAME_HOST_TRANSFER -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" host_transfer.cpp -lvulkan -o "$RUNNER_TEMP/test-transfer"
-          timeout 45s "$RUNNER_TEMP/test-transfer"
+          VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation timeout 45s "$RUNNER_TEMP/test-transfer" 2>&1 | tee "$RUNNER_TEMP/grid.log"
+          if grep -E 'Validation Error|VUID-' "$RUNNER_TEMP/grid.log"; then exit 1; fi

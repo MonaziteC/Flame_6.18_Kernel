@@ -5,6 +5,6 @@
 int main() {
     Check test;
     int rc=test.run();
-    std::printf("CPU Vulkan transfer fixture status %d\n",rc);
+    std::printf("CPU Vulkan 12-frame shader grid status %d\n",rc);
     return rc;
 }
