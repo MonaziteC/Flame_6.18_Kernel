@@ -1,0 +1,77 @@
+name: Selective Flame graphics source build
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/flame-graphics-selective.yml'
+      - 'research/graphics/selective_soong.sh'
+      - 'research/graphics/selective-projects.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: flame-graphics-selective
+  cancel-in-progress: false
+
+jobs:
+  graphics:
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install official AOSP build prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends git-core git-lfs gnupg flex bison build-essential zip curl zlib1g-dev libc6-dev-i386 x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig
+          mkdir -p "$RUNNER_TEMP/flame-bin"
+          curl -fsSL --retry 3 https://storage.googleapis.com/git-repo-downloads/repo > "$RUNNER_TEMP/flame-bin/repo"
+          chmod +x "$RUNNER_TEMP/flame-bin/repo"
+          echo "$RUNNER_TEMP/flame-bin" >> "$GITHUB_PATH"
+          df -Pm "$RUNNER_TEMP"
+      - name: Build selected public source modules under a measured disk budget
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/flame-selective-logs"
+          mkdir -p "$log"
+          initial=$(df -Pm "$RUNNER_TEMP" | awk 'END {print $4}')
+          reserve=4096
+          if (( initial <= reserve )); then
+            echo "Insufficient free disk before source sync: ${initial} MiB" | tee "$log/resource.log"
+            exit 75
+          fi
+          budget=$((initial-reserve))
+          echo "Initial free MiB=$initial; requested maximum workspace growth MiB=$budget; reserved free MiB=$reserve" | tee "$log/resource.log"
+          setsid bash -c 'set -o pipefail; bash "$1" 2>&1 | tee "$2"' _ "$GITHUB_WORKSPACE/research/graphics/selective_soong.sh" "$log/build.log" &
+          pid=$!
+          # Poll actual free capacity, keep space for runner and logs. Terminate
+          # the isolated child process group before natural disk exhaustion.
+          while kill -0 "$pid" 2>/dev/null; do
+            free=$(df -Pm "$RUNNER_TEMP" | awk 'END {print $4}')
+            if (( free <= reserve )); then
+              echo "Disk guard reached: ${free} MiB free. Stopping source/build job." | tee -a "$log/resource.log"
+              kill -TERM -- "-$pid" 2>/dev/null || true
+              sleep 2
+              kill -KILL -- "-$pid" 2>/dev/null || true
+              wait "$pid" || true
+              tail -n 80 "$log/build.log"
+              exit 75
+            fi
+            sleep 2
+          done
+          status=0
+          wait "$pid" || status=$?
+          df -Pm "$RUNNER_TEMP" | tee -a "$log/resource.log"
+          tail -n 120 "$log/build.log"
+          exit "$status"
+      - name: Preserve source selection and build evidence only
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flame-selective-graphics-logs
+          path: ${{ runner.temp }}/flame-selective-logs
+          if-no-files-found: ignore
+          retention-days: 7
