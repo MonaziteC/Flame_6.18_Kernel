@@ -14,7 +14,6 @@ android_test {
 cc_library_shared {
     name: "libflame_vk_check",
     srcs: ["vk_check.cpp", "android_buffer.cpp"],
-    generated_headers: ["flame_grid_vert", "flame_grid_frag"],
     shared_libs: ["libvulkan", "libandroid", "libEGL", "libGLESv3"],
     sdk_version: "31",
     stl: "libc++_static",
@@ -22,18 +21,3 @@ cc_library_shared {
     cflags: ["-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers"],
 }
 
-genrule {
-    name: "flame_grid_vert",
-    tools: ["glslc"],
-    srcs: ["grid.vert"],
-    out: ["grid_vert.h"],
-    cmd: "$(location glslc) --target-env=vulkan1.0 -mfmt=c $(in) -o $(out)",
-}
-
-genrule {
-    name: "flame_grid_frag",
-    tools: ["glslc"],
-    srcs: ["grid.frag"],
-    out: ["grid_frag.h"],
-    cmd: "$(location glslc) --target-env=vulkan1.0 -mfmt=c $(in) -o $(out)",
-}

@@ -57,6 +57,8 @@ jobs:
           curl -fsSL --retry 3 https://raw.githubusercontent.com/its-hecker/pixelos-flame-vendor/8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4/flame-vendor.mk -o "$vendor/flame-vendor.mk"
           python3 research/flame-integration/check_profile.py "$dst" "$vendor"
           python3 research/flame-integration/check_handoff.py "$dst"
+          ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          python3 research/flame-integration/check_product.py "$dst" "$vendor" "$RUNNER_TEMP/ion" "$ndk/shader-tools/linux-x86_64/glslc"
       - name: Verify pinned TEE, Citadel and private display client ELF dependencies
         run: python3 research/flame-integration/vendor_abi.py --pinned --ion-root "$RUNNER_TEMP/ion-out/patched"
       - name: Compile Android GPU instrumentation and arm64 Vulkan JNI
