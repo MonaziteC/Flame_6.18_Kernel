@@ -2,7 +2,7 @@ name: Flame integration source checks
 on:
   push:
     branches: [develop]
-    paths: ['research/flame-integration/**', '.github/workflows/flame-integration.yml', 'DEVELOPMENT.md']
+    paths: ['research/flame-diagnostic/prepare.py', 'probe/handoff9.h', 'research/flame-integration/**', '.github/workflows/flame-integration.yml', 'DEVELOPMENT.md']
 permissions:
   contents: read
 jobs:
@@ -41,6 +41,7 @@ jobs:
           mkdir -p "$vendor"
           curl -fsSL --retry 3 https://raw.githubusercontent.com/its-hecker/pixelos-flame-vendor/8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4/flame-vendor.mk -o "$vendor/flame-vendor.mk"
           python3 research/flame-integration/check_profile.py "$dst" "$vendor"
+          python3 research/flame-integration/check_handoff.py "$dst"
       - name: Compile Android GPU instrumentation and arm64 Vulkan JNI
         run: |
           set -euo pipefail
@@ -51,6 +52,19 @@ jobs:
           cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++"
           "$cc" -std=c++17 -Wall -Wextra -Werror -Wno-missing-field-initializers -O2 -shared -fPIC -static-libstdc++ -Wl,--no-undefined vk_check.cpp -lvulkan -o "$RUNNER_TEMP/libflame_vk_check.so"
           readelf -h "$RUNNER_TEMP/libflame_vk_check.so" | grep AArch64
+      - name: Validate disposable unsigned instrumentation package layout
+        run: |
+          set -euo pipefail
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          jar=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          mkdir -p "$RUNNER_TEMP/apk/lib/arm64-v8a"
+          "$bt/aapt2" link -I "$jar" --manifest research/flame-integration/gpu/AndroidManifest.xml --min-sdk-version 31 -o "$RUNNER_TEMP/test.apk"
+          cd "$RUNNER_TEMP/apk"
+          "$bt/d8" --min-api 31 --lib "$jar" --output . "$RUNNER_TEMP"/gpu-classes/org/flame/gpu/*.class
+          cp "$RUNNER_TEMP/libflame_vk_check.so" lib/arm64-v8a/
+          zip -0 -q ../test.apk classes.dex lib/arm64-v8a/libflame_vk_check.so
+          unzip -t ../test.apk
+          "$bt/aapt2" dump xmltree ../test.apk --file AndroidManifest.xml | grep -F 'GpuCheck'
       - name: Verify Vulkan transfers with CPU fixture only
         run: |
           set -euo pipefail
