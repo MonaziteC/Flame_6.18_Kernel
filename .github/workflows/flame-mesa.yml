@@ -1,0 +1,26 @@
+name: Android 17 Freedreno and Turnip
+on:
+  push:
+    branches: [develop]
+    paths: ['research/graphics/mesa/**', '.github/workflows/flame-mesa.yml']
+permissions:
+  contents: read
+jobs:
+  mesa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch Android graphics tree
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          for name in mesa3d libdrm; do
+            git -c http.version=HTTP/1.1 clone -q --depth=1 -b android-17.0.0_r1 "https://android.googlesource.com/platform/external/$name" "$name"
+            echo "$name $(git -C "$name" rev-parse HEAD)"
+          done
+          test "$(git -C libdrm rev-parse HEAD)" = 12b44e2c3b5186a7e84a5f21830b077cb8587861
+      - name: Configure Android NDK and compile GPU drivers
+        run: bash research/graphics/mesa/build.sh "$RUNNER_TEMP"
