@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "failed at $LINENO"' ERR
 cd "$1"
 cat mesa3d/VERSION
-ls mesa3d; grep -nE "android|vulkan|glapi|platform-sdk" mesa3d/meson.options || true
-grep -inE 'android|freedreno|libdrm' mesa3d/meson.options mesa3d/meson.build | head -90 || true
-grep -nrE 'BOARD_MESA|vulkan\.|libgallium|libglapi|libGLES' mesa3d/android* mesa3d/Android* | head -80 || true
+head -30 libdrm/meson.build
+head -70 mesa3d/Android.bp
+find mesa3d -iname '*android*mk' -o -name Android.bp | head -30 || true
 python3 -m venv venv
 source venv/bin/activate
 pip install -q meson==1.7.2 ninja mako pyyaml packaging ply
@@ -15,7 +16,8 @@ mkdir -p target/lib/pkgconfig
 cc=aarch64-linux-android33-clang
 "$cc" -fPIC -shared -O2 -D_GNU_SOURCE -DMAJOR_IN_SYSMACROS -DHAVE_VISIBILITY -DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1 \
     -Ilibdrm -Ilibdrm/android -Ilibdrm/include/drm libdrm/xf86drm{,Mode,Hash,Random,SL}.c -Wl,--no-undefined,-soname,libdrm.so -llog -o target/lib/libdrm.so
-version=$(grep -m1 'version:' libdrm/meson.build | cut -d"'" -f2)
+version=$(grep -Em1 'version *:' libdrm/meson.build | cut -d"'" -f2)
+echo "DRM version=$version"
 cat > target/lib/pkgconfig/libdrm.pc <<PC
 Name: libdrm
 Description: Android 17 libdrm
