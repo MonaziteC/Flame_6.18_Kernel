@@ -41,3 +41,21 @@ jobs:
           mkdir -p "$vendor"
           curl -fsSL --retry 3 https://raw.githubusercontent.com/its-hecker/pixelos-flame-vendor/8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4/flame-vendor.mk -o "$vendor/flame-vendor.mk"
           python3 research/flame-integration/check_profile.py "$dst" "$vendor"
+      - name: Compile Android GPU instrumentation and arm64 Vulkan JNI
+        run: |
+          set -euo pipefail
+          cd research/flame-integration/gpu
+          jar=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          javac -proc:none -classpath "$jar" -d "$RUNNER_TEMP/gpu-classes" src/*.java
+          ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++"
+          "$cc" -std=c++17 -Wall -Wextra -Werror -Wno-missing-field-initializers -O2 -shared -fPIC -static-libstdc++ -Wl,--no-undefined vk_check.cpp -lvulkan -o "$RUNNER_TEMP/libflame_vk_check.so"
+          readelf -h "$RUNNER_TEMP/libflame_vk_check.so" | grep AArch64
+      - name: Verify Vulkan transfers with CPU fixture only
+        run: |
+          set -euo pipefail
+          cd research/flame-integration/gpu
+          sudo apt-get update -qq
+          sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -DFLAME_HOST_TRANSFER -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" host_transfer.cpp -lvulkan -o "$RUNNER_TEMP/test-transfer"
+          timeout 45s "$RUNNER_TEMP/test-transfer"

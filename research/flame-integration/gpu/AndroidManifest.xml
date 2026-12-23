@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.flame.gpu">
+    <application android:allowBackup="false" android:hardwareAccelerated="true"
+                 android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name=".FrameActivity" android:exported="false"/>
+    </application>
+    <instrumentation android:name=".GpuCheck" android:targetPackage="org.flame.gpu"/>
+</manifest>

@@ -35,3 +35,7 @@ PRIVATE_RUN 为仓库外私有目录。填写同一构建的提交、构建标�
 - qseecomd 打开 /dev/qseecom 返回 EACCES，字符设备权限检查失败，驱动 open 计数为零。wake_lock 也返回 EACCES。未证明 Keymaster 的崩溃由此引起。仅给原厂 qseecomd 服务补充 wakelock 和设备规则已有的 drmrpc 组。Android 冷启动按 ueventd 规则创建字符节点，去除早期 root-only 占位。保留安装的节点权限和 SELinux 策略。需验证守护进程降权后的实际组、驱动 open/ioctl 和默认 Keymaster 的独立错误。
 - show=6、showerr=0、restoreerr=0。CPU 色条提交、栅栏、原画面恢复成功，视频输出未获目视确认。HWC 收到 SIGSEGV，SurfaceFlinger 收到 SIGKILL。
 - [vendor 配套补丁](flame-vendor-drm.patch) 适用于 [flame vendor 8f1ff4f](https://github.com/its-hecker/pixelos-flame-vendor/tree/8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4)。在独立研发检出配合上方设备树补丁使用。仅去掉 14 个旧图形入口和关联包的显式选择，保留 QSEECom、Keymaster、Citadel 和共用库。尚需完整产品构建确认传递依赖与运行时图形设备选择。
+
+## Android 图形功能检查
+
+[FlameGraphicsTest](gpu/README.md) 验证应用窗口 GLES 3 着色器及多帧回读，并检查 Vulkan 图像传输、同步和回读。主机模拟仅用于检查传输逻辑，不能用于设备验收。仍需真机验证 Vulkan 绘制、交换链、物理输出、触控和桌面稳定性。
