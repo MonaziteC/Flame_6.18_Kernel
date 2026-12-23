@@ -58,7 +58,12 @@ jobs:
           python3 research/flame-integration/check_profile.py "$dst" "$vendor"
           python3 research/flame-integration/check_handoff.py "$dst"
           ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          python3 research/flame-integration/check_product.py "$dst" "$vendor" "$RUNNER_TEMP/ion" "$ndk/shader-tools/linux-x86_64/glslc"
+          gbm="$RUNNER_TEMP/gbm-fixture"
+          mkdir -p "$gbm"
+          git clone -q --depth=1 -b android-17.0.0_r1 https://android.googlesource.com/platform/external/minigbm "$RUNNER_TEMP/minigbm"
+          test "$(git -C "$RUNNER_TEMP/minigbm" rev-parse HEAD)" = ce79bbee67b3e2ea7abb110e1415e9ceceaa6471
+          cp "$RUNNER_TEMP/minigbm/msm.c" "$gbm/"
+          python3 research/flame-integration/check_product.py "$dst" "$vendor" "$gbm" "$RUNNER_TEMP/ion" "$ndk/shader-tools/linux-x86_64/glslc"
       - name: Verify pinned TEE, Citadel and private display client ELF dependencies
         run: python3 research/flame-integration/vendor_abi.py --pinned --ion-root "$RUNNER_TEMP/ion-out/patched"
       - name: Compile Android GPU instrumentation and arm64 Vulkan JNI

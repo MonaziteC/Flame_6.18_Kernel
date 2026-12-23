@@ -8,6 +8,7 @@ from prepare_product import SOURCES, git, prepare, require
 
 
 def check(folders,compiler):
+    require(len(folders)==len(SOURCES),"incomplete source set")
     with tempfile.TemporaryDirectory() as tmp:
         top=Path(tmp)
         (top/"external").mkdir()
@@ -22,7 +23,7 @@ def check(folders,compiler):
             git(repo,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid",
                 "commit","-qm","Pinned subset")
             fixtures[name]=(git(repo,"rev-parse","HEAD"),patch)
-        # A changed third tree must leave both earlier trees untouched.
+        # A changed final tree must leave every earlier tree untouched.
         ion=top/"system/memory/libion/ion_legacy.c"
         orig=ion.read_bytes()
         ion.write_bytes(orig+b"\n/* fixture */")
@@ -63,4 +64,4 @@ def check(folders,compiler):
 
 
 if __name__=="__main__":
-    check(sys.argv[1:4],Path(sys.argv[4]).resolve())
+    check(sys.argv[1:5],Path(sys.argv[5]).resolve())

@@ -9,6 +9,7 @@ HERE = Path(__file__).resolve().parent
 SOURCES = {
     "device/google/coral": ("938cd7d973142fa13514e3b763a2c1bb7267bbfd", "flame-drm.patch"),
     "vendor/google/flame": ("8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4", "flame-vendor-drm.patch"),
+    "external/minigbm": ("ce79bbee67b3e2ea7abb110e1415e9ceceaa6471", "flame-scanout.patch"),
     "system/memory/libion": ("abd899da1a42064c66067bc84f427bf27edd81f9", "flame-ion.patch"),
 }
 

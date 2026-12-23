@@ -17,6 +17,7 @@ verify_patch() {
 }
 verify_patch "$device" 938cd7d973142fa13514e3b763a2c1bb7267bbfd flame-drm.patch
 verify_patch "$vendor" 8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4 flame-vendor-drm.patch
+verify_patch external/minigbm ce79bbee67b3e2ea7abb110e1415e9ceceaa6471 flame-scanout.patch
 verify_patch system/memory/libion abd899da1a42064c66067bc84f427bf27edd81f9 flame-ion.patch
 grep -Fq 'true: ["ion_legacy.c"]' system/memory/libion/Android.bp
 source build/envsetup.sh

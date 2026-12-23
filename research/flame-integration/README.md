@@ -42,7 +42,7 @@ PRIVATE_RUN 为仓库外私有目录。填写同一构建的提交、构建标�
 
 ## PixelOS 用户空间构建与 ABI 复核
 
-在三个目标仓库均干净、版本匹配的独立产品源码树中执行。GLSLC 指向 NDK 的 shader-tools/linux-x86_64/glslc。准备步骤只执行一次，后续增量构建直接运行第二条命令。更改着色器或测试源码后需在新检出重新准备。RELEASE_CONFIG 取该 PixelOS 源码树定义的 release 配置。脚本检查三个仓库的固定基线和补丁状态，再调用 Soong 编译两套 Keymaster 和图形模块、四个用户空间镜像及 check-vintf-all。最后核查 PRODUCT_OUT 的厂商依赖和图形组件。已有文件可能影响增量结果，正式复核使用独立的输出目录。
+在四个目标仓库均干净、版本匹配的独立产品源码树中执行。GLSLC 指向 NDK 的 shader-tools/linux-x86_64/glslc。准备步骤只执行一次，后续增量构建直接运行第二条命令。更改着色器或测试源码后需在新检出重新准备。RELEASE_CONFIG 取该 PixelOS 源码树定义的 release 配置。脚本检查四个仓库的固定基线和补丁状态，再调用 Soong 编译两套 Keymaster 和图形模块、四个用户空间镜像及 check-vintf-all。最后核查 PRODUCT_OUT 的厂商依赖和图形组件。已有文件可能影响增量结果，正式复核使用独立的输出目录。
 
 ```sh
 python3 research/flame-integration/prepare_product.py "$ANDROID_TOP" "$GLSLC"
@@ -61,6 +61,12 @@ check_ion.sh 编译真实参考库，直接编译仓库驱动的 ion_request 和
 
 ## 组合构建检查范围
 
-prepare_product.py 将三份补丁和两个工程测试模块放到同一棵独立产品树。检查未通过时停止，应用中途失败时逆序撤销本次已应用的补丁。测试模块单独编译，不加入 PRODUCT_PACKAGES。CI 在固定源码子集上复现整套准备流程，并检查第三个仓库有改动时前两个仓库保持原样。GNU Make 仅展开本地配置，省略外部继承，完整 Soong、VINTF 及实际安装内容仍以产品构建结果为准。
+prepare_product.py 将四份补丁和两个工程测试模块放到同一棵独立产品树。检查未通过时停止，应用中途失败时逆序撤销本次已应用的补丁。测试模块单独编译，不加入 PRODUCT_PACKAGES。CI 在固定源码子集上复现整套准备流程，并检查第四个仓库有改动时前三个仓库保持原样。GNU Make 仅展开本地配置，省略外部继承，完整 Soong、VINTF 及实际安装内容仍以产品构建结果为准。
 
 build_ion.sh 用 NDK API 29 编译两种 ARM 架构的修正前后库，以 NDK 日志接口适配平台 ALOGE。检查 13 个导出函数及原厂库引用的 ion_* 符号。编译结果仅供 ABI 检查，不替换产品库。部署仍需正确的 Soong vendor 变体、链接命名空间和 SELinux 权限。
+
+## MSM 输出到 simpledrm
+
+[独立组件构建](../graphics/standalone/README.md)使用 PixelOS 17 对应的 minigbm、libdrm 和 DRM Composer 源码。Flame 专用检出会把 [flame-scanout.patch](flame-scanout.patch) 应用到 external/minigbm，限制 MSM 自动选择布局时可供 BO_USE_SCANOUT 使用的格式组合。即使分配器进程未读到 vendor.minigbm.debug，UBWC 也不应出现在这一类 RGB 显示缓冲区上。保留原有 nocompression 配置。显式 modifier 请求、外部导入、受保护缓冲和其他设备仍按各自接口处理。不得将压缩缓冲重新标记为线性。
+
+对应内核补丁在原生 XRGB8888 或 ARGB8888 的 simpledrm 目标上接受线性 ABGR8888 和 XBGR8888。行转换交换红蓝并写入不透明 alpha。此路径服务于引导帧缓冲，原生面板接管、刷新率切换和 GPU 到屏幕的端到端显示仍待验证。
