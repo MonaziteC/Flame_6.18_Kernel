@@ -1,0 +1,19 @@
+name: Flame Android DRM components
+on:
+  push:
+    branches: [develop]
+    paths: ['research/flame-integration/android-drm/**', '.github/workflows/flame-graphics.yml']
+permissions:
+  contents: read
+jobs:
+  graphics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch matching Android 17 graphics sources
+        run: bash research/flame-integration/android-drm/sources.sh "$RUNNER_TEMP/drm"
+      - name: Build DRM components
+        run: bash research/flame-integration/android-drm/build.sh "$RUNNER_TEMP/drm"
