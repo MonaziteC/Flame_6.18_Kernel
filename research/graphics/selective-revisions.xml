@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!-- Public floating project commits measured in run 51424082087. -->
+  <extend-project name="PixelOS-AOSP/android_build" path="build/make" revision="f201c9c3ec3184695f012df5ef79d79b04fe2d36" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_build_soong" path="build/soong" revision="aab938fb55b676d1f35408f5c3fd419384e05cdd" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_vendor_custom" path="vendor/custom" revision="b33a986edb013073b58e7612bf82f21a9f164fdf" upstream="refs/heads/seventeen" />
+  <extend-project name="LineageOS/android_hardware_qcom-caf_common" path="hardware/qcom-caf/common" revision="9ef87ff96333c013cd9376e43477685397e926f6" upstream="refs/heads/lineage-24.0" />
+  <extend-project name="PixelOS-AOSP/android_hardware_google_pixel" path="hardware/google/pixel" revision="697c4370a439248b35f8cbc17dde3974425b4fc2" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_hardware_google_pixel-sepolicy" path="hardware/google/pixel-sepolicy" revision="ef0ea0b5ce600712c586e880d6876eeba1f85cc7" upstream="refs/heads/seventeen" />
+  <extend-project name="LineageOS/android_hardware_qcom_sm8150_display" path="hardware/qcom/sm8150/display" revision="bcae019f82f572efbe44fa4b68fde26690bce3c3" upstream="refs/heads/lineage-24.0" />
+  <extend-project name="LineageOS/android_hardware_qcom_sm8150_gps" path="hardware/qcom/sm8150/gps" revision="c102ecaf661265a5bb4bab028c4dba8454016e1b" upstream="refs/heads/lineage-24.0" />
+  <extend-project name="LineageOS/android_hardware_qcom_wlan" path="hardware/qcom/wlan" revision="4110d72de3eaee4c1091ba17af8b52449acb62a6" upstream="refs/heads/lineage-24.0" />
+  <extend-project name="LineageOS/android_hardware_qcom_bootctrl" path="hardware/qcom-caf/bootctrl" revision="25092672e644459db328b43fd1c7c57cbff65c91" upstream="refs/heads/lineage-24.0-caf" />
+  <extend-project name="PixelOS-AOSP/android_system_chre" path="system/chre" revision="dc3929147750efdacc115da8356347d64f0e6305" upstream="refs/heads/seventeen" />
+  <extend-project name="LineageOS/android_vendor_qcom_opensource_display-commonsys-intf" path="vendor/qcom/opensource/commonsys-intf/display" revision="d5c4ba6c949d63981f898f76dc17eb9390a036f9" upstream="refs/heads/lineage-24.0" />
+  <extend-project name="LineageOS/android_vendor_qcom_opensource_data-ipa-cfg-mgr" path="vendor/qcom/opensource/data-ipa-cfg-mgr-legacy-um" revision="897e6561f4c16cc1ab0bf397e6c0a657a1ed6231" upstream="refs/heads/lineage-24.0-legacy-um" />
+  <extend-project name="LineageOS/android_vendor_qcom_opensource_display" path="vendor/qcom/opensource/display" revision="74a5c56b6229dbe518b43cf781e4c52e1a5ecb71" upstream="refs/heads/lineage-24.0" />
+  <extend-project name="PixelOS-AOSP/android_device_custom_sepolicy" path="device/custom/sepolicy" revision="b382bc468e5f44392c181913fa6e29ff9b3727b9" upstream="refs/heads/seventeen" />
+  <extend-project name="LineageOS/android_device_lineage_sepolicy" path="device/lineage/sepolicy" revision="d6071a6cf321eb14fbab96b9c2910ea5eccb5baa" upstream="refs/heads/lineage-24.0" />
+  <extend-project name="LineageOS/android_device_qcom_sepolicy" path="device/qcom/sepolicy-legacy-um" revision="0dc292afb397273bb56921753386be8b7d6b1b26" upstream="refs/heads/lineage-24.0-legacy-um" />
+  <extend-project name="PixelOS-AOSP/android_system_memory_libdmabufheap" path="system/memory/libdmabufheap" revision="57925b760460430b1424bf0fa4cb0ffe001b9cfd" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_system_core" path="system/core" revision="a2eb9b585295d0186a1df81f83feed6ab4b43b67" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_system_logging" path="system/logging" revision="e0f7d46a9dbe8525ef36e8428a9ead57e8722186" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_system_libfmq" path="system/libfmq" revision="a44984387afd59414e59c1d4bbb00f731c99dab0" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_system_libziparchive" path="system/libziparchive" revision="1dde1511787ad976a3bc296bfa2d704f91deca0f" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_frameworks_native" path="frameworks/native" revision="3e11c2b9ced2443c1a3cfd9d839a6449318e85e6" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_hardware_interfaces" path="hardware/interfaces" revision="557052f4f3c8bbf3175e4dc74d428a13f298ccc1" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_hardware_libhardware" path="hardware/libhardware" revision="60142e668356ae78ebd3b6d4af8b8e99524feee3" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_bionic" path="bionic" revision="5d705964bdc742639dd256871119209f1c65d688" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_system_sepolicy" path="system/sepolicy" revision="99c58a7cc9a44fe33c93808452d018e756d84753" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_external_avb" path="external/avb" revision="69257421834cfe692b0e248d51472f0feddaeaac" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_external_e2fsprogs" path="external/e2fsprogs" revision="fafbf466cbd35af4884f4ab178f8b0f8d8663494" upstream="refs/heads/seventeen" />
+  <extend-project name="PixelOS-AOSP/android_vendor_lineage" path="vendor/lineage" revision="3f73ef0b60af04cfd20cef3b2ab6c134d16df568" upstream="refs/heads/seventeen" />
+</manifest>

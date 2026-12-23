@@ -1,10 +1,16 @@
-# First-pass source selection, not a verified dependency closure.
-# Add only concrete missing project paths from ordinary Soong errors.
+# First-pass source selection. Bootstrap projects listed first.
+# Each additional dependency is a real project from the pinned manifest.
 build/make
 build/blueprint
 build/soong
 build/pesto
 build/release
+prebuilts/go/linux-x86
+external/golang-protobuf
+external/starlark-go
+external/pogreb
+prebuilts/bazel/common
+external/go-cmp
 device/google/coral
 vendor/google/flame
 vendor/custom
@@ -68,7 +74,6 @@ external/e2fsprogs
 external/erofs-utils
 external/f2fs-tools
 external/libcap-ng
-prebuilts/go/linux-x86
 prebuilts/build-tools
 prebuilts/clang/host/linux-x86
 prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.17-4.8
@@ -78,3 +83,22 @@ prebuilts/rust
 prebuilts/sdk
 vendor/lineage
 external/mesa3d
+vendor/pixel/clocks
+vendor/pixel/gms
+vendor/pixel/gsans
+vendor/pixel/launcher
+vendor/pixel/sounds
+vendor/pixel/themepicker
+packages/modules/adb
+tools/asuite
+frameworks/base
+frameworks/av
+system/media
+external/perfetto
+system/unwinding
+system/linkerconfig
+external/libffi
+external/zstd
+external/vulkan-headers
+external/SPIRV-Headers
+external/SPIRV-Tools

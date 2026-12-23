@@ -7,10 +7,13 @@ on:
       - '.github/workflows/flame-graphics-selective.yml'
       - 'research/graphics/selective_soong.sh'
       - 'research/graphics/selective-projects.txt'
+      - 'research/graphics/selective-revisions.xml'
+      - 'research/graphics/cache_public_objects.sh'
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: flame-graphics-selective
   cancel-in-progress: false
@@ -22,6 +25,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install official AOSP build prerequisites
         run: |
           sudo apt-get update -qq
@@ -31,6 +36,12 @@ jobs:
           chmod +x "$RUNNER_TEMP/flame-bin/repo"
           echo "$RUNNER_TEMP/flame-bin" >> "$GITHUB_PATH"
           df -Pm "$RUNNER_TEMP"
+      - name: Restore public immutable AOSP Git references
+        id: public-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/flame-public-git-cache
+          key: linux-flame-17-r1-public-git-objects-v1
       - name: Build selected public source modules under a measured disk budget
         shell: bash
         run: |
@@ -67,6 +78,27 @@ jobs:
           df -Pm "$RUNNER_TEMP" | tee -a "$log/resource.log"
           tail -n 120 "$log/build.log"
           exit "$status"
+      - name: Prepare bounded public source-reference cache
+        id: pack
+        if: always() && steps.public-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Respect the free cache budget even if the repository configured a
+          # higher paid limit. No cache if usage cannot be read.
+          usage=$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" --jq '.active_caches_size_in_bytes' 2>/dev/null) || { echo "Cache usage unavailable; skipping cache save."; exit 0; }
+          [[ "$usage" =~ ^[0-9]+$ ]] || exit 0
+          allowance=$((9000000000 - usage))
+          if (( allowance < 100000000 )); then echo "Free-budget reservation exhausted."; exit 0; fi
+          export CACHE_ALLOWANCE_BYTES="$allowance"
+          bash "$GITHUB_WORKSPACE/research/graphics/cache_public_objects.sh"
+      - name: Save reusable public Git references
+        if: always() && steps.pack.outputs.ready == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/flame-public-git-cache
+          key: linux-flame-17-r1-public-git-objects-v1
       - name: Preserve source selection and build evidence only
         uses: actions/upload-artifact@v4
         if: always()
