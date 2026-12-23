@@ -16,6 +16,16 @@ import java.util.concurrent.TimeUnit;
 
 public final class GpuCheck extends Instrumentation {
     private static native int runVulkan();
+    private static native int runBuffer();
+    private int bufferStatus(FrameActivity a) throws Exception {
+        ArrayBlockingQueue<Integer> result=new ArrayBlockingQueue<>(1);
+        a.surface.queueEvent(()->{
+            try { result.offer(runBuffer()); }
+            catch (LinkageError e) { result.offer(-2); }
+        });
+        Integer code=result.poll(45,TimeUnit.SECONDS);
+        return code==null ? -1 : code;
+    }
     @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
     private static boolean color(int got, int expected) {
         return Math.abs(Color.red(got)-Color.red(expected))<20 &&
@@ -47,7 +57,7 @@ public final class GpuCheck extends Instrumentation {
     }
     @Override public void onStart() {
         Bundle report=new Bundle();
-        boolean vk=false,gl=false;
+        boolean vk=false,gl=false,ahb=false;
         try {
             System.loadLibrary("flame_vk_check");
             int code=runVulkan();
@@ -62,9 +72,12 @@ public final class GpuCheck extends Instrumentation {
             check(a);
             gl=true;
             report.putString("gles_renderer",a.renderer);
+            int code=bufferStatus(a);
+            report.putInt("ahb_status",code);
+            ahb=code==0;
         } catch(Exception e) { report.putString("gles_error",e.toString()); }
         finally { if(a!=null) runOnMainSync(a::finish); }
         report.putInt("gles_verified_frames",gl?12:0);
-        finish(gl&&vk? -1:0,report);
+        finish(gl&&vk&&ahb? -1:0,report);
     }
 }

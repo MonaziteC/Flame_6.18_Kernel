@@ -71,7 +71,7 @@ jobs:
             "$shader" --target-env=vulkan1.0 -mfmt=c "grid.$stage" -o "grid_${stage}.h"
           done
           cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++"
-          "$cc" -std=c++17 -Wall -Wextra -Werror -Wno-missing-field-initializers -O2 -shared -fPIC -static-libstdc++ -Wl,--no-undefined vk_check.cpp -lvulkan -o "$RUNNER_TEMP/libflame_vk_check.so"
+          "$cc" -std=c++17 -Wall -Wextra -Werror -Wno-missing-field-initializers -O2 -shared -fPIC -static-libstdc++ -Wl,--no-undefined vk_check.cpp android_buffer.cpp -lvulkan -landroid -lEGL -lGLESv3 -o "$RUNNER_TEMP/libflame_vk_check.so"
           readelf -h "$RUNNER_TEMP/libflame_vk_check.so" | grep AArch64
       - name: Validate disposable unsigned instrumentation package layout
         run: |
