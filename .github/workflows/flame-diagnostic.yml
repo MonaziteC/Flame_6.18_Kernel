@@ -2,7 +2,7 @@ name: Flame internal ARM64 bring-up
 on:
   push:
     branches: [develop]
-    paths: ['research/flame-diagnostic/**', '.github/workflows/flame-diagnostic.yml']
+    paths: ['research/graphics/0001-*.patch', 'research/qsee-build/flame-ion.*', 'research/flame-diagnostic/**', '.github/workflows/flame-diagnostic.yml']
 permissions:
   contents: read
   actions: read
@@ -74,7 +74,11 @@ jobs:
           bash research/flame-security/image.sh
           grep -x CONFIG_CHR_DEV_SG=y phone-out/.config
           test -s phone-out/drivers/scsi/sg.o
-          for sym in flame_ufs_ioctl qseecom_ioctl citadel_ioctl drm_ioctl drm_open; do grep -w "$sym" phone-symbols; done
+          test -s phone-out/drivers/gpu/drm/sysfb/simpledrm.o
+          test -s phone-out/drivers/gpu/drm/drm_format_helper.o
+          grep -F 'sdev->formats[nformats++] = DRM_FORMAT_XBGR8888;' phone-src/drivers/gpu/drm/sysfb/simpledrm.c
+          grep -F 'sdev->formats[nformats++] = DRM_FORMAT_ABGR8888;' phone-src/drivers/gpu/drm/sysfb/simpledrm.c
+          for sym in flame_ufs_ioctl qseecom_ioctl citadel_ioctl drm_ioctl drm_open drm_fb_blit flame_ion_buffer; do grep -w "$sym" phone-symbols; done
       - name: Prepare tools
         run: |
           sudo apt-get update
