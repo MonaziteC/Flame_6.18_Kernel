@@ -7,7 +7,10 @@ done
 grep -nE 'property_|ALOG|android_log|minigbm.debug|compression' minigbm/{backend_mock,drv,drv_helpers,dma_heap}.c
 sed -n '237,301p' minigbm/msm.c
 grep -nE '#include|ALOG|TRACE' drm_hwcomposer/{utils/{fd.*,log.h},drm/DrmProperty.*}
-grep -nE 'driver|drm|gbm' minigbm/gbm_helpers.c | head -40 || true
+sed -n "38,100p;150,201p;301,325p" minigbm/msm.c
+grep -nE "get_combination|drv_create|drv_bo_create|drv_bo_get_|BO_USE_(RENDERING|SCANOUT|LINEAR)|drv_get_os_option" minigbm/drv.h
+grep -nE "drmGetVersion|drmIoctl|backend_msm|drv_get_os_option|compression" minigbm/drv.c
+grep -nE "#include" drm_hwcomposer/drm/DrmUnique.h
 mkdir -p bridge/cutils bridge/log
 cat > bridge/log/log.h <<'HEADER'
 #pragma once
@@ -37,10 +40,10 @@ HEADER
 ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
 bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 cc="$bin/aarch64-linux-android31-clang"
-flags=(-Ibridge -O2 -fPIC -D_GNU_SOURCE -Ilibdrm -Ilibdrm/include/drm -Wl,--no-undefined)
+flags=(-Ilibdrm/android -Ibridge -O2 -fPIC -D_GNU_SOURCE -Ilibdrm -Ilibdrm/include/drm -Wl,--no-undefined)
 "$cc" "${flags[@]}" -shared -DMAJOR_IN_SYSMACROS -DHAVE_VISIBILITY -DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1 \
     libdrm/xf86drm{,Mode,Hash,Random,SL}.c -Wl,-soname,libdrm.so -o libdrm.so -llog
-"$cc" "${flags[@]}" -shared -DDRV_MSM -DHAS_DMABUF_SYSTEM_HEAP -DQCOM_DISABLE_COMPRESSED_NV12 -Iminigbm minigbm/{backend_mock,drv,drv_helpers,drv_array_helpers,dma_heap,msm,dumb_driver,gbm,gbm_helpers,minigbm_helpers}.c \
+"$cc" "${flags[@]}" -shared -DDRV_MSM -DHAS_DMABUF_SYSTEM_HEAP -DQCOM_DISABLE_COMPRESSED_NV12 -Iminigbm minigbm/{amdgpu,backend_mock,drv,drv_helpers,drv_array_helpers,dma_heap,msm,dumb_driver,gbm,gbm_helpers,minigbm_helpers,i915,mediatek,rockchip,vc4,virtgpu,virtgpu_cross_domain,virtgpu_virgl,xe}.c \
     -L. -ldrm -llog -Wl,-soname,libgbm.so -o libgbm.so
 readelf -d libgbm.so | grep NEEDED
 
