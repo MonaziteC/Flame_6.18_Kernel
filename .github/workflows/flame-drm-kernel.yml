@@ -1,0 +1,44 @@
+name: Flame ACK display conversion
+on:
+  push:
+    branches: [develop]
+    paths: ['research/graphics/0001-*.patch', 'research/graphics/verify_kernel_patch.py', '.github/workflows/flame-drm-kernel.yml']
+permissions:
+  contents: read
+jobs:
+  display:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch exact ACK and verify display conversion patch
+        run: |
+          set -euo pipefail
+          rev=3dd93d5f1d922d5aa97103f2322c46b724c62e17
+          git init -q common
+          git -C common fetch --depth=1 https://android.googlesource.com/kernel/common "$rev"
+          git -C common checkout -q --detach FETCH_HEAD
+          test "$(git -C common rev-parse HEAD)" = "$rev"
+          python3 research/graphics/verify_kernel_patch.py common
+          git -C common apply "$PWD"/research/graphics/0001-*.patch
+          sudo apt-get update -qq
+          sudo apt-get install -y clang llvm lld flex bison libelf-dev libssl-dev bc qemu-system-x86
+      - name: Compile SimpleDRM and both conversion paths for arm64
+        working-directory: common
+        run: |
+          set -euo pipefail
+          make ARCH=arm64 LLVM=1 O=out-arm64 defconfig
+          scripts/config --file out-arm64/.config -e DRM -e DRM_SIMPLEDRM -e KUNIT -e DRM_KUNIT_TEST -e DRM_VKMS -d DEBUG_INFO_BTF
+          make ARCH=arm64 LLVM=1 O=out-arm64 olddefconfig
+          make ARCH=arm64 LLVM=1 O=out-arm64 -j"$(nproc)" drivers/gpu/drm/{sysfb/simpledrm,drm_format_helper,tests/drm_format_helper_test}.o
+          llvm-nm out-arm64/drivers/gpu/drm/tests/drm_format_helper_test.o | grep drm_test_fb_blit_abgr_to_opaque_rgb
+      - name: Execute DRM conversion tests in an x86 guest
+        working-directory: common
+        run: |
+          set -euo pipefail
+          printf '%s\n' CONFIG_KUNIT=y CONFIG_DRM=y CONFIG_DRM_VKMS=y CONFIG_DRM_KUNIT_TEST=y > "$RUNNER_TEMP/drm.config"
+          python3 tools/testing/kunit/kunit.py run --arch=x86_64 --kunitconfig="$RUNNER_TEMP/drm.config" \
+            --make_options=LLVM=1 --jobs="$(nproc)" --timeout=120 'drm_format_helper_test*' | tee "$RUNNER_TEMP/results"
+          grep -F drm_test_fb_blit_abgr_to_opaque_rgb "$RUNNER_TEMP/results"

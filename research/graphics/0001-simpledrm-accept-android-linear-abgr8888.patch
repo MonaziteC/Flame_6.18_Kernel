@@ -5,11 +5,11 @@
 
  	/* modesetting */
 -	u32 formats[DRM_SYSFB_PLANE_NFORMATS(1)];
-+	u32 formats[DRM_SYSFB_PLANE_NFORMATS(1) + 1];
++	u32 formats[DRM_SYSFB_PLANE_NFORMATS(1) + 2];
  	struct drm_plane primary_plane;
  	struct drm_crtc crtc;
  	struct drm_encoder encoder;
-@@ -760,8 +760,17 @@
+@@ -760,8 +760,19 @@
  	/* Primary plane */
 
  	nformats = drm_sysfb_build_fourcc_list(dev, &format->format, 1,
@@ -17,24 +17,27 @@
 +					       sdev->formats, DRM_SYSFB_PLANE_NFORMATS(1));
 
 +	/*
-+	 * Android's RGBA_8888 client target is ABGR8888 to DRM. The
++	 * Android RGBA and RGBX map to DRM ABGR and XBGR. The
 +	 * boot framebuffer is a single, opaque composited output: swap
 +	 * red/blue when copying linear buffers to a native RGB8888 sink.
 +	 * Nonlinear modifiers and formats without a conversion stay rejected.
 +	 */
-+	if (format->format == DRM_FORMAT_XRGB8888 || format->format == DRM_FORMAT_ARGB8888)
++	if (format->format == DRM_FORMAT_XRGB8888 || format->format == DRM_FORMAT_ARGB8888) {
 +		sdev->formats[nformats++] = DRM_FORMAT_ABGR8888;
++		sdev->formats[nformats++] = DRM_FORMAT_XBGR8888;
++	}
 +
  	primary_plane = &sdev->primary_plane;
  	ret = drm_universal_plane_init(dev, primary_plane, 0, &simpledrm_primary_plane_funcs,
  				       sdev->formats, nformats,
 --- a/drivers/gpu/drm/drm_format_helper.c
 +++ b/drivers/gpu/drm/drm_format_helper.c
-@@ -1247,6 +1247,15 @@
+@@ -1247,6 +1247,16 @@
  			drm_fb_xrgb8888_to_rgb332(dst, dst_pitch, src, fb, clip, state);
  			return 0;
  		}
-+	} else if (fb_format == DRM_FORMAT_ABGR8888 &&
++	} else if ((fb_format == DRM_FORMAT_ABGR8888 ||
++		    fb_format == DRM_FORMAT_XBGR8888) &&
 +		   (dst_format == DRM_FORMAT_XRGB8888 || dst_format == DRM_FORMAT_ARGB8888)) {
 +		/*
 +		 * Swapping red and blue is its own inverse. Use the same
@@ -48,7 +51,7 @@
  	drm_warn_once(fb->dev, "No conversion helper from %p4cc to %p4cc found.\n",
 --- a/drivers/gpu/drm/tests/drm_format_helper_test.c
 +++ b/drivers/gpu/drm/tests/drm_format_helper_test.c
-@@ -1212,6 +1212,39 @@
+@@ -1212,6 +1212,43 @@
  	KUNIT_EXPECT_MEMEQ(test, buf, result->expected, dst_size);
  }
 
@@ -68,27 +71,31 @@
 +	};
 +	const unsigned int pitch = 12;
 +	const struct drm_rect clip = DRM_RECT_INIT(1, 0, 2, 2);
-+	const struct drm_framebuffer fb = {
++	struct drm_framebuffer fb = {
 +		.format = drm_format_info(DRM_FORMAT_ABGR8888),
 +		.pitches = {16, 0, 0},
 +	};
 +	struct iosys_map src = IOSYS_MAP_INIT_VADDR(input);
 +	struct iosys_map dst = IOSYS_MAP_INIT_VADDR(output);
 +	const u32 formats[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 };
-+	int i;
++	const u32 inputs[] = { DRM_FORMAT_ABGR8888, DRM_FORMAT_XBGR8888 };
++	int i, j;
 +
-+	for (i = 0; i < ARRAY_SIZE(formats); i++) {
-+		memset(output, 0, sizeof(output));
-+		KUNIT_ASSERT_EQ(test, drm_fb_blit(&dst, &pitch, formats[i], &src, &fb,
-+						  &clip, &fmtcnv_state), 0);
-+		KUNIT_EXPECT_MEMEQ(test, output, expected, sizeof(output));
++	for (j = 0; j < ARRAY_SIZE(inputs); j++) {
++		fb.format = drm_format_info(inputs[j]);
++		for (i = 0; i < ARRAY_SIZE(formats); i++) {
++			memset(output, 0, sizeof(output));
++			KUNIT_ASSERT_EQ(test, drm_fb_blit(&dst, &pitch, formats[i], &src,
++							  &fb, &clip, &fmtcnv_state), 0);
++			KUNIT_EXPECT_MEMEQ(test, output, expected, sizeof(output));
++		}
 +	}
 +}
 +
  static void drm_test_fb_xrgb8888_to_xbgr8888(struct kunit *test)
  {
  	const struct convert_xrgb8888_case *params = test->param_value;
-@@ -1723,6 +1756,7 @@
+@@ -1723,6 +1760,7 @@
  	KUNIT_CASE_PARAM(drm_test_fb_swab, convert_xrgb8888_gen_params),
  	KUNIT_CASE_PARAM(drm_test_fb_xrgb8888_to_xbgr8888, convert_xrgb8888_gen_params),
  	KUNIT_CASE_PARAM(drm_test_fb_xrgb8888_to_abgr8888, convert_xrgb8888_gen_params),
