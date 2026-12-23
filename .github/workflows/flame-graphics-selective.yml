@@ -16,7 +16,7 @@ permissions:
   actions: read
 concurrency:
   group: flame-graphics-selective
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[restart-selective-ci]') }}
 
 jobs:
   graphics:
@@ -27,7 +27,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Record job and evidence budget
+        run: |
+          mkdir -p "$RUNNER_TEMP/flame-selective-logs"
+          date +%s > "$RUNNER_TEMP/flame-selective-logs/job-start"
+          echo "Work phases stop at 75 minutes; 15 minutes reserved for logs and normal runner cleanup." | tee "$RUNNER_TEMP/flame-selective-logs/resource.log"
+          df -Pm "$RUNNER_TEMP"
       - name: Install official AOSP build prerequisites
+        timeout-minutes: 10
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends git-core git-lfs gnupg flex bison build-essential zip curl zlib1g-dev libc6-dev-i386 x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig
@@ -35,73 +42,144 @@ jobs:
           curl -fsSL --retry 3 https://storage.googleapis.com/git-repo-downloads/repo > "$RUNNER_TEMP/flame-bin/repo"
           chmod +x "$RUNNER_TEMP/flame-bin/repo"
           echo "$RUNNER_TEMP/flame-bin" >> "$GITHUB_PATH"
-          df -Pm "$RUNNER_TEMP"
-      - name: Restore public immutable AOSP Git references
-        id: public-cache
+      - name: Initialize Repo and public source manifest
+        run: bash research/graphics/selective_soong.sh init
+      - name: Sync native Go bootstrap dependencies
+        run: bash research/graphics/selective_soong.sh sync-bootstrap
+      - name: Compile four normal Soong native bootstrap tools
+        run: bash research/graphics/selective_soong.sh bootstrap
+      - name: Preserve Go bootstrap logs and source evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 3
+        with:
+          name: flame-selective-bootstrap-logs
+          path: ${{ runner.temp }}/flame-selective-logs
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Restore any existing compatible combined public Git reference
+        id: legacy_cache
         uses: actions/cache/restore@v4
+        timeout-minutes: 10
         with:
           path: ${{ runner.temp }}/flame-public-git-cache
           key: linux-flame-17-r1-public-git-objects-v1
-      - name: Build selected public source modules under a measured disk budget
-        shell: bash
-        run: |
-          set -euo pipefail
-          log="$RUNNER_TEMP/flame-selective-logs"
-          mkdir -p "$log"
-          initial=$(df -Pm "$RUNNER_TEMP" | awk 'END {print $4}')
-          reserve=4096
-          if (( initial <= reserve )); then
-            echo "Insufficient free disk before source sync: ${initial} MiB" | tee "$log/resource.log"
-            exit 75
-          fi
-          budget=$((initial-reserve))
-          echo "Initial free MiB=$initial; requested maximum workspace growth MiB=$budget; reserved free MiB=$reserve" | tee "$log/resource.log"
-          setsid bash -c 'set -o pipefail; bash "$1" 2>&1 | tee "$2"' _ "$GITHUB_WORKSPACE/research/graphics/selective_soong.sh" "$log/build.log" &
-          pid=$!
-          # Poll actual free capacity, keep space for runner and logs. Terminate
-          # the isolated child process group before natural disk exhaustion.
-          while kill -0 "$pid" 2>/dev/null; do
-            free=$(df -Pm "$RUNNER_TEMP" | awk 'END {print $4}')
-            if (( free <= reserve )); then
-              echo "Disk guard reached: ${free} MiB free. Stopping source/build job." | tee -a "$log/resource.log"
-              kill -TERM -- "-$pid" 2>/dev/null || true
-              sleep 2
-              kill -KILL -- "-$pid" 2>/dev/null || true
-              wait "$pid" || true
-              tail -n 80 "$log/build.log"
-              exit 75
-            fi
-            sleep 2
-          done
-          status=0
-          wait "$pid" || status=$?
-          df -Pm "$RUNNER_TEMP" | tee -a "$log/resource.log"
-          tail -n 120 "$log/build.log"
-          exit "$status"
-      - name: Prepare bounded public source-reference cache
-        id: pack
-        if: always() && steps.public-cache.outputs.cache-hit != 'true'
+      - name: Check which exact references were restored
+        id: legacy_refs
+        run: bash research/graphics/cache_public_objects.sh check
+      - name: Restore exact public clang Git reference if absent
+        if: steps.legacy_refs.outputs.clang != 'true'
+        uses: actions/cache/restore@v4
+        timeout-minutes: 8
+        with:
+          path: ${{ runner.temp }}/flame-public-git-cache/platform/prebuilts/clang/host/linux-x86.git
+          key: linux-flame-public-clang-29182889399818f97baa65ea238c80e8117981eb-v2
+      - name: Restore exact public rust Git reference if absent
+        if: steps.legacy_refs.outputs.rust != 'true'
+        uses: actions/cache/restore@v4
+        timeout-minutes: 8
+        with:
+          path: ${{ runner.temp }}/flame-public-git-cache/platform/prebuilts/rust-toolchain/linux-x86.git
+          key: linux-flame-public-rust-fa2b1777b1f5c0471bb54ad4026feb1f6e94ea70-v2
+      - name: Restore exact public sdk Git reference if absent
+        if: steps.legacy_refs.outputs.sdk != 'true'
+        uses: actions/cache/restore@v4
+        timeout-minutes: 8
+        with:
+          path: ${{ runner.temp }}/flame-public-git-cache/platform/prebuilts/sdk.git
+          key: linux-flame-public-sdk-0f07e8d60ab0aba46129e427101f96ba459a95c1-v2
+      - name: Verify all restored immutable object references
+        run: bash research/graphics/cache_public_objects.sh check
+      - name: Sync pinned Clang toolchain
+        id: sync_clang
+        run: bash research/graphics/selective_soong.sh sync-clang
+      - name: Stage bounded public clang reference immediately
+        id: pack_clang
+        if: always() && steps.sync_clang.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # Respect the free cache budget even if the repository configured a
-          # higher paid limit. No cache if usage cannot be read.
-          usage=$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" --jq '.active_caches_size_in_bytes' 2>/dev/null) || { echo "Cache usage unavailable; skipping cache save."; exit 0; }
-          [[ "$usage" =~ ^[0-9]+$ ]] || exit 0
-          allowance=$((9000000000 - usage))
-          if (( allowance < 100000000 )); then echo "Free-budget reservation exhausted."; exit 0; fi
-          export CACHE_ALLOWANCE_BYTES="$allowance"
-          bash "$GITHUB_WORKSPACE/research/graphics/cache_public_objects.sh"
-      - name: Save reusable public Git references
-        if: always() && steps.pack.outputs.ready == 'true'
+        run: bash research/graphics/cache_public_objects.sh prepare clang
+      - name: Save exact public clang reference
+        if: always() && steps.pack_clang.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 8
         uses: actions/cache/save@v4
         with:
-          path: ${{ runner.temp }}/flame-public-git-cache
-          key: linux-flame-17-r1-public-git-objects-v1
-      - name: Preserve source selection and build evidence only
-        uses: actions/upload-artifact@v4
+          path: ${{ runner.temp }}/flame-public-git-cache/platform/prebuilts/clang/host/linux-x86.git
+          key: linux-flame-public-clang-29182889399818f97baa65ea238c80e8117981eb-v2
+      - name: Sync pinned Rust toolchain
+        id: sync_rust
+        run: bash research/graphics/selective_soong.sh sync-rust
+      - name: Stage bounded public rust reference immediately
+        id: pack_rust
+        if: always() && steps.sync_rust.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash research/graphics/cache_public_objects.sh prepare rust
+      - name: Save exact public rust reference
+        if: always() && steps.pack_rust.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 8
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/flame-public-git-cache/platform/prebuilts/rust-toolchain/linux-x86.git
+          key: linux-flame-public-rust-fa2b1777b1f5c0471bb54ad4026feb1f6e94ea70-v2
+      - name: Sync pinned Android SDK sources
+        id: sync_sdk
+        run: bash research/graphics/selective_soong.sh sync-sdk
+      - name: Stage bounded public sdk reference immediately
+        id: pack_sdk
+        if: always() && steps.sync_sdk.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash research/graphics/cache_public_objects.sh prepare sdk
+      - name: Save exact public sdk reference
+        if: always() && steps.pack_sdk.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 8
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/flame-public-git-cache/platform/prebuilts/sdk.git
+          key: linux-flame-public-sdk-0f07e8d60ab0aba46129e427101f96ba459a95c1-v2
+      - name: Sync other required host tools
+        run: bash research/graphics/selective_soong.sh sync-host-tools
+      - name: Preserve toolchain and public cache checkpoint evidence
         if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 3
+        with:
+          name: flame-selective-toolchain-logs
+          path: ${{ runner.temp }}/flame-selective-logs
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Sync Flame device and hardware source projects
+        run: bash research/graphics/selective_soong.sh sync-device
+      - name: Sync Android frameworks source projects
+        run: bash research/graphics/selective_soong.sh sync-frameworks
+      - name: Sync other mandatory Pixel vendor source projects
+        run: bash research/graphics/selective_soong.sh sync-pixel-vendor
+      - name: Sync required Pixel GMS product source project
+        run: bash research/graphics/selective_soong.sh sync-gms
+      - name: Sync remaining public platform and graphics dependencies
+        run: bash research/graphics/selective_soong.sh sync-platform
+      - name: Apply only graphics build config and resolve standard PixelOS target
+        run: bash research/graphics/selective_soong.sh configure
+      - name: Validate complete selected Soong build graph
+        run: bash research/graphics/selective_soong.sh graph
+      - name: Build real Allocator and Mapper modules
+        run: bash research/graphics/selective_soong.sh allocator-mapper
+      - name: Build real DRM Composer APEX module
+        run: bash research/graphics/selective_soong.sh composer
+      - name: Preserve final public selected source and build evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 3
         with:
           name: flame-selective-graphics-logs
           path: ${{ runner.temp }}/flame-selective-logs
