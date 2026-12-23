@@ -1,15 +1,15 @@
 # Flame 集成研发记录
 
-遵循[研发与交付指南](../../DEVELOPMENT.md)。这里的源码检查不生成用户镜像。V29 真机结果尚未收到。V28 的 simpledrm TEST_ONLY 成功，qseecomd 仍退出，原厂合成器出现 SIGSEGV，未观测到 Zygote 或桌面。
+遵循[研发与交付指南](../../DEVELOPMENT.md)。这里的源码检查不生成用户镜像。见下方 V29 真机基线。
 
 ## PixelOS 图形产品补丁
 
-[flame-drm.patch](flame-drm.patch) 对应 [PixelOS floral 设备树 938cd7d](https://github.com/its-hecker/pixelos_android_device_google_coral/tree/938cd7d973142fa13514e3b763a2c1bb7267bbfd)，仅用于独立的 custom_flame 研发检出。补丁联动产品包、板级 Mesa 选项、图形属性、HAL 清单和 init。保留原生监听器与 StrongBox 等待。旧的 RAM 诊断流程会注入原厂 HWC 启动命令，不能用于验证替代图形产品。
+[flame-drm.patch](flame-drm.patch) 对应 [PixelOS floral 设备树 938cd7d](https://github.com/its-hecker/pixelos_android_device_google_coral/tree/938cd7d973142fa13514e3b763a2c1bb7267bbfd)，仅用于独立的 custom_flame 研发检出。补丁联动产品包、板级 Mesa 选项、图形属性、HAL 清单和 init。保留原生监听器与 StrongBox 等待。内部 RAM 启动流程已停止额外注入旧 QTI 服务。实际服务仍取决于安装的产品镜像。
 
 从本仓库根目录执行以下源码检查。ANDROID_TOP 指向匹配的完整 PixelOS 工作区。检查脚本在临时副本中操作。
 
 ```sh
-python3 research/flame-integration/check_profile.py "$ANDROID_TOP/device/google/coral"
+python3 research/flame-integration/check_profile.py "$ANDROID_TOP/device/google/coral" "$ANDROID_TOP/vendor/google/flame"
 ```
 
 在专用研发检出应用补丁，使用匹配的产品构建流程编译完整系统。按[图形集成记录](../graphics/README.md)检查实际模块名、Mesa 构建变量、DRM composer APEX、VINTF 片段、签名和链接依赖。必须核对私有 QTI 显示客户端、旧 vendor blobs 和双 DRM 设备选择，验证 MSM 渲染至 simpledrm 的线性缓冲与栅栏路径。缺少完整产品构建时以上均未证实。用已有的 audit_flame_graphics.py 检查解包后的 PRODUCT_OUT。
@@ -26,3 +26,12 @@ python3 research/flame-integration/review.py "$PRIVATE_RUN/report.json"
 ```
 
 PRIVATE_RUN 为仓库外私有目录。填写同一构建的提交、构建标识、实际部署的五类产物和重启前后两次独立启动的 UUID、每项观察、结论、相对文件路径与 SHA-256。合并镜像应记录解包后的对应组件。检查程序核对完整性与文件摘要，不能鉴定真机来源、验证日志内容或代替审核者判断。不得将测试夹具、空白报告或内部诊断结果用于放行。未经人工核实保持未交付。
+
+## V29 真机基线与内部修正
+
+诊断源码 a0ffe8df654e13e07b020e226634ebd0222aa166，flame RAM 启动，174 帧，末帧 179 秒。日志没有提供可独立核对的系统指纹、构建提交或整套产物摘要，不用于正式验收。
+
+- SSD 打开成功，qseecomd 仅记录一次启动，进入 late-fs。第 39 秒观测到 wait_for_strongbox，未见退出。默认 Keymaster 累计启动 35 次，末次退出标记为 SIGABRT。未观测到 Zygote 或 system_server。不能仅凭等待程序名判定 Titan M 故障。
+- qseecomd 打开 /dev/qseecom 返回 EACCES，字符设备权限检查失败，驱动 open 计数为零。wake_lock 也返回 EACCES。未证明 Keymaster 的崩溃由此引起。仅给原厂 qseecomd 服务补充 wakelock 和设备规则已有的 drmrpc 组。Android 冷启动按 ueventd 规则创建字符节点，去除早期 root-only 占位。保留安装的节点权限和 SELinux 策略。需验证守护进程降权后的实际组、驱动 open/ioctl 和默认 Keymaster 的独立错误。
+- show=6、showerr=0、restoreerr=0。CPU 色条提交、栅栏、原画面恢复成功，视频输出未获目视确认。HWC 收到 SIGSEGV，SurfaceFlinger 收到 SIGKILL。
+- [vendor 配套补丁](flame-vendor-drm.patch) 适用于 [flame vendor 8f1ff4f](https://github.com/its-hecker/pixelos-flame-vendor/tree/8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4)。在独立研发检出配合上方设备树补丁使用。仅去掉 14 个旧图形入口和关联包的显式选择，保留 QSEECom、Keymaster、Citadel 和共用库。尚需完整产品构建确认传递依赖与运行时图形设备选择。

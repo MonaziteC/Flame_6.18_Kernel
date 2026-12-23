@@ -2,7 +2,7 @@
 
 Google Pixel 4（flame，SM8150）上的 PixelOS 17 内核移植实验。目标是保留 Android 用户空间，从厂商 4.14 迁移到 [Android Common Kernel 6.18](https://android.googlesource.com/kernel/common/+/refs/heads/android17-6.18/)。
 
-**尚未通过真机桌面验收。** V28 真机已通过 simpledrm 的 ABGR8888 原子配置预检，安全服务和 Android 图形栈仍有阻塞。V29 是诊断构建。Pixel 4 XL（coral）不在测试范围内。
+**尚未通过真机桌面验收。** V29 真机记录到 SSD 打开、qseecomd 持续运行，以及 simpledrm 提交、栅栏和恢复成功。默认 Keymaster 与原厂 HWC 仍崩溃。Pixel 4 XL（coral）不在测试范围内。
 
 **[研发与交付指南](DEVELOPMENT.md)** · [产品集成与验收工具](research/flame-integration/README.md)
 

@@ -34,7 +34,10 @@ jobs:
           dst="$RUNNER_TEMP/coral"
           mkdir -p "$dst/init"
           url=https://raw.githubusercontent.com/its-hecker/pixelos_android_device_google_coral/938cd7d973142fa13514e3b763a2c1bb7267bbfd
-          for p in device-common.mk BoardConfig-common.mk vendor.prop manifest.xml init/init.hardware.rc; do
+          for p in device-common.mk BoardConfig-common.mk vendor.prop manifest.xml init/init.hardware.rc init/ueventd.rc; do
             curl -fsSL --retry 3 "$url/$p" -o "$dst/$p"
           done
-          python3 research/flame-integration/check_profile.py "$dst"
+          vendor="$RUNNER_TEMP/flame-vendor"
+          mkdir -p "$vendor"
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/its-hecker/pixelos-flame-vendor/8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4/flame-vendor.mk -o "$vendor/flame-vendor.mk"
+          python3 research/flame-integration/check_profile.py "$dst" "$vendor"

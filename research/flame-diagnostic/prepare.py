@@ -66,7 +66,7 @@ def change_once(s, old, new):
     assert s.count(old) == 1, old
     return s.replace(old, new)
 s=change_once(s, r'if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n")){wait++;continue;}',
-                  r'if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n")){wait++;REQUIRE(fputs("    start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n",out)>=0);}')
+                  r'if(!strcmp(p,"wait_for_prop vendor.sys.listeners.registered true\n")){wait++;}')
 s=change_once(s, r'if(!strcmp(p,"write /dev/ipa 1\n")){ipa++;continue;}',
                   r'if(!strcmp(p,"write /dev/ipa 1\n"))ipa+=wait==1 ? 1 : 2;')
 s=change_once(s, r'    REQUIRE(fputs("\non property:vendor.sys.listeners.registered=true\n    write /dev/ipa 1\n",out)>=0);' + '\n', '')
@@ -74,33 +74,18 @@ needle='        REQUIRE(fputs(line,out)>=0);'
 s=change_once(s, needle,r'''        if(!strcmp(p,"start vendor.qseecomd\n")){
             REQUIRE(fputs("    wait /dev/block/bootdevice/by-name/ssd 2\n    mkdir /mnt/vendor/persist/data 0700 system system\n    mkdir /mnt/vendor/persist/secnvm 0770 system system\n",out)>=0);
         }
-        if(!strcmp(p,"start surfaceflinger\n")){
-            REQUIRE(fputs("    start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n",out)>=0);
-        }
 '''+needle)
 # Only change an exact root-only group inside the vendor daemon stanza.
 s=change_once(s,'    char line[4096],color[4][512];','    int in_qsee=0;\n    char line[4096],color[4][512];')
 s=change_once(s,needle,r'''        if(p==line && *p!='#' && *p!='\n')
             in_qsee=!strcmp(p,"service vendor.qseecomd /vendor/bin/qseecomd\n");
         if(in_qsee && p!=line && !strcmp(p,"group root\n")){
-            REQUIRE(fputs("    group root wakelock\n",out)>=0);
+            REQUIRE(fputs("    group root wakelock drmrpc\n",out)>=0);
             continue;
         }
 '''+needle)
-# Derive node numbers only from the original devtmpfs. Android ueventd
-# still assigns the installed SELinux contexts and final file modes.
-s=change_once(s,'    node("dev/console",5,1,0600);',r'''    node("dev/console",5,1,0600);
-    {
-        const char *const seed[]={"/dev/qseecom","/dev/ion"};
-        unsigned present=0,created=0;
-        for(unsigned i=0;i<2;i++){
-            struct stat source;
-            if(lstat(seed[i],&source)||!S_ISCHR(source.st_mode)||!major(source.st_rdev))continue;
-            present|=1U<<i;
-            if(!mknod(seed[i]+1,S_IFCHR|0600,source.st_rdev))created|=1U<<i;
-        }
-        dprintf(journal,"<5>FL27NODE %u %u\n",present,created);
-    }''')
+# Let Android coldboot create and label both nodes with the installed
+# ueventd rules. An early 0600 inode can leave the service group out.
 p.write_text(s)
 
 p=Path('probe/fixture.py')
@@ -114,11 +99,12 @@ s=p.read_text()
 s=change_once(s,'strstr(buf,"wait_for_prop")','strstr(buf,"wait_for_prop vendor.display.")')
 s=change_once(s,r'!strstr(buf,"on property:vendor.sys.listeners.registered=true\n    write /dev/ipa 1")',
               r'''!strstr(buf,"on init\n    wait /dev/block/bootdevice/by-name/ssd 2\n    mkdir /mnt/vendor/persist/data 0700 system system\n    mkdir /mnt/vendor/persist/secnvm 0770 system system\n    start vendor.qseecomd\n    start keymaster-4-0\n    start vendor.citadeld\n    start vendor.keymaster-4-1-citadel\n")||
-       !strstr(buf,"on post-fs\n    start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n    wait_for_prop vendor.sys.listeners.registered true\n    write /dev/ipa 1\n")||
+       !strstr(buf,"on post-fs\n    wait_for_prop vendor.sys.listeners.registered true\n    write /dev/ipa 1\n")||
        strstr(buf,"on property:vendor.sys.listeners.registered=true")||
        strstr(buf,"setprop vendor.sys.listeners.registered")''')
-p.write_text(change_once(s,'!strstr(buf,"restart_period 60")',r'''!strstr(buf,"restart_period 15\n    class core\n    user root\n    group root wakelock\nservice vendor.fixture /vendor/bin/fixture\n    group root\n")||
-       !strstr(buf,"start vendor.qti.hardware.display.allocator\n    start vendor.hwcomposer-2-4\n    start surfaceflinger\n")'''))
+p.write_text(change_once(s,'!strstr(buf,"restart_period 60")',r'''!strstr(buf,"restart_period 15\n    class core\n    user root\n    group root wakelock drmrpc\nservice vendor.fixture /vendor/bin/fixture\n    group root\n")||
+       strstr(buf,"vendor.hwcomposer-2-4")||strstr(buf,"vendor.qti.hardware.display.allocator")||
+       !strstr(buf,"start surfaceflinger\n")'''))
 
 # Match the phone's printk.devkmsg=on in the disposable VM. Otherwise
 # /dev/kmsg drops the PID1 exec marker after a burst of early messages.

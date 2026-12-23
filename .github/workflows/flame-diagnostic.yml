@@ -1,4 +1,4 @@
-name: Flame V29 CDC diagnostics
+name: Flame internal ARM64 bring-up
 on:
   push:
     branches: [develop]
@@ -107,13 +107,13 @@ jobs:
           key: ${{ steps.restore.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-V29-Image-engineering
+          name: Flame-internal-${{ github.run_id }}-Image-engineering
           path: artifacts/
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: Flame-V29-RAM-engineering
+          name: Flame-internal-${{ github.run_id }}-RAM-engineering
           path: kit/
           if-no-files-found: error
           retention-days: 7

@@ -19,6 +19,29 @@ def hals(path):
     return {e.findtext('name'):ET.tostring(e,encoding='unicode').strip()
             for e in ET.parse(path).findall('hal')}
 
+def check_vendor(src, tmp):
+    name='flame-vendor.mk'
+    before=(src/name).read_text()
+    shutil.copyfile(src/name,tmp/name)
+    patch=Path(__file__).resolve().with_name('flame-vendor-drm.patch')
+    subprocess.run(['git','apply','--check',str(patch)],cwd=tmp,check=True)
+    subprocess.run(['git','apply',str(patch)],cwd=tmp,check=True)
+    after=(tmp/name).read_text()
+    def modules(mk):
+        return {line.strip().rstrip(chr(92)).strip() for line in mk.splitlines()
+                if line.startswith('    ')}
+    removed={'eglSubDriverAndroid','libEGL_adreno','libGLESv1_CM_adreno',
+             'libGLESv2_adreno','libq3dtools_adreno','vulkan.adreno',
+             'adreno_graphics_driver','gpu_profiling_vulkan_layer'}
+    removed.update('vendor_'+lib+'_'+name+'_so' for lib in ('lib','lib64')
+                   for name in ('libEGL_adreno','libGLESv2_adreno','libq3dtools_adreno'))
+    require(modules(before)-modules(after)==removed,'unexpected vendor package removal')
+    require(not modules(after)&removed and not modules(after)-modules(before),'vendor drift')
+    require(security(before)==security(after),'security package changes')
+    for k in ('libQSEEComAPI','qseecomd','libqtikeymaster4','libadreno_utils'):
+        require(k in modules(after),k)
+    print('Vendor package delta checked. Transitive ELF dependencies still need product audit.')
+
 def check(src, tmp):
     for name in ['device-common.mk','BoardConfig-common.mk','vendor.prop','manifest.xml','init/init.hardware.rc']:
         (tmp/name).parent.mkdir(exist_ok=True)
@@ -31,6 +54,11 @@ def check(src, tmp):
     require(before and before==security(rc),'security actions changed')
     for token in ['vendor.hwcomposer-2-4','vendor.qti.hardware.display.allocator','native_display_primaries_ready']:
         require(token not in rc,token)
+    rule=[x.split() for x in (src/'init/ueventd.rc').read_text().splitlines()
+          if x.split()[:1]==['/dev/qseecom']]
+    require(rule==[['/dev/qseecom','0660','system','drmrpc']],'unexpected qseecom node contract')
+    group='    group root wakelock drmrpc'
+    require(rc.count(group)==1 and 'service vendor.qseecomd /vendor/bin/qseecomd\n    class core\n    user root\n'+group+'\n' in rc,'daemon group scope')
     old=hals(src/'manifest.xml')
     new=hals(tmp/'manifest.xml')
     removed={'android.hardware.graphics.'+i for i in ('allocator','mapper','composer')}
@@ -45,3 +73,5 @@ def check(src, tmp):
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(sys.argv[1]),Path(tmp))
+        if len(sys.argv)>2:
+            check_vendor(Path(sys.argv[2]),Path(tmp))

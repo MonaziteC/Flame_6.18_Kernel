@@ -56,7 +56,8 @@ static void flame_sec_observe(struct flame_sec_events *s, const char *line)
             const char *p = ended + sizeof("Service '") - 1;
             if (!strncmp(p, name, len) && p[len] == '\'' &&
                 (strstr(p + len + 1, "exited with status ") ||
-                 strstr(p + len + 1, "received signal ")))
+                 strstr(p + len + 1, "received signal ") ||
+                 strstr(p + len + 1, "received SIG")))
                 flame_sec_inc(&s->endings[i]);
         }
     }

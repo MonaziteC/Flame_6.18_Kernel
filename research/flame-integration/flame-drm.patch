@@ -184,6 +184,13 @@
 -    start vendor.qti.hardware.display.allocator
  
      # Wait for keymaster HALs (TEE and StrongBox)
+@@ -576,5 +566,5 @@
+     class core
+     user root
+-    group root
++    group root wakelock drmrpc
+ 
+ service vendor.thermal-engine /vendor/bin/thermal-engine -c /vendor/etc/thermal-engine-${ro.hardware}-${vendor.thermal.mode:-normal}_mode.conf
 @@ -699,10 +689,4 @@
      write /sys/module/subsystem_restart/parameters/enable_ramdumps 0
  

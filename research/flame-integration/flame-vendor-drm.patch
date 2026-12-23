@@ -1,0 +1,36 @@
+--- a/flame-vendor.mk
++++ b/flame-vendor.mk
+@@ -930,9 +930,4 @@
+     com.qualcomm.qti.uceservice@2.2 \
+     com.qualcomm.qti.uceservice@2.3 \
+-    eglSubDriverAndroid \
+-    libEGL_adreno \
+-    libGLESv1_CM_adreno \
+-    libGLESv2_adreno \
+-    libq3dtools_adreno \
+     libq3dtools_esx \
+     android.hardware.bluetooth@1.0-impl-qti \
+@@ -943,5 +938,4 @@
+     vendor.qti.hardware.qseecom@1.0-impl \
+     vendor.qti.hardware.qteeconnector@1.0-impl \
+-    vulkan.adreno \
+     lib-imscmservice \
+     lib-imsdpl \
+@@ -1458,6 +1452,4 @@
+     IWlanService \
+     TimeService \
+-    adreno_graphics_driver \
+-    gpu_profiling_vulkan_layer \
+     com.google.android.camera.experimental2019 \
+     android.hardware.camera.provider@2.7-service-google.xml \
+@@ -1541,10 +1533,2 @@
+     time_daemon \
+     xtra-daemon
+-
+-PRODUCT_PACKAGES += \
+-    vendor_lib_libEGL_adreno_so \
+-    vendor_lib_libGLESv2_adreno_so \
+-    vendor_lib_libq3dtools_adreno_so \
+-    vendor_lib64_libEGL_adreno_so \
+-    vendor_lib64_libGLESv2_adreno_so \
+-    vendor_lib64_libq3dtools_adreno_so

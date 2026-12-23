@@ -26,6 +26,9 @@ int main(void)
     assert(s.endings[0] == 1 && s.endings[1] == 0 && s.endings[2] == 1);
     assert(s.unknown[0] == 0 && s.unknown[1] == 1 && s.unknown[2] == 0);
     assert(s.default_refs == 1 && s.strongbox_refs == 1);
+    flame_sec_observe(&s, "init: Service 'keymaster-4-0' (pid 471) received SIGABRT");
+    flame_sec_observe(&s, "init: Service 'keymaster-4-0-test' (pid 471) received SIGABRT");
+    assert(s.endings[1] == 1);
     s.starts[0] = ~0U;
     flame_sec_observe(&s, "init: starting service 'vendor.qseecomd'...");
     assert(s.starts[0] == ~0U);
