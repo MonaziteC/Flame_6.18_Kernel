@@ -26,11 +26,13 @@ jobs:
           set -euo pipefail
           dst="$RUNNER_TEMP/ion"
           mkdir -p "$dst/include_legacy/ion" "$dst/kernel-headers/linux"
-          url=https://raw.githubusercontent.com/LineageOS/android_system_memory_libion/abd899da1a42064c66067bc84f427bf27edd81f9
+          url=https://raw.githubusercontent.com/PixelOS-AOSP/android_system_memory_libion/abd899da1a42064c66067bc84f427bf27edd81f9
           for p in Android.bp ion_legacy.c include_legacy/ion/ion.h kernel-headers/linux/ion.h kernel-headers/linux/ion_4.19.h; do
             curl -fsSL --max-time 30 --retry 3 "$url/$p" -o "$dst/$p"
           done
           bash research/flame-integration/check_ion.sh "$dst"
+          ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          bash research/flame-integration/build_ion.sh "$dst" "$ndk" "$RUNNER_TEMP/ion-out"
       - name: Compile device test source against Android public SDK
         run: |
           set -eu
@@ -56,7 +58,7 @@ jobs:
           python3 research/flame-integration/check_profile.py "$dst" "$vendor"
           python3 research/flame-integration/check_handoff.py "$dst"
       - name: Verify pinned TEE, Citadel and private display client ELF dependencies
-        run: python3 research/flame-integration/vendor_abi.py --pinned
+        run: python3 research/flame-integration/vendor_abi.py --pinned --ion-root "$RUNNER_TEMP/ion-out/patched"
       - name: Compile Android GPU instrumentation and arm64 Vulkan JNI
         run: |
           set -euo pipefail

@@ -50,7 +50,20 @@ def needed(path, bits=64):
     return deps
 
 
-def inspect(vendor, staged):
+def ion_symbols(path, imports):
+    output = subprocess.check_output(["readelf","--dyn-syms","-W",str(path)],
+                                     text=True,env=dict(os.environ,LC_ALL="C"))
+    names = set()
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields)<8 or fields[4] not in ("GLOBAL","WEAK") or (fields[6]=="UND")!=imports:
+            continue
+        if fields[7].startswith("ion_"):
+            names.add(fields[7].split("@")[0])
+    return names
+
+
+def inspect(vendor, staged, ion_root=None):
     problems = []
     for name, required in EDGES.items():
         bits = 32 if name.startswith("lib/") else 64
@@ -59,6 +72,14 @@ def inspect(vendor, staged):
         missing = {n+".so" for n in required} - deps
         if missing:
             problems.append(f"{name} missing expected edges {sorted(missing)}")
+        if ion_root and "libion.so" in deps:
+            provider=ion_root/("lib64" if bits==64 else "lib")/"libion.so"
+            needed(provider,bits)
+            calls=ion_symbols(vendor/name,True)
+            print(name, "imports", sorted(calls), flush=True)
+            absent=calls-ion_symbols(provider,False)
+            if absent:
+                problems.append(f"{name} unresolved ION calls {sorted(absent)}")
         if staged:
             for dep in sorted(deps):
                 if dep.removesuffix(".so") in required:
@@ -78,7 +99,7 @@ def inspect(vendor, staged):
     print("Selected vendor edges verified. Runtime namespaces and HAL availability untested.")
 
 
-def pinned():
+def pinned(ion_root):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for name in [*EDGES, "etc/vintf/manifest/"+SB+".xml",
@@ -87,7 +108,7 @@ def pinned():
             path.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "45",
                             BASE+name, "-o", str(path)], check=True)
-        inspect(root, False)
+        inspect(root, False, ion_root)
 
 
 if __name__ == "__main__":
@@ -95,8 +116,9 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pinned", action="store_true")
     mode.add_argument("--product-out", type=Path)
+    parser.add_argument("--ion-root",type=Path)
     args = parser.parse_args()
     if args.pinned:
-        pinned()
+        pinned(args.ion_root)
     else:
-        inspect(args.product_out/"vendor", True)
+        inspect(args.product_out/"vendor", True, args.product_out/"vendor")
