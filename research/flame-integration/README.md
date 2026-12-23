@@ -39,3 +39,15 @@ PRIVATE_RUN 为仓库外私有目录。填写同一构建的提交、构建标�
 ## Android 图形功能检查
 
 [FlameGraphicsTest](gpu/README.md) 验证应用窗口 GLES 3 着色器及多帧回读，并检查 Vulkan 图像传输、同步和回读。主机模拟仅用于检查传输逻辑，不能用于设备验收。仍需真机验证 Vulkan 绘制、交换链、物理输出、触控和桌面稳定性。
+
+## PixelOS 用户空间构建与 ABI 复核
+
+在已应用两份补丁的独立源码树中，运行以下命令。RELEASE_CONFIG 取该 PixelOS 源码树定义的 release 配置。脚本检查两个仓库的固定基线和补丁状态，再调用 Soong 编译两套 Keymaster 和图形模块、四个用户空间镜像及 check-vintf-all。最后核查 PRODUCT_OUT 的厂商依赖和图形组件。已有文件可能影响增量结果，正式复核使用独立的输出目录。
+
+```sh
+bash research/flame-integration/build_userspace.sh "$ANDROID_TOP" "$RELEASE_CONFIG"
+```
+
+该流程只处理用户空间。原厂 BoardConfig 的内核仍指向 kernel/google/msm-4.14，init.insmod.flame.cfg 也引用旧模块。不得把原厂 boot、dtbo、模块或模块就绪属性当成 6.18 兼容证据。需另行完成 ACK 内核、设备树、ramdisk 与模块集成。产品矩阵要求 com.google.hardware.pixel.display.IDisplay/default，需查验它的实际提供方，不能用标准 Composer 代替该声明。
+
+CI 使用 readelf 检查固定 vendor 的 64 位服务及两种位宽的相关库，不执行供应商二进制。默认 Keymaster 经 libqtikeymaster4、libkeymasterdeviceutils 使用 libQSEEComAPI 和 libion。StrongBox 依赖 Citadel 实现及代理。保留旧 QTI 客户端所需的私有句柄编译选项，尤其是 gralloc_handle_has_reserved_size。它不保证 minigbm 缓冲可以直接传给旧私有接口。libsecureui、sensors.ssc 和 lib_aion_buffer 仍需在实际系统验证。依赖检查仅覆盖选定的直接链接和安装位置，不能证明动态加载、命名空间、服务注册或硬件功能正常。

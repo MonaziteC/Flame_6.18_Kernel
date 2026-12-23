@@ -27,6 +27,9 @@ EDGES = {
     "lib64/lib_aion_buffer.so": {"libgrallocutils", "libqdMetaData"},
     "lib64/sensors.ssc.so": {"vendor.qti.hardware.display.mapper@3.0"},
 }
+# The floral board declares armeabi-v7a as a secondary architecture.
+EDGES.update({name.replace("lib64/", "lib/"): deps for name, deps in EDGES.items()
+              if name.startswith("lib64/")})
 FORBIDDEN = {"libEGL_adreno.so", "libGLESv2_adreno.so", "libGLESv1_CM_adreno.so",
              "eglSubDriverAndroid.so", "vulkan.adreno.so", "libq3dtools_adreno.so"}
 
@@ -50,7 +53,8 @@ def needed(path, bits=64):
 def inspect(vendor, staged):
     problems = []
     for name, required in EDGES.items():
-        deps = needed(vendor/name)
+        bits = 32 if name.startswith("lib/") else 64
+        deps = needed(vendor/name, bits)
         print(name, "->", *sorted(deps), flush=True)
         missing = {n+".so" for n in required} - deps
         if missing:
@@ -58,7 +62,7 @@ def inspect(vendor, staged):
         if staged:
             for dep in sorted(deps):
                 if dep.removesuffix(".so") in required:
-                    needed(vendor/"lib64"/dep)
+                    needed(vendor/("lib64" if bits == 64 else "lib")/dep, bits)
     xml = ET.parse(vendor/"etc/vintf/manifest"/(SB+".xml"))
     if not any(h.findtext("name") == "android.hardware.keymaster" and
                "@4.1::IKeymasterDevice/strongbox" in [e.text for e in h.findall("fqname")]
