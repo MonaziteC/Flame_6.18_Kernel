@@ -65,6 +65,11 @@ def check(src, tmp):
     removed.update(['vendor.display.config','vendor.qti.hardware.display.mapper','vendor.qti.hardware.display.allocator'])
     require(set(old)-set(new)==removed and all(old.get(k)==v for k,v in new.items()),'unexpected HAL changes')
     mk=(tmp/'device-common.mk').read_text()
+    def settings(body,key):
+        return [x for x in body.splitlines() if 'soong_config_set' in x and ','+key+',' in x]
+    for key in ('qtidisplay','libion'):
+        original=settings((src/'device-common.mk').read_text(),key)
+        require(original and original==settings(mk,key),'changed vendor compiler options for '+key)
     for token in ['mapper.minigbm','android.hardware.graphics.allocator-service.minigbm',
                   'com.android.hardware.graphics.composer.drm_hwcomposer','libEGL_mesa','vulkan.freedreno']:
         require(token in mk,token)
