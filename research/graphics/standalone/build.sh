@@ -1,16 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 cd "$1"
 for pair in minigbm:ce79bbee67b3e2ea7abb110e1415e9ceceaa6471 libdrm:12b44e2c3b5186a7e84a5f21830b077cb8587861 drm_hwcomposer:87daba89b05fabc7f1e9316e3f283f19fd0c45cd; do
     test "$(git -C "${pair%:*}" rev-parse HEAD)" = "${pair#*:}"
 done
-grep -nE 'property_|ALOG|android_log|minigbm.debug|compression' minigbm/{backend_mock,drv,drv_helpers,dma_heap}.c
-sed -n '237,301p' minigbm/msm.c
-grep -nE '#include|ALOG|TRACE' drm_hwcomposer/{utils/{fd.*,log.h},drm/DrmProperty.*}
-sed -n "38,100p;150,201p;301,325p" minigbm/msm.c
-grep -nE "get_combination|drv_create|drv_bo_create|drv_bo_get_|BO_USE_(RENDERING|SCANOUT|LINEAR)|drv_get_os_option" minigbm/drv.h
-grep -nE "drmGetVersion|drmIoctl|backend_msm|drv_get_os_option|compression" minigbm/drv.c
-grep -nE "#include" drm_hwcomposer/drm/DrmUnique.h
 mkdir -p bridge/cutils bridge/log
 cat > bridge/log/log.h <<'HEADER'
 #pragma once
@@ -41,11 +35,19 @@ ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail 
 bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 cc="$bin/aarch64-linux-android31-clang"
 flags=(-Ilibdrm/android -Ibridge -O2 -fPIC -D_GNU_SOURCE -Ilibdrm -Ilibdrm/include/drm -Wl,--no-undefined)
-"$cc" "${flags[@]}" -shared -DMAJOR_IN_SYSMACROS -DHAVE_VISIBILITY -DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1 \
-    libdrm/xf86drm{,Mode,Hash,Random,SL}.c -Wl,-soname,libdrm.so -o libdrm.so -llog
-"$cc" "${flags[@]}" -shared -DDRV_MSM -DHAS_DMABUF_SYSTEM_HEAP -DQCOM_DISABLE_COMPRESSED_NV12 -Iminigbm minigbm/{amdgpu,backend_mock,drv,drv_helpers,drv_array_helpers,dma_heap,msm,dumb_driver,gbm,gbm_helpers,minigbm_helpers,i915,mediatek,rockchip,vc4,virtgpu,virtgpu_cross_domain,virtgpu_virgl,xe}.c \
-    -L. -ldrm -llog -Wl,-soname,libgbm.so -o libgbm.so
+drm=(-DMAJOR_IN_SYSMACROS -DHAVE_VISIBILITY -DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1 libdrm/xf86drm{,Mode,Hash,Random,SL}.c)
+gbm=(-DDRV_MSM -DHAS_DMABUF_SYSTEM_HEAP -DQCOM_DISABLE_COMPRESSED_NV12 -Iminigbm minigbm/{amdgpu,backend_mock,drv,drv_helpers,drv_array_helpers,dma_heap,msm,dumb_driver,gbm,gbm_helpers,minigbm_helpers,i915,mediatek,rockchip,vc4,virtgpu,virtgpu_cross_domain,virtgpu_virgl,xe}.c)
+"$cc" "${flags[@]}" -shared "${drm[@]}" -Wl,-soname,libdrm.so -o libdrm.so -llog
+"$cc" "${flags[@]}" -shared "${gbm[@]}" -L. -ldrm -llog -Wl,-soname,libgbm.so -o libgbm.so
 readelf -d libgbm.so | grep NEEDED
 
 "$bin/aarch64-linux-android31-clang++" "${flags[@]}" -std=c++20 -Idrm_hwcomposer -shared \
     drm_hwcomposer/utils/fd.cpp drm_hwcomposer/drm/DrmProperty.cpp -L. -ldrm -llog -static-libstdc++ -o libcomposer-properties.so
+
+sed -n '189,202p' minigbm/drv.h
+grep -nE 'drmGetVersion|version->|drv_get_os_option|drv_bo_create\(' minigbm/drv.c
+"$cc" "${flags[@]}" -static "${drm[@]}" "${gbm[@]}" "$here/msm_layout.c" \
+    -Wl,--wrap=drmGetVersion,--wrap=drv_get_os_option,--wrap=drmIoctl -llog -lm -o msm-layout
+sudo apt-get update -qq
+sudo apt-get install -y qemu-user
+timeout 20s qemu-aarch64 ./msm-layout
