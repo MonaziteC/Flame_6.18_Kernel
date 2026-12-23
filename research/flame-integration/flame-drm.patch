@@ -1,6 +1,6 @@
 --- a/device-common.mk
 +++ b/device-common.mk
-@@ -190,17 +190,24 @@
+@@ -190,17 +190,22 @@
      device/google/coral/configs/permissions/default-permissions.xml:$(TARGET_COPY_OUT_PRODUCT)/etc/default-permissions/default-permissions.xml
  
 -# Display
@@ -29,16 +29,14 @@
 +PRODUCT_PACKAGES += com.android.hardware.graphics.composer.drm_hwcomposer \
 +    android.hardware.graphics.allocator-service.minigbm \
 +    mapper.minigbm \
-+    libGLES_mesa \
 +    libEGL_mesa \
 +    libGLESv1_CM_mesa \
 +    libGLESv2_mesa \
 +    libgallium_dri \
-+    libglapi \
 +    vulkan.freedreno
  
  # DRM
-@@ -306,10 +313,4 @@
+@@ -306,10 +311,4 @@
  $(call soong_config_set,lineage_health,fast_charge_value_none,1)
  $(call soong_config_set,lineage_health,fast_charge_value_fast_charge,0)
 -

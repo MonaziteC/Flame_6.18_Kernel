@@ -30,7 +30,7 @@ out=$(get_build_var PRODUCT_OUT)
 test -n "$out"
 m com.android.hardware.graphics.composer.drm_hwcomposer \
   android.hardware.graphics.allocator-service.minigbm mapper.minigbm \
-  libGLES_mesa libEGL_mesa libGLESv1_CM_mesa libGLESv2_mesa libgallium_dri libglapi vulkan.freedreno \
+  libEGL_mesa libGLESv1_CM_mesa libGLESv2_mesa libgallium_dri vulkan.freedreno \
   libion qseecomd citadeld android.hardware.keymaster@4.0-service-qti \
   android.hardware.keymaster@4.1-service.citadel wait_for_strongbox
 m FlameGraphicsTest FlameHardwareKeyTest

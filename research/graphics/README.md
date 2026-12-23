@@ -42,7 +42,7 @@ works on Flame:
 | --- | --- |
 | Composer | Vendor APEX `com.android.hardware.graphics.composer.drm_hwcomposer`; AIDL `android.hardware.graphics.composer3.IComposer/default`, manifest version 5 |
 | Memory | `$(call soong_config_set,minigbm,platform,msm)`; `android.hardware.graphics.allocator-service.minigbm`, AIDL allocator v3; `mapper.minigbm`, stable-C mapper 5.0, `ro.hardware.gralloc=minigbm` |
-| Rendering | Mesa `libGLES_mesa libEGL_mesa libGLESv1_CM_mesa libGLESv2_mesa libgallium_dri libglapi vulkan.freedreno`; Gallium and Vulkan drivers `freedreno`; `ro.hardware.egl=mesa`, `ro.hardware.vulkan=freedreno` |
+| Rendering | Mesa `libEGL_mesa libGLESv1_CM_mesa libGLESv2_mesa libgallium_dri vulkan.freedreno`; Gallium and Vulkan drivers `freedreno`; `ro.hardware.egl=mesa`, `ro.hardware.vulkan=freedreno` |
 
 In a matching PixelOS product checkout create a *separate* bring-up variant.
 Replace the QTI display product stanza, graphics properties, stale HIDL
