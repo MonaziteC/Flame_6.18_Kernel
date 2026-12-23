@@ -74,3 +74,8 @@ int __android_log_print(int priority, const char *tag, const char *format, ...) 
     va_end(args);
     return n;
 }
+int __android_log_vprint(int priority, const char *tag, const char *format, va_list args) {
+    (void)priority;
+    fprintf(stderr,"%s: ",tag);
+    return vfprintf(stderr,format,args);
+}
