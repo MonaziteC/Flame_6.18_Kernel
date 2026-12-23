@@ -62,3 +62,15 @@ int main(void) {
     drv_destroy(d);
     return 0;
 }
+
+// Bionic's static NDK sysroot omits liblog. Keep logging in the host process.
+#include <stdarg.h>
+int __android_log_print(int priority, const char *tag, const char *format, ...) {
+    (void)priority;
+    fprintf(stderr,"%s: ",tag);
+    va_list args;
+    va_start(args,format);
+    int n=vfprintf(stderr,format,args);
+    va_end(args);
+    return n;
+}

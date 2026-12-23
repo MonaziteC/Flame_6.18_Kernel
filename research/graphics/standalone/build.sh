@@ -47,7 +47,9 @@ readelf -d libgbm.so | grep NEEDED
 sed -n '189,202p' minigbm/drv.h
 grep -nE 'drmGetVersion|version->|drv_get_os_option|drv_bo_create\(' minigbm/drv.c
 "$cc" "${flags[@]}" -static "${drm[@]}" "${gbm[@]}" "$here/msm_layout.c" \
-    -Wl,--wrap=drmGetVersion,--wrap=drv_get_os_option,--wrap=drmIoctl -llog -lm -o msm-layout
-sudo apt-get update -qq
-sudo apt-get install -y qemu-user
+    -Wl,--wrap=drmGetVersion,--wrap=drv_get_os_option,--wrap=drmIoctl -lm -o msm-layout
+if ! command -v qemu-aarch64 >/dev/null; then
+    sudo apt-get update -qq
+    sudo apt-get install -y qemu-user
+fi
 timeout 20s qemu-aarch64 ./msm-layout
