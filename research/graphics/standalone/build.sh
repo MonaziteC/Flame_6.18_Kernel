@@ -33,23 +33,29 @@ static inline int property_get(const char *name, char *value, const char *fallba
 HEADER
 ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
 bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
-cc="$bin/aarch64-linux-android31-clang"
 flags=(-Ilibdrm/android -Ibridge -O2 -fPIC -D_GNU_SOURCE -Ilibdrm -Ilibdrm/include/drm -Wl,--no-undefined)
 drm=(-DMAJOR_IN_SYSMACROS -DHAVE_VISIBILITY -DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1 libdrm/xf86drm{,Mode,Hash,Random,SL}.c)
 gbm=(-DDRV_MSM -DHAS_DMABUF_SYSTEM_HEAP -DQCOM_DISABLE_COMPRESSED_NV12 -Iminigbm minigbm/{amdgpu,backend_mock,drv,drv_helpers,drv_array_helpers,dma_heap,msm,dumb_driver,gbm,gbm_helpers,minigbm_helpers,i915,mediatek,rockchip,vc4,virtgpu,virtgpu_cross_domain,virtgpu_virgl,xe}.c)
-"$cc" "${flags[@]}" -shared "${drm[@]}" -Wl,-soname,libdrm.so -o libdrm.so -llog
-"$cc" "${flags[@]}" -shared "${gbm[@]}" -L. -ldrm -llog -Wl,-soname,libgbm.so -o libgbm.so
-readelf -d libgbm.so | grep NEEDED
-
-"$bin/aarch64-linux-android31-clang++" "${flags[@]}" -std=c++20 -Idrm_hwcomposer -shared \
-    drm_hwcomposer/utils/fd.cpp drm_hwcomposer/drm/DrmProperty.cpp -L. -ldrm -llog -static-libstdc++ -o libcomposer-properties.so
-
-sed -n '189,202p' minigbm/drv.h
-grep -nE 'drmGetVersion|version->|drv_get_os_option|drv_bo_create\(' minigbm/drv.c
-"$cc" "${flags[@]}" -static "${drm[@]}" "${gbm[@]}" "$here/msm_layout.c" \
-    -Wl,--wrap=drmGetVersion,--wrap=drv_get_os_option,--wrap=drmIoctl -lm -o msm-layout
 if ! command -v qemu-aarch64 >/dev/null; then
     sudo apt-get update -qq
     sudo apt-get install -y qemu-user
 fi
-timeout 20s qemu-aarch64 ./msm-layout
+for abi in arm64 arm; do
+    triple=aarch64-linux-android
+    emulator=qemu-aarch64
+    if [[ $abi == arm ]]; then
+        triple=armv7a-linux-androideabi
+        emulator=qemu-arm
+    fi
+    cc="$bin/${triple}31-clang"
+    mkdir -p "$abi"
+    "$cc" "${flags[@]}" -shared "${drm[@]}" -Wl,-soname,libdrm.so -o "$abi/libdrm.so" -llog
+    "$cc" "${flags[@]}" -shared "${gbm[@]}" -L"$abi" -ldrm -llog -Wl,-soname,libgbm.so -o "$abi/libgbm.so"
+    "${cc}++" "${flags[@]}" -std=c++17 -Idrm_hwcomposer -shared \
+        drm_hwcomposer/utils/fd.cpp drm_hwcomposer/drm/DrmProperty.cpp -L"$abi" -ldrm -llog -static-libstdc++ -o "$abi/libcomposer-properties.so"
+    readelf -h "$abi/libgbm.so" | grep Machine
+    readelf -d "$abi/libgbm.so" | grep NEEDED
+    "$cc" "${flags[@]}" -static "${drm[@]}" "${gbm[@]}" "$here/msm_layout.c" \
+        -Wl,--wrap=drmGetVersion,--wrap=drv_get_os_option,--wrap=drmIoctl -lm -o "$abi/msm-layout"
+    timeout 20s "$emulator" "$abi/msm-layout"
+done
