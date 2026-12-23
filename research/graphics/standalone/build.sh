@@ -37,6 +37,10 @@ if ! command -v qemu-aarch64 >/dev/null; then
     sudo apt-get update -qq
     sudo apt-get install -y qemu-user
 fi
+"$bin/aarch64-linux-android31-clang" "${flags[@]}" -static -DORIGINAL_BACKEND "${drm[@]}" "${gbm[@]}" "$here/msm_layout.c" \
+    -Wl,--wrap=drmGetVersion,--wrap=drv_get_os_option,--wrap=drmIoctl -lm -o original
+timeout 20s qemu-aarch64 ./original
+git -C minigbm apply "$here/../../flame-integration/flame-scanout.patch"
 for abi in arm64 arm; do
     triple=aarch64-linux-android
     emulator=qemu-aarch64
@@ -55,4 +59,5 @@ for abi in arm64 arm; do
     "$cc" "${flags[@]}" -static "${drm[@]}" "${gbm[@]}" "$here/msm_layout.c" \
         -Wl,--wrap=drmGetVersion,--wrap=drv_get_os_option,--wrap=drmIoctl -lm -o "$abi/msm-layout"
     timeout 20s "$emulator" "$abi/msm-layout"
+    timeout 20s "$emulator" "$abi/msm-layout" nocompression
 done

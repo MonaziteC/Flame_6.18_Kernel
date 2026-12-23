@@ -66,11 +66,20 @@ static void exercise(struct driver *d,unsigned w,unsigned h,uint32_t fmt) {
     assert(id && id==frames);
     drv_bo_destroy(bo);
 }
-int main(void) {
+int main(int argc, char **argv) {
     setbuf(stdout,NULL);
-    option="nocompression";
+    option=argc>1 ? argv[1] : NULL;
+    printf("minigbm option %s\n",option ? option : "(absent)");
     struct driver *d=drv_create(73,NULL);
     assert(d);
+#ifdef ORIGINAL_BACKEND
+    struct bo *bo=drv_bo_create(d,1080,2280,DRM_FORMAT_ABGR8888,BO_USE_RENDERING|BO_USE_SCANOUT);
+    assert(bo);
+    printf("Original MSM scanout modifier=%llx\n",(unsigned long long)drv_bo_get_format_modifier(bo));
+    drv_bo_destroy(bo);
+    drv_destroy(d);
+    return 0;
+#endif
     exercise(d,1080,2280,DRM_FORMAT_ABGR8888);
     exercise(d,1080,2280,DRM_FORMAT_XBGR8888);
     exercise(d,2280,1080,DRM_FORMAT_ABGR8888);

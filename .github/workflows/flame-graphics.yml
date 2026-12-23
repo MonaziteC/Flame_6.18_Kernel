@@ -2,7 +2,7 @@ name: Flame Android DRM components
 on:
   push:
     branches: [develop]
-    paths: ['research/graphics/standalone/**', '.github/workflows/flame-graphics.yml']
+    paths: ['research/flame-integration/flame-scanout.patch', 'research/graphics/standalone/**', '.github/workflows/flame-graphics.yml']
 permissions:
   contents: read
 jobs:

@@ -1,0 +1,14 @@
+--- a/msm.c
++++ b/msm.c
+@@ -284,6 +284,11 @@
+ 	metadata.modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
+ 
+ 	render_use_flags &= ~sw_flags;
+ 	texture_use_flags &= ~sw_flags;
++#ifdef __ANDROID__
++	/* Dedicated Flame simpledrm tree. UBWC is not a scanout format here. */
++	render_use_flags &= ~BO_USE_SCANOUT;
++	texture_use_flags &= ~BO_USE_SCANOUT;
++#endif
+ 
+ 	msm_add_ubwc_combinations(drv, render_target_formats, ARRAY_SIZE(render_target_formats),
