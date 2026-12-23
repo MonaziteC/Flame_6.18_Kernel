@@ -1,0 +1,15 @@
+--- a/ion_legacy.c
++++ b/ion_legacy.c
+@@ -58,3 +58,12 @@
+ int ion_open() {
++#ifdef __ANDROID_VENDOR__
++    // Flame 6.18 checks FMODE_WRITE on allocation. Preserve query-only
++    // access when the caller has no write permission on the ION node.
++    int fd = open("/dev/ion", O_RDWR | O_CLOEXEC);
++    if (fd < 0 && (errno == EACCES || errno == EPERM)) {
++        fd = open("/dev/ion", O_RDONLY | O_CLOEXEC);
++    }
++#else
+     int fd = open("/dev/ion", O_RDONLY | O_CLOEXEC);
++#endif
+     if (fd < 0) ALOGE("open /dev/ion failed: %s", strerror(errno));

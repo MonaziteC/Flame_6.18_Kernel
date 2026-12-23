@@ -17,6 +17,9 @@ verify_patch() {
 }
 verify_patch "$device" 938cd7d973142fa13514e3b763a2c1bb7267bbfd flame-drm.patch
 verify_patch "$vendor" 8f1ff4f6b80441f8b4da2b3747d262ce5d82fbf4 flame-vendor-drm.patch
+# The ROM may use its own fork. Verify the applied source and Soong selection.
+git -C system/memory/libion apply --reverse --check "$here/flame-ion.patch"
+grep -Fq 'true: ["ion_legacy.c"]' system/memory/libion/Android.bp
 source build/envsetup.sh
 lunch "custom_flame-$release-userdebug"
 test "$TARGET_PRODUCT" = custom_flame
@@ -28,7 +31,7 @@ test -n "$out"
 m com.android.hardware.graphics.composer.drm_hwcomposer \
   android.hardware.graphics.allocator-service.minigbm mapper.minigbm \
   libGLES_mesa libEGL_mesa libGLESv1_CM_mesa libGLESv2_mesa libgallium_dri libglapi vulkan.freedreno \
-  qseecomd citadeld android.hardware.keymaster@4.0-service-qti \
+  libion qseecomd citadeld android.hardware.keymaster@4.0-service-qti \
   android.hardware.keymaster@4.1-service.citadel wait_for_strongbox
 m systemimage systemextimage productimage vendorimage check-vintf-all
 for part in system system_ext product vendor; do
