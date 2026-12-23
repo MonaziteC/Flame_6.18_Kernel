@@ -7,6 +7,10 @@ cp -r "$1"/{ion_legacy.c,include_legacy,kernel-headers,Android.bp} "$t/"
 cd "$t"
 grep -Fq 'true: ["ion_legacy.c"]' Android.bp
 grep -Fq 'file->f_mode & FMODE_WRITE' "$d/../qsee-build/flame-ion.c"
+driver="$d/../qsee-build/flame-ion.c"
+sed -n '/^struct flame_allocation {/,/^struct flame_region {/ { /^struct flame_region {/!p; }' "$driver" > ion_layout.inc
+sed -i 's/^static_assert(/_Static_assert(/' ion_layout.inc
+sed -n '/^static long ion_request(/,/^}/p' "$driver" > ion_dispatch.inc
 mkdir log
 echo '#define ALOGE(...) ((void)0)' > log/log.h
 run_client() {

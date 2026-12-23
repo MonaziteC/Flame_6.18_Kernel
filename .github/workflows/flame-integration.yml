@@ -36,7 +36,9 @@ jobs:
           set -eu
           jar=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
           test -s "$jar"
-          curl -fsSL --max-time 30 --retry 3 https://repo.maven.apache.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar -o "$RUNNER_TEMP/junit.jar"
+          for mirror in https://maven-central.storage-download.googleapis.com/maven2 https://repo.maven.apache.org/maven2; do
+            if curl -fsSL --max-time 20 --retry 1 "$mirror/junit/junit/4.13.2/junit-4.13.2.jar" -o "$RUNNER_TEMP/junit.jar"; then break; fi
+          done
           echo "8ac9e16d933b6fb43bc7f576336b8f4d7eb5ba12  $RUNNER_TEMP/junit.jar" | sha1sum -c -
           javac -proc:none -classpath "$jar:$RUNNER_TEMP/junit.jar" -d "$RUNNER_TEMP/classes" research/flame-integration/keystore/src/HardwareKeyTest.java
       - name: Check pinned PixelOS patch and retained security actions

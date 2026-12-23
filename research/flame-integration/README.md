@@ -56,4 +56,4 @@ CI 使用 readelf 检查固定 vendor 的 64 位服务及两种位宽的相关�
 
 独立产品树还需对 system/memory/libion 应用 [flame-ion.patch](flame-ion.patch)。参考实现为 [LineageOS libion abd899d](https://github.com/LineageOS/android_system_memory_libion/tree/abd899da1a42064c66067bc84f427bf27edd81f9)，须核对实际 PixelOS 检出。设备选择 legacy_impl 时，ion_open 请求只读描述符，当前 Flame 驱动在分配时检查 FMODE_WRITE。补丁仅使 vendor 变体请求读写，权限不足时保留只读查询能力。驱动、节点权限、SELinux、堆选择和大小限制不变。没有写权限的调用方仍无法分配。旧 RAM 包使用手机已有的 vendor，不会自动带入此改动。
 
-check_ion.sh 编译真实参考库，用主机模型模拟 open 和 ioctl，复现原版的 EACCES 并检查 vendor 修正、非 vendor 行为、拒绝写入和错误堆标志。模型未运行实际驱动或安全服务。尚需核实设备使用的 libion 版本、实际打开模式和分配结果。不能仅凭这个冲突归因 Keymaster 的 SIGABRT。
+check_ion.sh 编译真实参考库，直接编译仓库驱动的 ion_request 和堆描述符，用主机模型模拟打开设备、内核拷贝、DMA 后端和安装文件描述符，复现原版的 EACCES 并检查 vendor 修正、非 vendor 行为、拒绝写入和错误堆标志。模型未在内核中运行完整驱动或安全服务。尚需核实设备使用的 libion 版本、实际打开模式和分配结果。不能仅凭这个冲突归因 Keymaster 的 SIGABRT。
