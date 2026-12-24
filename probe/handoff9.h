@@ -142,8 +142,8 @@ static void product_prop9(void){
     const char *dst="/ramcfg/ram.product.prop";
     struct stat st;
     if(lstat(target,&st)||!S_ISREG(st.st_mode))return;
-    FILE *in=fopen(target,"r"),*out=fopen(dst,"wx");
-    REQUIRE(in&&out);
+    FILE *in=fopen(target,"r"),*dstf=fopen(dst,"wx");
+    REQUIRE(in&&dstf);
     char line[4096];
     unsigned stripped=0;
     int at_bol=1;
@@ -157,11 +157,11 @@ static void product_prop9(void){
                 continue;
             }
         }
-        REQUIRE(fputs(line,out)>=0);
+        REQUIRE(fputs(line,dstf)>=0);
         at_bol=has_nl;
     }
     REQUIRE(!ferror(in));fclose(in);
-    REQUIRE(!fclose(out));
+    REQUIRE(!fclose(dstf));
     if(!stripped){unlink(dst);return;}
     REQUIRE(!chmod(dst,st.st_mode&0777));
     {
