@@ -1,0 +1,44 @@
+name: Internal Mesa dependency closure
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/flame-mesa-deps.yml'
+      - 'research/graphics/mesa-deps/**'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  closure:
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore original ARM64 GPU binaries
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51415198682
+          name: internal-mesa-arm64
+          path: ${{ runner.temp }}/original-arm64
+      - name: Restore original ARM GPU binaries
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51415198682
+          name: internal-mesa-arm
+          path: ${{ runner.temp }}/original-arm
+      - name: Build only matching graphics dependencies and verify ELF closure
+        run: bash research/graphics/mesa-deps/build.sh "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: internal-mesa-dependency-audit
+          path: ${{ runner.temp }}/internal-mesa-dependency-audit/
+          retention-days: 3
+          if-no-files-found: error
