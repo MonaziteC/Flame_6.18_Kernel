@@ -135,6 +135,45 @@ static void fstab9(const char *target,const char *src,int primary){
     REQUIRE(!mount(src,target,NULL,MS_BIND,NULL));
     REQUIRE(!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
 }
+// Remove legacy 4.14-kernel BPF version spoof in RAM only so NetBpfLoad and
+// netd1shot observe the real Linux 6.18 kernel version via uname().
+static void product_prop9(void){
+    const char *target="/android/product/etc/build.prop";
+    const char *dst="/ramcfg/ram.product.prop";
+    struct stat st;
+    if(lstat(target,&st)||!S_ISREG(st.st_mode))return;
+    FILE *in=fopen(target,"r"),*out=fopen(dst,"wx");
+    REQUIRE(in&&out);
+    char line[4096];
+    unsigned stripped=0;
+    int at_bol=1;
+    while(fgets(line,sizeof line,in)){
+        int has_nl=strchr(line,'\n')!=NULL;
+        if(at_bol){
+            char *q=line+strspn(line," \t");
+            if(!strncmp(q,"ro.bpf.kver_override=",21)){
+                stripped++;
+                at_bol=has_nl;
+                continue;
+            }
+        }
+        REQUIRE(fputs(line,out)>=0);
+        at_bol=has_nl;
+    }
+    REQUIRE(!ferror(in));fclose(in);
+    REQUIRE(!fclose(out));
+    if(!stripped){unlink(dst);return;}
+    REQUIRE(!chmod(dst,st.st_mode&0777));
+    {
+        char ctx[256];
+        ssize_t n=lgetxattr(target,"security.selinux",ctx,sizeof ctx);
+        if(n>0&&lsetxattr(dst,"security.selinux",ctx,(size_t)n,0)<0)
+            notice("product prop selinux xattr copy skipped");
+    }
+    REQUIRE(!mount(dst,target,NULL,MS_BIND,NULL));
+    REQUIRE(!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
+    notice("stripped ro.bpf.kver_override from product build.prop");
+}
 // Check the actual ELF interpreter before replacing PID 1. Never execute
 // Android init as a normal child or skip its SELinux policy setup.
 static int linkcheck(const char *path,const char *libs){
@@ -293,6 +332,7 @@ static _Noreturn void handoff9(void){
     mount_ramcfg();
     fstab9("/android/vendor/etc/fstab.sm8150","/ramcfg/ram.fstab",1);
     fstab9("/android/vendor/etc/fstab.persist","/ramcfg/ram.persist",0);
+    product_prop9();
     REQUIRE(!mount(NULL,"/ramcfg",NULL,MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
     REQUIRE(!chdir("/android"));
     if(!sar){
