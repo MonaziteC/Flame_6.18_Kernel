@@ -110,3 +110,5 @@ external/pcre
 external/tinyxml2
 external/fec
 system/tools/xsdc
+prebuilts/siso
+prebuilts/clang-tools
