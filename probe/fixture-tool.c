@@ -51,6 +51,7 @@ int main(int argc,char **argv){
     close(f);
     struct statfs st;
     if(statfs("/data",&st)||st.f_type!=TMPFS_MAGIC||statfs("/metadata",&st)||st.f_type!=TMPFS_MAGIC)return 3;
+    if(statfs("/vendor/etc/fstab.sm8150",&st)||st.f_type!=EXT4_SUPER_MAGIC)return 18;
     struct statvfs v;
     if(statvfs("/system",&v)||!(v.f_flag&ST_RDONLY)||statvfs("/vendor",&v)||!(v.f_flag&ST_RDONLY))return 4;
     if(ioctl(-1,BLKROSET,NULL)!=-1||errno!=EPERM)return 5;

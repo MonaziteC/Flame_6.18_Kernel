@@ -220,6 +220,28 @@ static void prepare_groups(void){
     REQUIRE(!umount(base));
     notice("cgroup2 system and apps ready");
 }
+// Mount a tiny RAM-only ext4 image for bind-mounted fstab overlays.
+// Android SELinux uses fs_use_xattr on ext4 (unlike tmpfs, which uses
+// fs_use_trans and drops pre-policy security.selinux xattrs on policy load).
+static void mount_ramcfg(void){
+    directory("/ramcfg");
+    int fd=open("/ramcfg.ext4",O_RDWR|O_CLOEXEC);
+    REQUIRE(fd>=0);
+    int ctl=open("/dev/loop-control",O_RDWR|O_CLOEXEC);
+    REQUIRE(ctl>=0);
+    int id=ioctl(ctl,LOOP_CTL_GET_FREE);
+    close(ctl);
+    REQUIRE(id>=0);
+    char node[64];
+    snprintf(node,sizeof node,"/dev/loop%d",id);
+    int l=open(node,O_RDWR|O_CLOEXEC);
+    REQUIRE(l>=0);
+    struct loop_config cfg={.fd=(uint32_t)fd,.info={.lo_flags=LO_FLAGS_AUTOCLEAR}};
+    REQUIRE(!ioctl(l,LOOP_CONFIGURE,&cfg));
+    close(fd);
+    REQUIRE(!mount(node,"/ramcfg","ext4",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
+    close(l);
+}
 static _Noreturn void handoff9(void){
     journal=open("/dev/kmsg",O_WRONLY|O_CLOEXEC);
     REQUIRE(ready==15);
@@ -255,9 +277,10 @@ static _Noreturn void handoff9(void){
     }
     close(initfd);close(root);
     floral_rc();
-    ram("/ramcfg","mode=0755,size=1m");
+    mount_ramcfg();
     fstab9("/android/vendor/etc/fstab.sm8150","/ramcfg/ram.fstab",1);
     fstab9("/android/vendor/etc/fstab.persist","/ramcfg/ram.persist",0);
+    REQUIRE(!mount(NULL,"/ramcfg",NULL,MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
     REQUIRE(!chdir("/android"));
     if(!sar){
     const char *dirs[]={"bootstrap-apex","config","storage","odm","system_dlkm","vendor_dlkm","odm_dlkm","first_stage_ramdisk","postinstall","data_mirror","cache","mnt","metadata","debug_ramdisk","second_stage_resources","acct","linkerconfig","sys","proc","dev","data","apex","tmp","mnt_extra",NULL};

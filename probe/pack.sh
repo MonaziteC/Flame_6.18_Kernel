@@ -34,6 +34,8 @@ tar -xzf z.tgz --strip-components=1 -C ziplib
 (cd ziplib && CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar ./configure --static && make -j4 libz.a)
 aarch64-linux-gnu-gcc -I. -Os -Wall -Wextra -Werror -static -s probe/lp.c sha256.c -Iziplib ziplib/libz.a -o root/mount-android
 aarch64-linux-gnu-readelf -h root/init | grep AArch64
+rm -f root/ramcfg.ext4
+mkfs.ext4 -q -F -b 4096 -I 256 -O ^has_journal -N 32 -E root_owner=0:0 root/ramcfg.ext4 512K
 (cd root && find . -print0 | sort -z | cpio --null -o -H newc --owner=0:0) | gzip -9n > ramdisk.gz
 gzip -9n -c kernel/artifacts/Image > Image.gz
 cp stage1/1-loader.img kit/
