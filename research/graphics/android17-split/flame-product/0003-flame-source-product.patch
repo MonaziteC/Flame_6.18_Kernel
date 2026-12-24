@@ -1,7 +1,7 @@
 diff --git a/device-common.mk b/device-common.mk
 --- a/device-common.mk
 +++ b/device-common.mk
-@@ -189,19 +189,8 @@
+@@ -189,19 +189,12 @@
  PRODUCT_COPY_FILES += \
      device/google/coral/configs/permissions/default-permissions.xml:$(TARGET_COPY_OUT_PRODUCT)/etc/default-permissions/default-permissions.xml
  
@@ -18,12 +18,16 @@ diff --git a/device-common.mk b/device-common.mk
 -    gralloc.qcom \
 -    hwcomposer.qcom \
 -    vendor.qti.hardware.display.allocator-service
++# Legacy QTI clients still compile with the stock private handle layout.
++$(call soong_config_set,qtidisplay,drmpp,true)
++$(call soong_config_set,qtidisplay,gralloc4,true)
++$(call soong_config_set,qtidisplay,gralloc_handle_has_reserved_size,true)
 +# V18 source-built graphics (disposable product tree only).
 +include $(LOCAL_PATH)/flame-v18-graphics.mk
  
  # DRM
  PRODUCT_PACKAGES += \
-@@ -306,11 +295,7 @@
+@@ -306,11 +299,7 @@
  $(call soong_config_set,lineage_health,fast_charge_value_none,1)
  $(call soong_config_set,lineage_health,fast_charge_value_fast_charge,0)
  

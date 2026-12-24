@@ -127,30 +127,10 @@ if [[ "$phase" == bootstrap ]]; then
     soong_build_go release-config android/soong/cmd/release_config/release_config
     exit 0
 fi
-if [[ "$phase" == configure ]]; then
-    # Verify the already-pinned component inputs before touching their build config.
-    test "$(git -C external/minigbm rev-parse HEAD)" = ce79bbee67b3e2ea7abb110e1415e9ceceaa6471
-    test "$(git -C external/libdrm rev-parse HEAD)" = 12b44e2c3b5186a7e84a5f21830b077cb8587861
-    test "$(git -C external/drm_hwcomposer rev-parse HEAD)" = 87daba89b05fabc7f1e9316e3f283f19fd0c45cd
-    test "$(git -C device/google/coral rev-parse HEAD)" = 938cd7d973142fa13514e3b763a2c1bb7267bbfd
-    # Only include the existing graphics make/config hunks; do not apply init,
-    # manifest, service, permission, security or startup changes in this build.
-    p="$src/research/flame-integration/flame-drm.patch"
-    git -C device/google/coral apply --check --include=device-common.mk --include=BoardConfig-common.mk "$p"
-    git -C device/google/coral apply --include=device-common.mk --include=BoardConfig-common.mk "$p"
-    test "$(git -C device/google/coral diff --name-only | sort | tr '\n' ' ')" = "BoardConfig-common.mk device-common.mk "
-    git -C device/google/coral diff --check
-    p="$src/research/flame-integration/flame-scanout.patch"
-    git -C external/minigbm apply --check "$p"
-    git -C external/minigbm apply "$p"
-    test "$(git -C external/minigbm diff --name-only)" = msm.c
-    git -C external/minigbm diff --check
-else
-    # Require the original graphics-only changes, never mutate the product
-    # manifest, services or security policy to fix an ordinary dependency error.
-    test "$(git -C device/google/coral diff --name-only | sort | tr '\n' ' ')" = "BoardConfig-common.mk device-common.mk "
-    test "$(git -C external/minigbm diff --name-only)" = msm.c
-fi
+# Use the same source profile for the fast source test and all Soong phases.
+profile_action=verify
+[[ "$phase" != configure ]] || profile_action=apply
+bash "$src/research/graphics/selective_profile.sh" "$profile_action" "$top"
 # Every normal build invocation reuses this tree and its existing out/.
 # The selected release is sourced from PixelOS, never guessed or overridden.
 source build/envsetup.sh
