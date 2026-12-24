@@ -36,6 +36,8 @@ int main(void)
     assert(flame_log_select("[   5.129] simpledrm: atomic commit failed errno=-22"));
     assert(flame_log_select("[   5.130] FLAME-ION: alloc failed mask=0x8000000 flags=0x0 len=4096 rc=-13"));
     assert(flame_log_select("[   5.131] QSEECOM: ioctl nr=12 rc=-22"));
+    assert(flame_log_select("[   5.132] android.hardware.boot-service.qti: Check failed: bootcontrol_init()"));
+    assert(flame_log_select("[   5.133] bootcontrolhal: Could not read merge status: failed to find /misc partition"));
 
     /* Sanitization strips control chars and collapses whitespace. */
     flame_log_observe(&r, "  [  5.12]\tinit: Service 'vold'\x01\x02 exited with status 1\r\n");

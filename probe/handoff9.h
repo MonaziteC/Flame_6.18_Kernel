@@ -84,6 +84,12 @@ static int stock_firmware(const char *s){
         !strcmp(d,"/dev/block/bootdevice/by-name/modem") && !strcmp(m,"/vendor/firmware_mnt") &&
         !strcmp(t,"vfat") && !strcmp(o,"ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0") && !strcmp(f,"wait,slotselect");
 }
+static int stock_misc(const char *s){
+    char d[128],m[128],t[16],o[32],f[32],extra;
+    return sscanf(s,"%127s %127s %15s %31s %31s %c",d,m,t,o,f,&extra)==5 &&
+        !strcmp(d,"/dev/block/bootdevice/by-name/misc") && !strcmp(m,"/misc") &&
+        !strcmp(t,"emmc") && !strcmp(o,"defaults") && !strcmp(f,"defaults");
+}
 #include <sys/xattr.h>
 static void fstab9(const char *target,const char *src,int primary){
     struct stat st;
@@ -92,7 +98,7 @@ static void fstab9(const char *target,const char *src,int primary){
     FILE *out=fopen(src,"wx");REQUIRE(out);
     if(primary){
         FILE *in=fopen(target,"r");REQUIRE(in);
-        char line[2048],dev[128],mountpoint[128];unsigned mask=0,firmware=0;
+        char line[2048],dev[128],mountpoint[128];unsigned mask=0,firmware=0,misc=0;
         const char *parts[]={"system","system_ext","vendor","product"};
         while(fgets(line,sizeof line,in)){
             if(!strchr(line,'\n')&&!feof(in))fail9("oversize fstab line");
@@ -100,6 +106,12 @@ static void fstab9(const char *target,const char *src,int primary){
                 REQUIRE(!firmware);
                 firmware=1;
                 REQUIRE(fputs("/dev/block/bootdevice/by-name/modem /vendor/firmware_mnt vfat ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait,slotselect\n",out)>=0);
+                continue;
+            }
+            if(stock_misc(line)){
+                REQUIRE(!misc);
+                misc=1;
+                REQUIRE(fputs("/dev/block/bootdevice/by-name/misc /misc emmc defaults defaults\n",out)>=0);
                 continue;
             }
             if(sscanf(line,"%127s %127s",dev,mountpoint)!=2)continue;
@@ -110,6 +122,7 @@ static void fstab9(const char *target,const char *src,int primary){
         }
         REQUIRE(!ferror(in));fclose(in);REQUIRE(mask==15);
         notice(firmware?"stock firmware mount rule retained":"no exact stock firmware rule; skipped");
+        notice(misc?"stock misc partition rule retained":"no exact stock misc rule; skipped");
     }else fputs("# persist is not used for this RAM boot\n",out);
     REQUIRE(!fclose(out));
     REQUIRE(!chmod(src,st.st_mode&0777));

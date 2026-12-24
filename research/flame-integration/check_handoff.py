@@ -24,10 +24,14 @@ def verify_fstab(device,area,h):
 ''' + code + 'int main(void){fstab9("source","filtered",1);return 0;}')
     subprocess.run(['cc','-Wall','-Wextra','-Werror','fstab.c','-o','fstab'],cwd=area,check=True)
     raw=(device/'init/fstab.hardware').read_text()
-    original=[line.split() for line in raw.splitlines() if '/vendor/firmware_mnt' in line]
-    check_profile.require(len(original)==1,'expected one stock firmware rule')
-    for data,expected in [(raw,original),(raw.replace('ro,shortname','rw,shortname'),[]),
-                          (raw.replace('wait,slotselect\n','wait,slotselect,formattable\n'),[])]:
+    fw_orig=[line.split() for line in raw.splitlines() if '/vendor/firmware_mnt' in line]
+    misc_orig=[line.split() for line in raw.splitlines() if ' /misc ' in line]
+    check_profile.require(len(fw_orig)==1,'expected one stock firmware rule')
+    check_profile.require(len(misc_orig)==1,'expected one stock misc rule')
+    for data,expected in [(raw,fw_orig+misc_orig),
+                          (raw.replace('ro,shortname','rw,shortname'),misc_orig),
+                          (raw.replace('wait,slotselect\n','wait,slotselect,formattable\n'),misc_orig),
+                          (raw.replace('emmc','ext4'),fw_orig)]:
         (area/'source').write_text(data)
         subprocess.run(['./fstab'],cwd=area,check=True)
         output=area/'filtered'

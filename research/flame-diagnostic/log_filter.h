@@ -109,6 +109,8 @@ static int flame_log_select(const char *line)
         flame_log_has_ci(line, "strongbox") ||
         flame_log_has_ci(line, "keymaster") ||
         flame_log_has_ci(line, "keystore2") ||
+        flame_log_has_ci(line, "boot-service") ||
+        flame_log_has_ci(line, "bootcontrol") ||
         flame_log_has_ci(line, "rpmb") ||
         strstr(line, "FLAME-ION:"))
         return 1;
