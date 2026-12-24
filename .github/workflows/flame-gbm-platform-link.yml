@@ -1,0 +1,30 @@
+name: Flame dual ABI GBM platform link
+on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/flame-gbm-platform-link.yml'
+      - 'research/graphics/gbm-platform-link/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gbm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build both patched Android GBM shared libraries with actual platform ABI reference
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/30.0.16248370"
+          bash research/graphics/gbm-platform-link/build.sh "$RUNNER_TEMP/flame-gbm-platform-link"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: internal-gbm-platform-link
+          path: ${{ runner.temp }}/flame-gbm-platform-link/evidence
+          retention-days: 7
+          if-no-files-found: error
