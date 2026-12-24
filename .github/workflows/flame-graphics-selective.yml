@@ -188,9 +188,40 @@ jobs:
       - name: Validate complete selected Soong build graph
         run: bash research/graphics/selective_soong.sh graph
       - name: Build real Allocator and Mapper modules
+        id: build_allocator_mapper
         run: bash research/graphics/selective_soong.sh allocator-mapper
       - name: Build real DRM Composer APEX module
+        id: build_composer
         run: bash research/graphics/selective_soong.sh composer
+      - name: Stage compiled vendor graphics HAL outputs
+        if: always() && (steps.build_allocator_mapper.outcome == 'success' || steps.build_composer.outcome == 'success')
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          out_vendor="$RUNNER_TEMP/flame-selective-tree/out/target/product/flame/vendor"
+          stage="$RUNNER_TEMP/flame-selective-artifacts"
+          mkdir -p "$stage"
+          if [[ -d "$out_vendor" ]]; then
+            cp -a "$out_vendor" "$stage/vendor"
+            (
+              cd "$stage"
+              find vendor \( -type f -o -type l \) | LC_ALL=C sort > file-list.txt
+              find vendor -type f | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS
+              wc -l file-list.txt SHA256SUMS
+              head -n 60 file-list.txt
+            )
+          else
+            echo "No staged vendor output directory found at $out_vendor"
+          fi
+      - name: Upload internal compiled graphics HAL staging
+        if: always() && (steps.build_allocator_mapper.outcome == 'success' || steps.build_composer.outcome == 'success')
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: flame-selective-graphics-staging
+          path: ${{ runner.temp }}/flame-selective-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Preserve final public selected source and build evidence only
         if: always()
         uses: actions/upload-artifact@v4

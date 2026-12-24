@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DIAG = 'research/flame-diagnostic'
 
 def verify_fstab(device,area,h):
-    code=h[h.index('static int stock_firmware'):h.index('// Check the actual ELF')]
+    code=h[h.index('static int stock_firmware'):h.index('// Remove legacy 4.14-kernel BPF version spoof')]
     (area/'fstab.c').write_text('''#include <stdio.h>
 #include <string.h>
 #include <errno.h>
