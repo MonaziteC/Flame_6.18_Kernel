@@ -22,6 +22,7 @@ int main(void)
     assert(!flame_log_select("[   2.002] FL27DRM 0 1 0"));
     assert(!flame_log_select("[   2.003] FLGFX1 4 0"));
     assert(!flame_log_select("[   2.004] ufshcd-qcom 1d84000.ufshc: link startup ok"));
+    assert(!flame_log_select("[  44.100] apexd: Opening /system/apex/com.android.art.apex"));
 
     /* High-signal vold, storage, security, SELinux, and init failure lines must match. */
     assert(flame_log_select("[   5.120] init: Service 'vold' (pid 412) exited with status 1"));
@@ -38,6 +39,17 @@ int main(void)
     assert(flame_log_select("[   5.131] QSEECOM: ioctl nr=12 rc=-22"));
     assert(flame_log_select("[   5.132] android.hardware.boot-service.qti: Check failed: bootcontrol_init()"));
     assert(flame_log_select("[   5.133] bootcontrolhal: Could not read merge status: failed to find /misc partition"));
+
+    /* Late-boot stage, USB gadget teardown, and kernel panic/lockup lines must match. */
+    assert(flame_log_select("[  47.100] init: processing action (early-boot) from (/vendor/etc/init/hw/init.hardware.rc:120)"));
+    assert(flame_log_select("[  47.110] init: starting service 'zygote'..."));
+    assert(flame_log_select("[  47.120] apexd: Activated 32 packages"));
+    assert(flame_log_select("[  47.130] configfs-gadget.g1 gadget.0: unbind function 'flamelog'"));
+    assert(flame_log_select("[  47.140] dwc3 a600000.usb: gadget pullup disable"));
+    assert(flame_log_select("[  47.150] Kernel panic - not syncing: Attempted to kill init!"));
+    assert(flame_log_select("[  47.160] Unable to handle kernel NULL pointer dereference at virtual address 0000000000000008"));
+    assert(flame_log_select("[  47.170] watchdog: BUG: soft lockup - CPU#0 stuck for 22s!"));
+    assert(flame_log_select("[  47.180] V18EVENT run=abc kind=restart code=1 cmd=none"));
 
     /* Sanitization strips control chars and collapses whitespace. */
     flame_log_observe(&r, "  [  5.12]\tinit: Service 'vold'\x01\x02 exited with status 1\r\n");

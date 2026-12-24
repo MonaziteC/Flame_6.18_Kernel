@@ -17,7 +17,7 @@ struct f_acm {
     struct usb_request *tx;
     atomic_t busy;
     bool online;
-    unsigned int used, bootph, uok, ufail, ue[4], pmerr, opok, operr, oe[17];
+    unsigned int used, last_sec, bootph, uok, ufail, ue[4], pmerr, opok, operr, oe[17];
     unsigned int show, showerr, restoreerr;
     unsigned int kmsstep, kmserr, kmsfmt, perm, auditkind;
     unsigned int srcnodes, dstnodes, ssdo, wakeo, drmok, drmerr, denials;

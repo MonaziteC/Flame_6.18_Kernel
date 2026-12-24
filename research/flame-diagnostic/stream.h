@@ -121,47 +121,54 @@ static void flame_pump(struct work_struct *work)
     }
     if(!READ_ONCE(a->online)||!(READ_ONCE(a->port_handshake_bits)&USB_CDC_CTRL_DTR)||
        atomic_read_acquire(&a->busy))goto again;
-    rcu_read_lock();
-    for_each_process(task){
-        char name[TASK_COMM_LEN];
-        if(READ_ONCE(task->exit_state))continue;
-        get_task_comm(name,task);
+    if(a->last_sec!=(unsigned int)now+1U){
+        a->last_sec=(unsigned int)now+1U;
+        rcu_read_lock();
+        for_each_process(task){
+            char name[TASK_COMM_LEN];
+            if(READ_ONCE(task->exit_state))continue;
+            get_task_comm(name,task);
+            for(i=0;i<ARRAY_SIZE(names);i++)
+                if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
+        }
+        rcu_read_unlock();
+        a->used=scnprintf(req->buf,8192,"FLAME29 run=%s t=%llu",runid,now);
         for(i=0;i<ARRAY_SIZE(names);i++)
-            if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
-    }
-    rcu_read_unlock();
-    a->used=scnprintf(req->buf,8192,"FLAME29 run=%s t=%llu",runid,now);
-    for(i=0;i<ARRAY_SIZE(names);i++)
-        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
-    for(i=0;i<ARRAY_SIZE(marks);i++)
-        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," m%u=%u",i,a->hits[i]);
-    for(i=0;i<9;i++)
-        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," c%u=%u n%u=%u e%u=%u",i,a->calls[i],i,a->nr[i],i,a->err[i]);
-    for(i=0;i<5;i++)
-        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," x%u=%u",i,a->exits[i]);
-    for(i=0;i<3;i++)
+            a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);
+        for(i=0;i<ARRAY_SIZE(marks);i++)
+            a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," m%u=%u",i,a->hits[i]);
+        for(i=0;i<9;i++)
+            a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," c%u=%u n%u=%u e%u=%u",i,a->calls[i],i,a->nr[i],i,a->err[i]);
+        for(i=0;i<5;i++)
+            a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," x%u=%u",i,a->exits[i]);
+        for(i=0;i<3;i++)
+            a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+                " st%u=%u sn%u=%u se%u=%u",i,a->sec.starts[i],i,a->sec.unknown[i],i,a->sec.endings[i]);
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
-            " st%u=%u sn%u=%u se%u=%u",i,a->sec.starts[i],i,a->sec.unknown[i],i,a->sec.endings[i]);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
-        " kd=%u kb=%u",a->sec.default_refs,a->sec.strongbox_refs);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," stage=%u pe=%u bph=%u uok=%u ufail=%u ue0=%u ue1=%u ue2=%u ue3=%u",a->stage,a->probeerr,a->bootph,a->uok,a->ufail,a->ue[0],a->ue[1],a->ue[2],a->ue[3]);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," pmerr=%u opok=%u operr=%u",a->pmerr,a->opok,a->operr);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
-        " pwr=%u fx=%u fok=%u ferr=%u fu=%u ff=%u fc=%u",
-        a->power_mask,a->first_exit,a->first_ok,a->first_err,a->first_ufs,a->first_fail,a->first_dev);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
-        " srcnodes=%u dstnodes=%u ssdo=%u wakeo=%u drmok=%u drmerr=%u avc=%u",
-        a->srcnodes,a->dstnodes,a->ssdo,a->wakeo,a->drmok,a->drmerr,a->denials);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
-        " kmsstep=%u kmserr=%u kmsfmt=%u perm=%u auditkind=%u",
-        a->kmsstep,a->kmserr,a->kmsfmt,a->perm,a->auditkind);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
-        " show=%u showerr=%u restoreerr=%u",a->show,a->showerr,a->restoreerr);
-    for(i=0;i<17;i++)
-        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," oe%u=%u",i,a->oe[i]);
-    a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,"\r\n");
-    if(a->used<8192)
-        a->used+=flame_log_drain(&a->log,(char *)req->buf+a->used,8192-a->used);
+            " kd=%u kb=%u",a->sec.default_refs,a->sec.strongbox_refs);
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," stage=%u pe=%u bph=%u uok=%u ufail=%u ue0=%u ue1=%u ue2=%u ue3=%u",a->stage,a->probeerr,a->bootph,a->uok,a->ufail,a->ue[0],a->ue[1],a->ue[2],a->ue[3]);
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," pmerr=%u opok=%u operr=%u",a->pmerr,a->opok,a->operr);
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+            " pwr=%u fx=%u fok=%u ferr=%u fu=%u ff=%u fc=%u",
+            a->power_mask,a->first_exit,a->first_ok,a->first_err,a->first_ufs,a->first_fail,a->first_dev);
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+            " srcnodes=%u dstnodes=%u ssdo=%u wakeo=%u drmok=%u drmerr=%u avc=%u",
+            a->srcnodes,a->dstnodes,a->ssdo,a->wakeo,a->drmok,a->drmerr,a->denials);
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+            " kmsstep=%u kmserr=%u kmsfmt=%u perm=%u auditkind=%u",
+            a->kmsstep,a->kmserr,a->kmsfmt,a->perm,a->auditkind);
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,
+            " show=%u showerr=%u restoreerr=%u",a->show,a->showerr,a->restoreerr);
+        for(i=0;i<17;i++)
+            a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," oe%u=%u",i,a->oe[i]);
+        a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,"\r\n");
+        if(a->used<8192)
+            a->used+=flame_log_drain(&a->log,(char *)req->buf+a->used,8192-a->used);
+    }else if(a->log.count){
+        a->used=flame_log_drain(&a->log,(char *)req->buf,8192);
+    }else{
+        a->used=0;
+    }
     if(a->used){
         req->length=a->used;
         req->zero=1;
@@ -169,5 +176,5 @@ static void flame_pump(struct work_struct *work)
         if(usb_ep_queue(a->port.in,req,GFP_ATOMIC))atomic_set_release(&a->busy,0);
     }
 again:
-    schedule_delayed_work(&a->pump,msecs_to_jiffies(1000));
+    schedule_delayed_work(&a->pump,msecs_to_jiffies(200));
 }

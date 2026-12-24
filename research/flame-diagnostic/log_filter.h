@@ -7,7 +7,7 @@
 #ifndef FLAME_LOG_FILTER_H
 #define FLAME_LOG_FILTER_H
 
-#define FLAME_LOG_SLOTS 64U
+#define FLAME_LOG_SLOTS 128U
 #define FLAME_LOG_LINE 224U
 
 struct flame_log_ring {
@@ -88,11 +88,24 @@ static int flame_log_select(const char *line)
     if (strstr(line, "avc:") && strstr(line, "denied"))
         return 1;
 
-    /* Always capture linker/crash/handoff diagnostics. */
+    /* Always capture linker/crash/handoff/panic/lockup/OOM diagnostics. */
     if (strstr(line, "CANNOT LINK EXECUTABLE") ||
         strstr(line, "Fatal signal") ||
         strstr(line, "Received sys.powerctl") ||
-        strstr(line, "V18 "))
+        strstr(line, "V18 ") ||
+        strstr(line, "V18EVENT") ||
+        strstr(line, "Kernel panic") ||
+        strstr(line, "Internal error:") ||
+        strstr(line, "Unable to handle") ||
+        strstr(line, "BUG:") ||
+        strstr(line, "Oops") ||
+        strstr(line, "Out of memory") ||
+        strstr(line, "Kill process") ||
+        strstr(line, "Killed process") ||
+        flame_log_has_ci(line, "soft lockup") ||
+        flame_log_has_ci(line, "hard lockup") ||
+        flame_log_has_ci(line, "watchdog") ||
+        strstr(line, "rcu_sched"))
         return 1;
 
     /* Always capture vold, fs_mgr, mount_all, fscrypt, inline crypto, and
@@ -115,9 +128,29 @@ static int flame_log_select(const char *line)
         strstr(line, "FLAME-ION:"))
         return 1;
 
-    /* Capture Android init service exits, signals, waits, and failures. */
+    /* Capture late-boot stage, USB gadget/configfs, and runtime bring-up. */
+    if (strstr(line, "dwc3") ||
+        strstr(line, "configfs-gadget") ||
+        strstr(line, "usb_gadget") ||
+        strstr(line, "flamelog") ||
+        strstr(line, "sys.usb.") ||
+        flame_log_has_ci(line, "linkerconfig") ||
+        flame_log_has_ci(line, "zygote") ||
+        flame_log_has_ci(line, "system_server") ||
+        (flame_log_has_ci(line, "apexd") &&
+         (flame_log_has_err_word(line) ||
+          strstr(line, "Bootstrap") ||
+          strstr(line, "Activated") ||
+          strstr(line, "Marking") ||
+          strstr(line, "All ") ||
+          strstr(line, "done"))))
+        return 1;
+
+    /* Capture Android init stage transitions, service starts, exits, and failures. */
     if (strstr(line, "init:") &&
-        (strstr(line, "exited with status") ||
+        (strstr(line, "processing action (") ||
+         flame_log_has_ci(line, "starting service '") ||
+         strstr(line, "exited with status") ||
          strstr(line, "received signal") ||
          strstr(line, "received SIG") ||
          strstr(line, "wait_for_prop") ||
