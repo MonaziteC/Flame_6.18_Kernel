@@ -84,6 +84,7 @@ static int stock_firmware(const char *s){
         !strcmp(d,"/dev/block/bootdevice/by-name/modem") && !strcmp(m,"/vendor/firmware_mnt") &&
         !strcmp(t,"vfat") && !strcmp(o,"ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0") && !strcmp(f,"wait,slotselect");
 }
+#include <sys/xattr.h>
 static void fstab9(const char *target,const char *src,int primary){
     struct stat st;
     if(lstat(target,&st)&&errno==ENOENT&&!primary)return;
@@ -111,6 +112,13 @@ static void fstab9(const char *target,const char *src,int primary){
         notice(firmware?"stock firmware mount rule retained":"no exact stock firmware rule; skipped");
     }else fputs("# persist is not used for this RAM boot\n",out);
     REQUIRE(!fclose(out));
+    REQUIRE(!chmod(src,st.st_mode&0777));
+    {
+        char ctx[256];
+        ssize_t n=lgetxattr(target,"security.selinux",ctx,sizeof ctx);
+        if(n>0&&lsetxattr(src,"security.selinux",ctx,(size_t)n,0)<0)
+            notice("fstab selinux xattr copy skipped");
+    }
     REQUIRE(!mount(src,target,NULL,MS_BIND,NULL));
     REQUIRE(!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
 }
@@ -247,8 +255,9 @@ static _Noreturn void handoff9(void){
     }
     close(initfd);close(root);
     floral_rc();
-    fstab9("/android/vendor/etc/fstab.sm8150","/ram.fstab",1);
-    fstab9("/android/vendor/etc/fstab.persist","/ram.persist",0);
+    ram("/ramcfg","mode=0755,size=1m");
+    fstab9("/android/vendor/etc/fstab.sm8150","/ramcfg/ram.fstab",1);
+    fstab9("/android/vendor/etc/fstab.persist","/ramcfg/ram.persist",0);
     REQUIRE(!chdir("/android"));
     if(!sar){
     const char *dirs[]={"bootstrap-apex","config","storage","odm","system_dlkm","vendor_dlkm","odm_dlkm","first_stage_ramdisk","postinstall","data_mirror","cache","mnt","metadata","debug_ramdisk","second_stage_resources","acct","linkerconfig","sys","proc","dev","data","apex","tmp","mnt_extra",NULL};

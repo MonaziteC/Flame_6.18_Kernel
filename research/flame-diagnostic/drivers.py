@@ -27,6 +27,11 @@ for index,(path,prefix) in enumerate([
         number='0U' if op=='open' else '(unsigned int)_IOC_NR(cmd)'
         if key==8:
             number='((cmd == SG_IO || cmd == SG_GET_KEEP_ORPHAN || cmd == 0x5388U) ? cmd : 0U)'
+        err_cond='result < 0'
+        extra_err=''
+        if key==1:
+            err_cond='result < 0 && !(_IOC_NR(cmd) == 15 && result == -EEXIST)'
+            extra_err='\n        if (result < 0)\n            pr_err("QSEECOM: ioctl nr=%u rc=%ld\\n", (unsigned int)_IOC_NR(cmd), result);'
         body='''
 %s
 {
@@ -35,13 +40,14 @@ for index,(path,prefix) in enumerate([
     long result = %s_v20_impl(%s);
     if (%d && !strcmp(current->comm,"flame-kms"))
         return result;
-    if ((result < 0 && atomic_inc_return(&errors) <= 32) ||
-        (result >= 0 && atomic_inc_return(&seen) <= 2))
+    if (((%s) && atomic_inc_return(&errors) <= 32) ||
+        (result >= 0 && atomic_inc_return(&seen) <= 2)) {
         pr_info("FL20DEV %d %%u %%u\\n", %s,
-                result < 0 && result >= -4095 ? (unsigned int)-result : 0U);
+                result < 0 && result >= -4095 ? (unsigned int)-result : 0U);%s
+    }
     return result;
 }
-'''%(signature,name,args,int(key in (4,5)),key,number)
+'''%(signature,name,args,int(key in (4,5)),err_cond,key,number,extra_err)
         s=s[:m.start()]+inner+'\n'+body+s[end:]
     p.write_text(s)
 
@@ -72,7 +78,7 @@ change(sig,r'''static struct dma_buf *flame_system_alloc(const struct flame_allo
     if (IS_ERR_OR_NULL(heap))
         return ERR_PTR(-ENODEV);
     file = filp_open(req->flags ? "/dev/dma_heap/system" :
-                     "/dev/dma_heap/system-uncached", O_RDWR|O_NOFOLLOW|O_NONBLOCK, 0);
+                     "/dev/dma_heap/system-uncached", O_RDONLY|O_NOFOLLOW|O_NONBLOCK, 0);
     if (IS_ERR(file)) {
         buf = ERR_CAST(file);
         goto done;
@@ -96,6 +102,21 @@ change('    if (!flame_request_ok(req->mask, req->flags, req->len))',r'''    if 
         return buf;
     }
     if (!flame_request_ok(req->mask, req->flags, req->len))''')
+# Diagnostic RAM boot runs against unmodified stock /vendor libion.so, which
+# opens /dev/ion O_RDONLY. Keep SELinux open/read/ioctl and DAC enforcement
+# intact while permitting read-only descriptors to issue ION_IOC_ALLOC.
+change('''        if (!(file->f_mode & FMODE_WRITE))
+            return -EACCES;''', '''        if (!(file->f_mode & (FMODE_READ | FMODE_WRITE)))
+            return -EACCES;''')
+change('''        if (IS_ERR(buf))
+            return PTR_ERR(buf);''', r'''        if (IS_ERR(buf)) {
+            static atomic_t ion_errs = ATOMIC_INIT(0);
+            if (atomic_inc_return(&ion_errs) <= 16)
+                pr_err("FLAME-ION: alloc failed mask=0x%x flags=0x%x len=%llu rc=%ld\n",
+                       (unsigned int)req.mask, (unsigned int)req.flags,
+                       (unsigned long long)req.len, PTR_ERR(buf));
+            return PTR_ERR(buf);
+        }''')
 p.write_text(s)
 p=root/'misc/flame_security/qseecom/qseecom.c'
 s=p.read_text()
