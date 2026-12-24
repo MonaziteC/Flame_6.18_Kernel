@@ -8,6 +8,8 @@
 #include <linux/timekeeping.h>
 #include <linux/sched.h>
 #include <linux/string.h>
+#include <linux/kprobes.h>
+#include <linux/atomic.h>
 
 #include <linux/sched/signal.h>
 #include <linux/workqueue.h>
@@ -17,6 +19,47 @@
 // already-configured kernel console/pstore; there is no new transport.
 static char runid[37];
 module_param_string(runid,runid,sizeof(runid),0);
+
+#if defined(CONFIG_KRETPROBES) && defined(CONFIG_ARM64)
+struct bpf_probe_data {
+    unsigned int cmd;
+    bool is_netd;
+};
+static atomic_t bpf_logs = ATOMIC_INIT(0);
+static bool bpf_krp_ok;
+static int bpf_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+    struct bpf_probe_data *d = (struct bpf_probe_data *)ri->data;
+    const struct pt_regs *uregs;
+    bool is_netd = !strncmp(current->comm, "netd", 4);
+    if (!is_netd && strncmp(current->comm, "bpfloader", 9) &&
+        strncmp(current->comm, "NetBpfLoad", 10))
+        return 1;
+    uregs = (const struct pt_regs *)regs->regs[0];
+    if (!uregs)
+        return 1;
+    d->cmd = (unsigned int)uregs->regs[0];
+    d->is_netd = is_netd;
+    return 0;
+}
+static int bpf_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+    struct bpf_probe_data *d = (struct bpf_probe_data *)ri->data;
+    long rc = (long)regs_return_value(regs);
+    if ((rc < 0 || d->is_netd) && atomic_inc_return(&bpf_logs) <= 48)
+        pr_warn("V18 bpf comm=%.16s pid=%d cmd=%u rc=%ld\n",
+                current->comm, current->pid, d->cmd, rc);
+    return 0;
+}
+static struct kretprobe bpf_krp = {
+    .kp.symbol_name = "__arm64_sys_bpf",
+    .entry_handler = bpf_entry,
+    .handler = bpf_ret,
+    .data_size = sizeof(struct bpf_probe_data),
+    .maxactive = 16,
+};
+#endif
+
 static void reasons(void)
 {
     static char msg[1024], saved[6][240];
@@ -126,6 +169,13 @@ static int __init boot_watch_init(void)
     if(err)return err;
     err=atomic_notifier_chain_register(&panic_notifier_list,&panic_nb);
     if(err){unregister_reboot_notifier(&restart_nb);return err;}
+#if defined(CONFIG_KRETPROBES) && defined(CONFIG_ARM64)
+    err=register_kretprobe(&bpf_krp);
+    if(err)
+        pr_warn("V18 bpf probe rc=%d\n",err);
+    else
+        bpf_krp_ok=true;
+#endif
     schedule_delayed_work(&service_work,2*HZ);
     pr_notice("V18 reboot observer registered\n");
     return 0;
@@ -133,6 +183,10 @@ static int __init boot_watch_init(void)
 static void __exit boot_watch_exit(void)
 {
     cancel_delayed_work_sync(&service_work);
+#if defined(CONFIG_KRETPROBES) && defined(CONFIG_ARM64)
+    if(bpf_krp_ok)
+        unregister_kretprobe(&bpf_krp);
+#endif
     atomic_notifier_chain_unregister(&panic_notifier_list,&panic_nb);
     unregister_reboot_notifier(&restart_nb);
 }

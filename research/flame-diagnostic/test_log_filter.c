@@ -40,7 +40,7 @@ int main(void)
     assert(flame_log_select("[   5.132] android.hardware.boot-service.qti: Check failed: bootcontrol_init()"));
     assert(flame_log_select("[   5.133] bootcontrolhal: Could not read merge status: failed to find /misc partition"));
 
-    /* Late-boot stage, USB gadget teardown, and kernel panic/lockup lines must match. */
+    /* Late-boot stage, BPF/netd, USB gadget teardown, and kernel panic/lockup lines must match. */
     assert(flame_log_select("[  47.100] init: processing action (early-boot) from (/vendor/etc/init/hw/init.hardware.rc:120)"));
     assert(flame_log_select("[  47.110] init: starting service 'zygote'..."));
     assert(flame_log_select("[  47.120] apexd: Activated 32 packages"));
@@ -50,6 +50,9 @@ int main(void)
     assert(flame_log_select("[  47.160] Unable to handle kernel NULL pointer dereference at virtual address 0000000000000008"));
     assert(flame_log_select("[  47.170] watchdog: BUG: soft lockup - CPU#0 stuck for 22s!"));
     assert(flame_log_select("[  47.180] V18EVENT run=abc kind=restart code=1 cmd=none"));
+    assert(flame_log_select("[  51.100] NetBpfLoad: loading /apex/com.android.tethering/etc/bpf/netd.o"));
+    assert(flame_log_select("[  51.900] V18 bpf comm=netd pid=696 cmd=8 rc=-22"));
+    assert(flame_log_select("[  15.890] libprocessgroup: Failed to mount controller schedtune: Invalid argument"));
 
     /* Sanitization strips control chars and collapses whitespace. */
     flame_log_observe(&r, "  [  5.12]\tinit: Service 'vold'\x01\x02 exited with status 1\r\n");

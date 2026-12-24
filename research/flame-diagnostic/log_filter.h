@@ -128,12 +128,18 @@ static int flame_log_select(const char *line)
         strstr(line, "FLAME-ION:"))
         return 1;
 
-    /* Capture late-boot stage, USB gadget/configfs, and runtime bring-up. */
+    /* Capture late-boot stage, BPF/netd, USB gadget/configfs, and runtime bring-up. */
     if (strstr(line, "dwc3") ||
         strstr(line, "configfs-gadget") ||
         strstr(line, "usb_gadget") ||
         strstr(line, "flamelog") ||
         strstr(line, "sys.usb.") ||
+        flame_log_has_ci(line, "NetBpfLoad") ||
+        flame_log_has_ci(line, "BpfLoader") ||
+        flame_log_has_ci(line, "BpfHandler") ||
+        flame_log_has_ci(line, "NetdUpdatable") ||
+        flame_log_has_ci(line, "netd1shot") ||
+        flame_log_has_ci(line, "libprocessgroup") ||
         flame_log_has_ci(line, "linkerconfig") ||
         flame_log_has_ci(line, "zygote") ||
         flame_log_has_ci(line, "system_server") ||
