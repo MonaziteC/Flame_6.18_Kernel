@@ -1,5 +1,6 @@
 name: ACK 6.18 flame V18 graphics kernel
 on:
+  workflow_dispatch:
   push:
     branches: [develop]
     paths: ['research/graphics/0001-simpledrm-accept-android-linear-abgr8888.patch', 'configs/**', 'dts/**', 'scripts/**', 'patches/**', '.github/workflows/ack.yml']
