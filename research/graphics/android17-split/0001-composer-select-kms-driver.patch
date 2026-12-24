@@ -1,7 +1,7 @@
 diff --git a/drm/ResourceManager.cpp b/drm/ResourceManager.cpp
 --- a/drm/ResourceManager.cpp
 +++ b/drm/ResourceManager.cpp
-@@ -52,13 +52,32 @@
+@@ -52,13 +52,33 @@
    color_pipeline_enabled_ = Properties::UseColorPipeline();
    force_p3_support_ = Properties::ForceP3Support();
  
@@ -24,7 +24,8 @@ diff --git a/drm/ResourceManager.cpp b/drm/ResourceManager.cpp
 +    } else {
 +      for (uint32_t idx = 0; idx < kPrimaryNodeCount; ++idx) {
 +        const auto path = "/dev/dri/card" + std::to_string(idx);
-+        auto dev = DrmDevice::CreateInstance(path, this, idx, driver);
++        auto dev = DrmDevice::CreateInstance(
++            path, this, static_cast<uint32_t>(drms_.size()), driver);
 +        if (dev) {
 +          drms_.emplace_back(std::move(dev));
 +        }

@@ -27,11 +27,21 @@ for key in drmpp gralloc4 gralloc_handle_has_reserved_size; do
 done
 bash "$here/selective_profile.sh" apply "$temp"
 bash "$here/selective_profile.sh" verify "$temp"
-if ! pkg-config --exists libdrm; then
-    sudo apt-get update -qq
-    sudo apt-get install -y -qq --no-install-recommends libdrm-dev
-fi
+# Host uses distro libdrm.so.2; cross-compilation must never pick up glibc
+# headers from the host. Stage only the DRM ABI headers from the verified tree.
+drm="$temp/external/libdrm"
+inc="$temp/drm-include"
+mkdir -p "$inc"
+cp "$drm"/xf86drm{,Mode}.h "$drm"/include/drm/{drm,drm_fourcc,drm_mode,msm_drm}.h "$inc/"
 ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 test -d "$ndk/toolchains/llvm/prebuilt/linux-x86_64"
 bash "$here/android17-split/run_host_checks.sh" "$temp/external/drm_hwcomposer" "$temp/external/minigbm" \
-     "$(pkg-config --variable=includedir libdrm)" "$ndk" "$temp/output"
+     "$inc" "$ndk" "$temp/output"
+# The retained 32-bit vendor clients still need the 32-bit allocation backend.
+bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+gbm="$temp/external/minigbm"
+"$bin/armv7a-linux-androideabi35-clang" -std=gnu11 -DDRV_MSM \
+    -DHAS_DMABUF_SYSTEM_HEAP -DQCOM_DISABLE_COMPRESSED_NV12 -Wall -Wextra -Werror \
+    -Wno-unused-parameter -I"$gbm" -I"$inc" -fPIC -c "$gbm/msm.c" -o "$temp/output/msm-bionic-arm.o"
+"$bin/llvm-readelf" -h "$temp/output/msm-bionic-arm.o" | grep -E 'Machine:[[:space:]]+ARM$'
+sha256sum "$temp/output/msm-bionic-arm.o"
