@@ -104,3 +104,9 @@ external/SPIRV-Headers
 external/SPIRV-Tools
 toolchain/pgo-profiles
 kernel/configs
+system/extras
+external/lz4
+external/pcre
+external/tinyxml2
+external/fec
+system/tools/xsdc

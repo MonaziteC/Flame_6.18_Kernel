@@ -190,6 +190,7 @@ PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.
 # The selected release is sourced from PixelOS, never guessed or overridden.
+export ALLOW_MISSING_DEPENDENCIES=true
 source build/envsetup.sh
 source vendor/lineage/vars/aosp_target_release
 [[ "$aosp_target_release" =~ ^[a-zA-Z0-9_]+$ ]]
