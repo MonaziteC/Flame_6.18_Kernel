@@ -19,7 +19,7 @@ if [[ ${1:-} != --inner ]]; then
       sync-device|sync-frameworks|sync-gms) limit=900;;
       sync-pixel-vendor) limit=600;;
       sync-platform) limit=1200;;
-      configure) limit=300;;
+      configure) limit=600;;
       graph) limit=1200;;
       allocator-mapper|composer) limit=1800;;
       *) exit 2;;
@@ -131,6 +131,63 @@ fi
 profile_action=verify
 [[ "$phase" != configure ]] || profile_action=apply
 bash "$src/research/graphics/selective_profile.sh" "$profile_action" "$top"
+if [[ "$phase" == configure ]]; then
+    # Run the official Floral MotionSense and 3D FaceID plugin preparation so
+    # custom_flame retains both plugins intact instead of skipping them.
+    python3 - "$top" << 'PYEOF'
+from pathlib import Path
+import subprocess, sys
+import xml.etree.ElementTree as ET
+
+rom = Path(sys.argv[1]).resolve()
+overlay_roots = [
+    "vendor/lineage/overlay/common",
+    "vendor/custom/overlay/common",
+    "device/google/coral/overlay",
+    "device/google/coral/overlay-lineage",
+    "device/google/coral/flame/overlay",
+]
+
+def active_arrays(package, array):
+    files = []
+    for root in overlay_roots:
+        directory = rom / root / package / "res/values"
+        if not directory.is_dir():
+            continue
+        for file in sorted(directory.glob("*.xml")):
+            if any(node.get("name") == array for node in ET.parse(file).getroot()):
+                files.append(file)
+    if package == "frameworks/base/core/res":
+        directory = rom / "vendor/custom/overlay/rro_packages/FrameworkOverlayCustom/res/values"
+        if directory.is_dir():
+            for file in sorted(directory.glob("*.xml")):
+                if any(node.get("name") == array for node in ET.parse(file).getroot()):
+                    files.append(file)
+    return files
+
+def run(plugin, tool, *args):
+    subprocess.run([sys.executable, str(rom / plugin / "tools" / tool), *map(str, args)], cwd=rom, check=True)
+
+motion = "vendor/hecker/floral/motionsense"
+face = "vendor/hecker/floral/faceid"
+run(face, "apply_framework_fixes.py", "--rom-root", rom, "--check")
+for plugin in (motion, face):
+    run(plugin, "fetch_prebuilts.py")
+    run(plugin, "check_port.py")
+run(face, "apply_framework_fixes.py", "--rom-root", rom, "--apply")
+motion_args = ["--rom-root", rom, "--policy-dir", rom / "device/google/coral/sepolicy"]
+for path in active_arrays("frameworks/base/packages/SystemUI", "config_pluginAllowlist"):
+    motion_args += ["--allowlist-xml", path]
+run(motion, "prepare.py", *motion_args)
+face_args = ["--rom-root", rom, "--vendor-tree", rom / "vendor/google/flame"]
+for path in active_arrays("frameworks/base/core/res", "config_biometric_sensors"):
+    face_args += ["--biometrics-xml", path]
+run(face, "prepare.py", *face_args)
+for plugin in (motion, face):
+    run(plugin, "verify_ready.py")
+print("Floral MotionSense and 3D FaceID plugins prepared and verified.")
+PYEOF
+fi
 # Every normal build invocation reuses this tree and its existing out/.
 # The selected release is sourced from PixelOS, never guessed or overridden.
 source build/envsetup.sh
