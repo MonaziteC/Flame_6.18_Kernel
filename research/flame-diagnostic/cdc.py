@@ -8,7 +8,8 @@ def sub(a,b):
     assert a in s,a
     s=s.replace(a,b)
 service_events=Path('research/flame-diagnostic/security_events.h').read_text()
-sub('struct f_acm {',service_events + '\n' + '''#include <linux/kmsg_dump.h>
+log_filter=Path('research/flame-diagnostic/log_filter.h').read_text()
+sub('struct f_acm {',service_events + '\n' + log_filter + '\n' + '''#include <linux/kmsg_dump.h>
 #include <linux/timekeeping.h>
 struct f_acm {
     struct delayed_work pump;
@@ -23,6 +24,7 @@ struct f_acm {
     unsigned int power_mask, first_exit, first_ok, first_err, first_ufs, first_fail, first_dev;
     unsigned int hits[16], calls[9], nr[9], err[9], stage, probeerr, exits[5];
     struct flame_sec_events sec;
+    struct flame_log_ring log;
     char raw[1024];''')
 sub('static int acm_set_alt',Path('research/flame-diagnostic/bootmarks.h').read_text()+'\n'+Path('research/flame-diagnostic/stream.h').read_text()+'\nstatic int acm_set_alt')
 sub('acm->port_handshake_bits = w_value;', 'WRITE_ONCE(acm->port_handshake_bits, w_value);')

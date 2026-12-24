@@ -1,0 +1,56 @@
+diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
+index 706dee9..64e615a 100644
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -168,7 +168,11 @@ static bool is_running_with_software_rendering()
+ }
+ 
+ cros_gralloc_driver::cros_gralloc_driver()
+-    : drv_(init_try_nodes(), drv_destroy_and_close),
++    :
++#if ANDROID_API_LEVEL >= 31 && defined(HAS_DMABUF_SYSTEM_HEAP)
++      allocator_(CreateDmabufHeapBufferAllocator(), FreeDmabufHeapBufferAllocator),
++#endif
++      drv_(init_try_nodes(), drv_destroy_and_close),
+       is_running_with_software_rendering_(is_running_with_software_rendering())
+ {
+ }
+@@ -244,9 +248,11 @@ int cros_gralloc_driver::create_reserved_region(const std::string &buffer_name,
+ 	int ret;
+ 
+ #if ANDROID_API_LEVEL >= 31 && defined(HAS_DMABUF_SYSTEM_HEAP)
+-	ret = allocator_.Alloc(kDmabufSystemHeapName, reserved_region_size);
+-	if (ret >= 0)
+-		return ret;
++	if (allocator_) {
++		ret = DmabufHeapAllocSystem(allocator_.get(), true, reserved_region_size, 0, 0);
++		if (ret >= 0)
++			return ret;
++	}
+ #endif
+ 
+ 	ret = memfd_create_reserved_region(buffer_name, reserved_region_size);
+diff --git a/cros_gralloc/cros_gralloc_driver.h b/cros_gralloc/cros_gralloc_driver.h
+index 4e1fdf2..63df154 100644
+--- a/cros_gralloc/cros_gralloc_driver.h
++++ b/cros_gralloc/cros_gralloc_driver.h
+@@ -16,7 +16,7 @@
+ #include <unordered_map>
+ 
+ #if ANDROID_API_LEVEL >= 31 && defined(HAS_DMABUF_SYSTEM_HEAP)
+-#include <BufferAllocator/BufferAllocator.h>
++#include <BufferAllocator/BufferAllocatorWrapper.h>
+ #endif
+ 
+ class cros_gralloc_driver
+@@ -61,8 +61,8 @@ class cros_gralloc_driver
+ 	int create_reserved_region(const std::string &buffer_name, uint64_t reserved_region_size);
+ 
+ #if ANDROID_API_LEVEL >= 31 && defined(HAS_DMABUF_SYSTEM_HEAP)
+-	/* For allocating cros_gralloc_buffer reserved regions for metadata. */
+-	BufferAllocator allocator_;
++	/* For allocating cros_gralloc_buffer reserved regions via stable C API. */
++	std::unique_ptr<BufferAllocator, void (*)(BufferAllocator *)> allocator_;
+ #endif
+ 
+ 	std::unique_ptr<struct driver, void (*)(struct driver *)> drv_;

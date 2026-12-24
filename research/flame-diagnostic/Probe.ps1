@@ -94,6 +94,7 @@ $limit=(Get-Date).AddSeconds(180)
 $writer=[IO.StreamWriter]::new((Join-Path $PSScriptRoot $logfile),$false,[Text.Encoding]::UTF8)
 $writer.AutoFlush=$true
 $count=0
+$logcount=0
 try {
     $writer.WriteLine("$(Get-Date -Format o) RAM sent")
     while ((Get-Date) -lt $limit) {
@@ -120,6 +121,10 @@ try {
                             $writer.WriteLine($msg)
                             $count++
                             if ($count % 5 -eq 1) { Write-Host $msg }
+                        } elseif ($msg -cmatch '^FL29LOG seq=\d+ [\x20-\x7E]{1,256}$') {
+                            $writer.WriteLine($msg)
+                            $logcount++
+                            if ($logcount -le 40) { Write-Host $msg }
                         }
                     }
                 } catch { $writer.WriteLine("$(Get-Date -Format o) $($_.Exception.GetType().Name)") }
@@ -128,7 +133,7 @@ try {
             Start-Sleep -Milliseconds 600
     }
 } finally {
-    $writer.WriteLine("$(Get-Date -Format o) frames=$count")
+    $writer.WriteLine("$(Get-Date -Format o) frames=$count logs=$logcount")
     $writer.Dispose()
     Write-Host "Saved $logfile"
 }

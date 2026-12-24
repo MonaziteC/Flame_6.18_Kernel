@@ -31,6 +31,7 @@ static void flame_pump(struct work_struct *work)
         a->raw[min_t(size_t,len,sizeof(a->raw)-1)]=0;
         a->bootph |= flame_boot_observe(a->raw);
         flame_sec_observe(&a->sec,a->raw);
+        flame_log_observe(&a->log,a->raw);
         {
             static const char *const services[]={"Service 'vendor.hwcomposer-2-4'","Service 'surfaceflinger'","Service 'vendor.qseecomd'","Service 'keymaster-4-0'","Service 'vendor.keymaster-4-1-citadel'"};
             unsigned int k,n,e;
@@ -159,6 +160,8 @@ static void flame_pump(struct work_struct *work)
     for(i=0;i<17;i++)
         a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," oe%u=%u",i,a->oe[i]);
     a->used+=scnprintf((char *)req->buf+a->used,8192-a->used,"\r\n");
+    if(a->used<8192)
+        a->used+=flame_log_drain(&a->log,(char *)req->buf+a->used,8192-a->used);
     if(a->used){
         req->length=a->used;
         req->zero=1;

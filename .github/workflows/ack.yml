@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [develop]
-    paths: ['research/graphics/0001-simpledrm-accept-android-linear-abgr8888.patch', 'configs/**', 'dts/**', 'scripts/**', 'patches/**', '.github/workflows/ack.yml']
+    paths: ['research/graphics/0001-simpledrm-accept-android-linear-abgr8888.patch', 'research/graphics/0002-simpledrm-accept-android-linear-bgra8888.patch', 'configs/**', 'dts/**', 'scripts/**', 'patches/**', '.github/workflows/ack.yml']
 permissions:
   contents: read
 jobs:

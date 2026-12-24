@@ -1,0 +1,59 @@
+diff --git a/cros_gralloc/aidl/Allocator.cpp b/cros_gralloc/aidl/Allocator.cpp
+index 1500892..b936a35 100644
+--- a/cros_gralloc/aidl/Allocator.cpp
++++ b/cros_gralloc/aidl/Allocator.cpp
+@@ -30,6 +30,9 @@ inline ndk::ScopedAStatus ToBinderStatus(AllocationError error) {
+ 
+ ndk::ScopedAStatus convertToCrosDescriptor(const BufferDescriptorInfo& info,
+                                            struct cros_gralloc_buffer_descriptor& crosDescriptor) {
++    if (info.reservedSize < 0) {
++        return ToBinderStatus(AllocationError::BAD_DESCRIPTOR);
++    }
+     const BufferDescriptorInfoV4 mapperV4Descriptor = {
+         .name{reinterpret_cast<const char*>(info.name.data())},
+         .width = static_cast<uint32_t>(info.width),
+@@ -37,7 +40,7 @@ ndk::ScopedAStatus convertToCrosDescriptor(const BufferDescriptorInfo& info,
+         .layerCount = static_cast<uint32_t>(info.layerCount),
+         .format = static_cast<::android::hardware::graphics::common::V1_2::PixelFormat>(info.format),
+         .usage = static_cast<uint64_t>(info.usage),
+-        .reservedSize = 0,
++        .reservedSize = static_cast<uint64_t>(info.reservedSize),
+     };
+     if (convertToCrosDescriptor(mapperV4Descriptor, &crosDescriptor)) {
+         return ToBinderStatus(AllocationError::UNSUPPORTED);
+diff --git a/cros_gralloc/mapper_stablec/Mapper.cpp b/cros_gralloc/mapper_stablec/Mapper.cpp
+index 63d2818..4d3fe9a 100644
+--- a/cros_gralloc/mapper_stablec/Mapper.cpp
++++ b/cros_gralloc/mapper_stablec/Mapper.cpp
+@@ -760,8 +760,10 @@ AIMapper_Error CrosGrallocMapperV5::getReservedRegion(buffer_handle_t _Nonnull b
+     void* reservedRegionAddr = nullptr;
+     uint64_t reservedRegionSize = 0;
+ 
++    bool found = false;
+     AIMapper_Error error = AIMAPPER_ERROR_NONE;
+     mDriver->with_buffer(crosHandle, [&](cros_gralloc_buffer* crosBuffer) {
++        found = true;
+         int ret = crosBuffer->get_client_reserved_region(&reservedRegionAddr, &reservedRegionSize);
+         if (ret) {
+             reservedRegionAddr = nullptr;
+@@ -770,11 +772,18 @@ AIMapper_Error CrosGrallocMapperV5::getReservedRegion(buffer_handle_t _Nonnull b
+         }
+     });
+ 
+-    if (error != AIMAPPER_ERROR_NONE) {
+-        ALOGE("Failed to getReservedRegion. Failed to getReservedRegion.");
++    if (!found) {
++        ALOGE("Failed to getReservedRegion. Unregistered buffer handle.");
+         return AIMAPPER_ERROR_BAD_BUFFER;
+     }
+ 
++    if (error != AIMAPPER_ERROR_NONE) {
++        ALOGE("Failed to getReservedRegion. Failed to map reserved region.");
++        return error;
++    }
++
++    *outReservedRegion = reservedRegionAddr;
++    *outReservedSize = reservedRegionSize;
+     return AIMAPPER_ERROR_NONE;
+ }
+ 

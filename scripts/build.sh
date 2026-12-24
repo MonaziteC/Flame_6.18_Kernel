@@ -13,11 +13,16 @@ shopt -s nullglob
 for patch in patches/{android,sm8150,flame,drivers}/*.patch; do
   git -C common apply "$root/$patch"
 done
-gfx=research/graphics/0001-simpledrm-accept-android-linear-abgr8888.patch
-git -C common apply --check "$root/$gfx"
-git -C common apply "$root/$gfx"
-git -C common apply --reverse --check "$root/$gfx"
-sha256sum "$gfx" > artifacts/graphics-source.sha256
+gfx_patches=(
+  research/graphics/0001-simpledrm-accept-android-linear-abgr8888.patch
+  research/graphics/0002-simpledrm-accept-android-linear-bgra8888.patch
+)
+for gfx in "${gfx_patches[@]}"; do
+  git -C common apply --check "$root/$gfx"
+  git -C common apply "$root/$gfx"
+done
+git -C common apply --reverse --check "$root/${gfx_patches[1]}"
+sha256sum "${gfx_patches[@]}" > artifacts/graphics-source.sha256
 compiler=()
 if [[ ${USE_CCACHE:-0} == 1 ]]; then
   command -v ccache >/dev/null

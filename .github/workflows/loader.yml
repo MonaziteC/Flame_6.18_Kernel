@@ -1,5 +1,6 @@
 name: Flame temporary loader
 on:
+  workflow_dispatch:
   push:
     branches: [develop]
     paths: ['probe/uboot.sh', '.github/workflows/loader.yml']

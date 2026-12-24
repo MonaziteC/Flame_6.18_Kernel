@@ -9,6 +9,7 @@ python3 "$d/phone.py"
 patch --batch --fuzz=0 -d phone-src/drivers/spi -p1 < probe/geni-gpi-cs.patch
 python3 probe/test-geni-gpi-cs.py phone-src/drivers/spi/spi-geni-qcom.c phone-src/drivers/dma/qcom/gpi.c phone-src/include/linux/dma/qcom-gpi-dma.h phone-src/include/linux/bitfield.h
 patch -d phone-src -p1 < research/graphics/0001-simpledrm-accept-android-linear-abgr8888.patch
+patch -d phone-src -p1 < research/graphics/0002-simpledrm-accept-android-linear-bgra8888.patch
 mkdir -p phone-out evidence/phone
 q=phone-src/arch/arm64/boot/dts/qcom
 cat dts/sm8150-google-flame.dts probe/citadel.dtsi "$d/flame-security.dtsi" > "$q/sm8150-google-flame.dts"

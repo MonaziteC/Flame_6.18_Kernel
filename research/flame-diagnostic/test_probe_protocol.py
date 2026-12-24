@@ -27,5 +27,22 @@ class ProbeProtocolTest(unittest.TestCase):
             with self.subTest(frame=frame):
                 self.assertIsNone(self.matcher.fullmatch(frame))
 
+    def test_sanitized_log_lines_are_accepted_and_invalid_rejected(self):
+        script = Path(__file__).with_name("Probe.ps1").read_text(encoding="utf-8-sig")
+        log_patterns = re.findall(r"-cmatch\s+'(\^FL29LOG [^']+)'", script)
+        self.assertEqual(len(log_patterns), 1)
+        log_re = re.compile(log_patterns[0])
+        self.assertIsNotNone(log_re.fullmatch("FL29LOG seq=1 [ 5.12] init: Service 'vold' exited with status 1"))
+        self.assertIsNotNone(log_re.fullmatch("FL29LOG seq=42 avc: denied { read } for comm=\"vold\""))
+        for bad in (
+            "FL29LOG seq=1 ",
+            "FL29LOG seq=x vold failed",
+            "FL29LOG seq=1 bad\tcontrol",
+            "FL29LOG seq=1 " + ("x" * 257),
+            "FLAME0 seq=1 vold failed",
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNone(log_re.fullmatch(bad))
+
 if __name__ == "__main__":
     unittest.main()

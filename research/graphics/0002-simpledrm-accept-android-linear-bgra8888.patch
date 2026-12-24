@@ -1,0 +1,143 @@
+diff --git a/drivers/gpu/drm/drm_format_helper.c b/drivers/gpu/drm/drm_format_helper.c
+index 9bd4ad0..bd9fdbb 100644
+--- a/drivers/gpu/drm/drm_format_helper.c
++++ b/drivers/gpu/drm/drm_format_helper.c
+@@ -878,6 +878,27 @@ static void drm_fb_xrgb8888_to_abgr8888_line(void *dbuf, const void *sbuf, unsig
+ 	drm_fb_xfrm_line_32to32(dbuf, sbuf, pixels, drm_pixel_xrgb8888_to_abgr8888);
+ }
+ 
++static void drm_fb_bgra8888_to_opaque_xrgb8888_line(void *dbuf, const void *sbuf,
++						    unsigned int pixels)
++{
++	drm_fb_xfrm_line_32to32(dbuf, sbuf, pixels, drm_pixel_bgra8888_to_opaque_xrgb8888);
++}
++
++static void drm_fb_bgra8888_to_opaque_xrgb8888(struct iosys_map *dst,
++					       const unsigned int *dst_pitch,
++					       const struct iosys_map *src,
++					       const struct drm_framebuffer *fb,
++					       const struct drm_rect *clip,
++					       struct drm_format_conv_state *state)
++{
++	static const u8 dst_pixsize[DRM_FORMAT_MAX_PLANES] = {
++		4,
++	};
++
++	drm_fb_xfrm(dst, dst_pitch, dst_pixsize, src, fb, clip, false, state,
++		    drm_fb_bgra8888_to_opaque_xrgb8888_line);
++}
++
+ /**
+  * drm_fb_xrgb8888_to_abgr8888 - Convert XRGB8888 to ABGR8888 clip buffer
+  * @dst: Array of ABGR8888 destination buffers
+@@ -1257,6 +1278,15 @@ int drm_fb_blit(struct iosys_map *dst, const unsigned int *dst_pitch, uint32_t d
+ 		 */
+ 		drm_fb_xrgb8888_to_abgr8888(dst, dst_pitch, src, fb, clip, state);
+ 		return 0;
++	} else if ((fb_format == DRM_FORMAT_BGRA8888 ||
++		    fb_format == DRM_FORMAT_BGRX8888) &&
++		   (dst_format == DRM_FORMAT_XRGB8888 || dst_format == DRM_FORMAT_ARGB8888)) {
++		/*
++		 * Linear BGRA8888/BGRX8888 (LE bytes A/X, R, G, B) byte-swaps to
++		 * XRGB8888/ARGB8888 (LE bytes B, G, R, X/A) with opaque alpha.
++		 */
++		drm_fb_bgra8888_to_opaque_xrgb8888(dst, dst_pitch, src, fb, clip, state);
++		return 0;
+ 	}
+ 
+ 	drm_warn_once(fb->dev, "No conversion helper from %p4cc to %p4cc found.\n",
+diff --git a/drivers/gpu/drm/drm_format_internal.h b/drivers/gpu/drm/drm_format_internal.h
+index ce29dd0..14cd12e 100644
+--- a/drivers/gpu/drm/drm_format_internal.h
++++ b/drivers/gpu/drm/drm_format_internal.h
+@@ -131,6 +131,12 @@ static inline u32 drm_pixel_xrgb8888_to_abgr8888(u32 pix)
+ 	       drm_pixel_xrgb8888_to_xbgr8888(pix);
+ }
+ 
++static inline u32 drm_pixel_bgra8888_to_opaque_xrgb8888(u32 pix)
++{
++	return GENMASK(31, 24) | /* fill alpha bits */
++	       (drm_pixel_xrgb8888_to_bgrx8888(pix) & GENMASK(23, 0));
++}
++
+ static inline u32 drm_pixel_xrgb8888_to_xrgb2101010(u32 pix)
+ {
+ 	pix = ((pix & 0x000000ff) << 2) |
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index f06bb5b..127cca6 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -221,7 +221,7 @@ struct simpledrm_device {
+ #endif
+ 
+ 	/* modesetting */
+-	u32 formats[DRM_SYSFB_PLANE_NFORMATS(1) + 2];
++	u32 formats[DRM_SYSFB_PLANE_NFORMATS(1) + 4];
+ 	struct drm_plane primary_plane;
+ 	struct drm_crtc crtc;
+ 	struct drm_encoder encoder;
+@@ -771,6 +771,8 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 	if (format->format == DRM_FORMAT_XRGB8888 || format->format == DRM_FORMAT_ARGB8888) {
+ 		sdev->formats[nformats++] = DRM_FORMAT_ABGR8888;
+ 		sdev->formats[nformats++] = DRM_FORMAT_XBGR8888;
++		sdev->formats[nformats++] = DRM_FORMAT_BGRA8888;
++		sdev->formats[nformats++] = DRM_FORMAT_BGRX8888;
+ 	}
+ 
+ 	primary_plane = &sdev->primary_plane;
+diff --git a/drivers/gpu/drm/tests/drm_format_helper_test.c b/drivers/gpu/drm/tests/drm_format_helper_test.c
+index d47cb32..967c753 100644
+--- a/drivers/gpu/drm/tests/drm_format_helper_test.c
++++ b/drivers/gpu/drm/tests/drm_format_helper_test.c
+@@ -1249,6 +1249,43 @@ static void drm_test_fb_blit_abgr_to_opaque_rgb(struct kunit *test)
+ 	}
+ }
+ 
++static void drm_test_fb_blit_bgra_to_opaque_rgb(struct kunit *test)
++{
++	/* LE input bytes: alpha, red, green, blue; with row padding. */
++	u8 input[32] __aligned(4) = {
++		0xff, 0x00, 0x00, 0x00, 0x80, 0x41, 0x20, 0x03,
++		0xff, 0x99, 0x88, 0x77, 0x11, 0x11, 0x11, 0x11,
++		0xff, 0x00, 0x00, 0x00, 0xff, 0x10, 0x40, 0x60,
++		0xff, 0x12, 0x23, 0x34, 0x11, 0x11, 0x11, 0x11,
++	};
++	u8 output[24] __aligned(4);
++	const u8 expected[24] = {
++		0x03, 0x20, 0x41, 0xff, 0x77, 0x88, 0x99, 0xff, 0, 0, 0, 0,
++		0x60, 0x40, 0x10, 0xff, 0x34, 0x23, 0x12, 0xff, 0, 0, 0, 0,
++	};
++	const unsigned int pitch = 12;
++	const struct drm_rect clip = DRM_RECT_INIT(1, 0, 2, 2);
++	struct drm_framebuffer fb = {
++		.format = drm_format_info(DRM_FORMAT_BGRA8888),
++		.pitches = {16, 0, 0},
++	};
++	struct iosys_map src = IOSYS_MAP_INIT_VADDR(input);
++	struct iosys_map dst = IOSYS_MAP_INIT_VADDR(output);
++	const u32 formats[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 };
++	const u32 inputs[] = { DRM_FORMAT_BGRA8888, DRM_FORMAT_BGRX8888 };
++	int i, j;
++
++	for (j = 0; j < ARRAY_SIZE(inputs); j++) {
++		fb.format = drm_format_info(inputs[j]);
++		for (i = 0; i < ARRAY_SIZE(formats); i++) {
++			memset(output, 0, sizeof(output));
++			KUNIT_ASSERT_EQ(test, drm_fb_blit(&dst, &pitch, formats[i], &src,
++							  &fb, &clip, &fmtcnv_state), 0);
++			KUNIT_EXPECT_MEMEQ(test, output, expected, sizeof(output));
++		}
++	}
++}
++
+ static void drm_test_fb_xrgb8888_to_xbgr8888(struct kunit *test)
+ {
+ 	const struct convert_xrgb8888_case *params = test->param_value;
+@@ -1761,6 +1798,7 @@ static struct kunit_case drm_format_helper_test_cases[] = {
+ 	KUNIT_CASE_PARAM(drm_test_fb_xrgb8888_to_xbgr8888, convert_xrgb8888_gen_params),
+ 	KUNIT_CASE_PARAM(drm_test_fb_xrgb8888_to_abgr8888, convert_xrgb8888_gen_params),
+ 	KUNIT_CASE(drm_test_fb_blit_abgr_to_opaque_rgb),
++	KUNIT_CASE(drm_test_fb_blit_bgra_to_opaque_rgb),
+ 	KUNIT_CASE_PARAM(drm_test_fb_clip_offset, clip_offset_gen_params),
+ 	KUNIT_CASE_PARAM(drm_test_fb_memcpy, fb_memcpy_gen_params),
+ 	{}
