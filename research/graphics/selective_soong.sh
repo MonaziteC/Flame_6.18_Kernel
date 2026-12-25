@@ -237,11 +237,20 @@ old_pkg = "\tif p.properties.Default_team != nil {\n\t\tctx.AddDependency(ctx.Mo
 new_pkg = "\tif p.properties.Default_team != nil && (!ctx.Config().AllowMissingDependencies() || ctx.OtherModuleExists(*p.properties.Default_team)) {\n\t\tctx.AddDependency(ctx.Module(), nil, *p.properties.Default_team)\n"
 if old_pkg in pkg_txt:
     pkg_go.write_text(pkg_txt.replace(old_pkg, new_pkg, 1), encoding="utf-8")
+# Avoid panic in dexpreopt.dex2oatPathFromDep (e.g. dex_bootjars, qcrilhook)
+# when art/dex2oat is absent in a graphics-only tree with ALLOW_MISSING_DEPENDENCIES=true.
+dex_go = rom / "build/soong/dexpreopt/config.go"
+dex_txt = dex_go.read_text(encoding="utf-8")
+old_dex = '\tif dex2oatModule.IsNil() {\n\t\t// If this happens there\'s probably a missing call to AddToolDeps in DepsMutator.\n\t\tpanic(fmt.Sprintf("Failed to lookup %s dependency", dex2oatBin))\n\t}'
+new_dex = '\tif dex2oatModule.IsNil() {\n\t\tif ctx.Config().AllowMissingDependencies() {\n\t\t\treturn ctx.Config().HostToolPath(ctx, dex2oatBin)\n\t\t}\n\t\t// If this happens there\'s probably a missing call to AddToolDeps in DepsMutator.\n\t\tpanic(fmt.Sprintf("Failed to lookup %s dependency", dex2oatBin))\n\t}'
+if old_dex in dex_txt:
+    dex_go.write_text(dex_txt.replace(old_dex, new_dex, 1), encoding="utf-8")
 PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.
 # The selected release is sourced from PixelOS, never guessed or overridden.
 export ALLOW_MISSING_DEPENDENCIES=true
+export WITH_DEXPREOPT=false
 source build/envsetup.sh
 source vendor/lineage/vars/aosp_target_release
 [[ "$aosp_target_release" =~ ^[a-zA-Z0-9_]+$ ]]
