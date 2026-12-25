@@ -210,6 +210,16 @@ old_cond = "if len(missingApiModules) != 0 && !module.sdkLibraryProperties.Unsaf
 new_cond = "if len(missingApiModules) != 0 && !module.sdkLibraryProperties.Unsafe_ignore_missing_latest_api && !ctx.Config().AllowMissingDependencies() {"
 if old_cond in sdk_go_txt:
     sdk_lib_go.write_text(sdk_go_txt.replace(old_cond, new_cond, 1), encoding="utf-8")
+# In partial trees with ALLOW_MISSING_DEPENDENCIES=true, unused generic system
+# image targets (e.g. aosp_shared_system_image) can resolve against source
+# modules instead of absent prebuilts/module_sdk stubs; relax visibility errors
+# under ALLOW_MISSING_DEPENDENCIES=true.
+vis_go = rom / "build/soong/android/visibility.go"
+vis_txt = vis_go.read_text(encoding="utf-8")
+old_vis = "\t\tif !rule.matches(qualified) {"
+new_vis = "\t\tif !rule.matches(qualified) && !ctx.Config().AllowMissingDependencies() {"
+if old_vis in vis_txt:
+    vis_go.write_text(vis_txt.replace(old_vis, new_vis, 1), encoding="utf-8")
 PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.
