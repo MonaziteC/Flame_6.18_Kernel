@@ -195,12 +195,12 @@ run(face, "prepare.py", *face_args)
 for plugin in (motion, face):
     run(plugin, "verify_ready.py")
 print("Floral MotionSense and 3D FaceID plugins prepared and verified.")
-# Exclude Java SDK stub blueprints in frameworks/base/api that form cycles in
-# partial trees without libcore/APEX stubs; native graphics HALs do not use them.
-for bp in ("Android.bp", "ApiDocs.bp", "StubLibraries.bp"):
-    f = rom / "frameworks/base/api" / bp
-    if f.exists():
-        f.unlink()
+# Exclude all frameworks/base Blueprint files after FaceID/MotionSense
+# verification: native vendor graphics HALs do not depend on frameworks/base
+# modules, and removing frameworks/base/Android.bp also activates Soong's
+# built-in prebuilt aapt2 fallback (prebuilts/sdk/tools) for APEX builds.
+for f in sorted((rom / "frameworks/base").rglob("*.bp")):
+    f.unlink()
 PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.

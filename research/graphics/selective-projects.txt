@@ -113,3 +113,16 @@ system/tools/xsdc
 prebuilts/siso
 prebuilts/clang-tools
 test/app_compat/csuite
+external/arm-optimized-routines
+external/scudo
+external/jemalloc_new
+external/lzma
+system/libprocinfo
+external/abseil-cpp
+external/rust/android-crates-io
+external/rust/cxx
+tools/apksig
+external/bouncycastle
+external/conscrypt
+libnativehelper
+external/python/six
