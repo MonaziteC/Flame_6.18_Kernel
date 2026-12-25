@@ -45,10 +45,12 @@ jobs:
       - name: Reclaim unused runner disk and enable 12G swap for Soong/Kati peak memory
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup || true
-          sudo fallocate -l 12G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 status=none
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          swapon --show || true
+          sudo fallocate -l 12G /flame-swapfile || sudo dd if=/dev/zero of=/flame-swapfile bs=1M count=12288 status=none
+          sudo chmod 600 /flame-swapfile
+          sudo mkswap /flame-swapfile
+          sudo swapon /flame-swapfile
+          swapon --show || true
           free -h
           df -Pm "$RUNNER_TEMP"
       - name: Record job and evidence budget
