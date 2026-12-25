@@ -114,6 +114,7 @@ static void check_services(struct work_struct *work)
 
 #define KEEP 8
 static char history[KEEP][241], line[1024];
+static bool seen_normal_restart;
 static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
 {
     struct kmsg_dump_iter iter = {};
@@ -122,6 +123,7 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
     bool stopping=false;
     bool second=false, handed=false;
     u64 now=ktime_get_seconds();
+    seen_normal_restart = true;
     if(now>300)
         return NOTIFY_DONE;
     kmsg_dump_rewind(&iter);
@@ -161,14 +163,25 @@ static int on_panic(struct notifier_block *nb,unsigned long event,void *arg)
     pr_emerg("V18 kernel panic pid=%d task=%.16s\n",current->pid,current->comm);
     return NOTIFY_DONE;
 }
+static int on_hw_restart(struct notifier_block *nb,unsigned long mode,void *cmd)
+{
+    if(!seen_normal_restart && ktime_get_seconds() > 30 && ktime_get_seconds() < 240){
+        pr_emerg("V18 direct hw_restart mode=%lu pid=%d task=%.16s\n",
+                 mode, current->pid, current->comm);
+        panic("V18 direct hw_restart pid=%d task=%.16s", current->pid, current->comm);
+    }
+    return NOTIFY_DONE;
+}
 static struct notifier_block restart_nb={.notifier_call=on_restart,.priority=200};
 static struct notifier_block panic_nb={.notifier_call=on_panic,.priority=200};
+static struct notifier_block hw_restart_nb={.notifier_call=on_hw_restart,.priority=255};
 static int __init boot_watch_init(void)
 {
     int err=register_reboot_notifier(&restart_nb);
     if(err)return err;
     err=atomic_notifier_chain_register(&panic_notifier_list,&panic_nb);
     if(err){unregister_reboot_notifier(&restart_nb);return err;}
+    register_restart_handler(&hw_restart_nb);
 #if defined(CONFIG_KRETPROBES) && defined(CONFIG_ARM64)
     err=register_kretprobe(&bpf_krp);
     if(err)
@@ -187,6 +200,7 @@ static void __exit boot_watch_exit(void)
     if(bpf_krp_ok)
         unregister_kretprobe(&bpf_krp);
 #endif
+    unregister_restart_handler(&hw_restart_nb);
     atomic_notifier_chain_unregister(&panic_notifier_list,&panic_nb);
     unregister_reboot_notifier(&restart_nb);
 }

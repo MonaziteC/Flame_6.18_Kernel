@@ -10,6 +10,8 @@ for index,(path,prefix) in enumerate([
  ('gpu/drm/drm_file.c','drm'), ('scsi/sg.c','sg')]):
     p=root/path
     s=p.read_text()
+    if index in (0, 1):
+        s='#include <linux/delay.h>\n#include <linux/timekeeping.h>\n'+s
     for op in (['open','ioctl'] if index in (0,1,4) else [['ioctl'],['open']][index-2]):
         name=prefix+'_'+op
         m=re.search(r'(?m)^(?:static\s+)?(?:long|int)\s+'+name+r'\s*\([^;{}]*\)\s*\{',s)
@@ -32,12 +34,30 @@ for index,(path,prefix) in enumerate([
         if key==1:
             err_cond='result < 0 && !(_IOC_NR(cmd) == 15 && result == -EEXIST)'
             extra_err='\n        if (result < 0)\n            pr_err("QSEECOM: ioctl nr=%u rc=%ld\\n", (unsigned int)_IOC_NR(cmd), result);'
+        pre_trace=''
+        post_trace=''
+        if key in (1, 3):
+            pre_trace=(
+                '\n    static atomic_t late_pre = ATOMIC_INIT(0);'
+                '\n    bool traced = false;'
+                '\n    if (ktime_get_seconds() >= 150 && atomic_inc_return(&late_pre) <= 32) {'
+                '\n        traced = true;'
+                f'\n        pr_emerg("V18 PRE key={key} pid=%d comm=%.16s nr=%u\\n",'
+                '\n                 current->pid, current->comm, (unsigned int)_IOC_NR(cmd));'
+                '\n        msleep(250);'
+                '\n    }'
+            )
+            post_trace=(
+                '\n    if (traced)'
+                f'\n        pr_emerg("V18 POST key={key} pid=%d nr=%u rc=%ld\\n",'
+                '\n                 current->pid, (unsigned int)_IOC_NR(cmd), result);'
+            )
         body='''
 %s
 {
     static atomic_t seen = ATOMIC_INIT(0);
-    static atomic_t errors = ATOMIC_INIT(0);
-    long result = %s_v20_impl(%s);
+    static atomic_t errors = ATOMIC_INIT(0);%s
+    long result = %s_v20_impl(%s);%s
     if (%d && !strcmp(current->comm,"flame-kms"))
         return result;
     if (((%s) && atomic_inc_return(&errors) <= 32) ||
@@ -47,7 +67,7 @@ for index,(path,prefix) in enumerate([
     }
     return result;
 }
-'''%(signature,name,args,int(key in (4,5)),err_cond,key,number,extra_err)
+'''%(signature,pre_trace,name,args,post_trace,int(key in (4,5)),err_cond,key,number,extra_err)
         s=s[:m.start()]+inner+'\n'+body+s[end:]
     p.write_text(s)
 
