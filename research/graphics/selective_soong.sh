@@ -165,14 +165,23 @@ def active_arrays(package, array):
                     files.append(file)
     return files
 
-def run(plugin, tool, *args):
-    subprocess.run([sys.executable, str(rom / plugin / "tools" / tool), *map(str, args)], cwd=rom, check=True)
+import time
+
+def run(plugin, tool, *args, retries=1):
+    for attempt in range(1, retries + 1):
+        try:
+            subprocess.run([sys.executable, str(rom / plugin / "tools" / tool), *map(str, args)], cwd=rom, check=True)
+            return
+        except subprocess.CalledProcessError:
+            if attempt >= retries:
+                raise
+            time.sleep(5 * attempt)
 
 motion = "vendor/hecker/floral/motionsense"
 face = "vendor/hecker/floral/faceid"
 run(face, "apply_framework_fixes.py", "--rom-root", rom, "--check")
 for plugin in (motion, face):
-    run(plugin, "fetch_prebuilts.py")
+    run(plugin, "fetch_prebuilts.py", retries=3)
     run(plugin, "check_port.py")
 run(face, "apply_framework_fixes.py", "--rom-root", rom, "--apply")
 motion_args = ["--rom-root", rom, "--policy-dir", rom / "device/google/coral/sepolicy"]
@@ -186,6 +195,12 @@ run(face, "prepare.py", *face_args)
 for plugin in (motion, face):
     run(plugin, "verify_ready.py")
 print("Floral MotionSense and 3D FaceID plugins prepared and verified.")
+# Exclude Java SDK stub blueprints in frameworks/base/api that form cycles in
+# partial trees without libcore/APEX stubs; native graphics HALs do not use them.
+for bp in ("Android.bp", "ApiDocs.bp", "StubLibraries.bp"):
+    f = rom / "frameworks/base/api" / bp
+    if f.exists():
+        f.unlink()
 PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.
