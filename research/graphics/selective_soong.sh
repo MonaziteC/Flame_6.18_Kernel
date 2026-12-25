@@ -220,6 +220,15 @@ old_vis = "\t\tif !rule.matches(qualified) {"
 new_vis = "\t\tif !rule.matches(qualified) && !ctx.Config().AllowMissingDependencies() {"
 if old_vis in vis_txt:
     vis_go.write_text(vis_txt.replace(old_vis, new_vis, 1), encoding="utf-8")
+# Guard upstream AOSP 17 nil-pointer panic in ComplianceMetadataInfo.SetPrebuiltSrc
+# when ALLOW_MISSING_DEPENDENCIES=true and a prebuilt_etc src references an
+# absent :module (e.g. wpa_supplicant.conf).
+cm_go = rom / "build/soong/android/compliance_metadata.go"
+cm_txt = cm_go.read_text(encoding="utf-8")
+old_cm = "\t\tm := GetModuleProxyFromPathDep(ctx, module, tag)\n"
+new_cm = "\t\tm := GetModuleProxyFromPathDep(ctx, module, tag)\n\t\tif m.IsNil() {\n\t\t\treturn\n\t\t}\n"
+if old_cm in cm_txt and "if m.IsNil()" not in cm_txt:
+    cm_go.write_text(cm_txt.replace(old_cm, new_cm, 1), encoding="utf-8")
 PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.
