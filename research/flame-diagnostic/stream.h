@@ -14,6 +14,61 @@ static void flame_stop(struct f_acm *a)
     if(a->port.in->enabled)usb_ep_disable(a->port.in);
     if(a->port.out->enabled)usb_ep_disable(a->port.out);
 }
+static bool flame_stk_match(const struct task_struct *leader,
+                            const struct task_struct *t, const char *comm)
+{
+    char st = task_state_to_char(t);
+    if (t == leader || st == 'D' || st == 'R')
+        return true;
+    return !strncmp(comm, "watchdog", 8) ||
+           !strncmp(comm, "android.bg", 10) ||
+           !strncmp(comm, "android.ui", 10) ||
+           !strncmp(comm, "android.display", 15) ||
+           !strncmp(comm, "android.anim", 12) ||
+           !strncmp(comm, "PackageManager", 14) ||
+           !strncmp(comm, "ActivityManager", 15);
+}
+static void flame_dump_hang(u64 now)
+{
+    struct task_struct *task, *t;
+    int artd_pid = 0, dex_pid = 0, inst_pid = 0, ui_pid = 0, sys_pid = 0;
+    unsigned int logged = 0;
+
+    rcu_read_lock();
+    for_each_process(task) {
+        char pcomm[TASK_COMM_LEN];
+        if (READ_ONCE(task->exit_state))
+            continue;
+        get_task_comm(pcomm, task);
+        if (!strcmp(pcomm, "system_server")) {
+            sys_pid = task_pid_nr(task);
+            for_each_thread(task, t) {
+                char tcomm[TASK_COMM_LEN];
+                if (logged >= 16)
+                    break;
+                get_task_comm(tcomm, t);
+                if (!flame_stk_match(task, t, tcomm))
+                    continue;
+                pr_notice("FL29STK t=%llu tid=%d comm=%.16s st=%c ut=%llu st_ms=%llu\n",
+                          now, task_pid_nr(t), tcomm, task_state_to_char(t),
+                          (unsigned long long)(READ_ONCE(t->utime) / 1000000ULL),
+                          (unsigned long long)(READ_ONCE(t->stime) / 1000000ULL));
+                logged++;
+            }
+        } else if (!strcmp(pcomm, "artd")) {
+            artd_pid = task_pid_nr(task);
+        } else if (!strncmp(pcomm, "dex2oat", 7)) {
+            dex_pid = task_pid_nr(task);
+        } else if (!strcmp(pcomm, "installd")) {
+            inst_pid = task_pid_nr(task);
+        } else if (!strncmp(pcomm, "com.android.sys", 15)) {
+            ui_pid = task_pid_nr(task);
+        }
+    }
+    rcu_read_unlock();
+    pr_notice("FL29STK t=%llu procs sys=%d artd=%d dex2oat=%d installd=%d sysui=%d\n",
+              now, sys_pid, artd_pid, dex_pid, inst_pid, ui_pid);
+}
 static void flame_pump(struct work_struct *work)
 {
     struct f_acm *a=container_of(to_delayed_work(work),struct f_acm,pump);
@@ -26,7 +81,7 @@ static void flame_pump(struct work_struct *work)
     size_t len;
     unsigned int i,budget=4096;
     u64 now=ktime_get_seconds();
-    if(now>=240)return;
+    if(now>=300)return;
     while(budget-- && kmsg_dump_get_line(&a->cursor,false,a->raw,sizeof(a->raw)-1,&len)){
         a->raw[min_t(size_t,len,sizeof(a->raw)-1)]=0;
         a->bootph |= flame_boot_observe(a->raw);
@@ -132,6 +187,12 @@ static void flame_pump(struct work_struct *work)
                 if(!strcmp(name,names[i]))ids[i]=task_pid_nr(task);
         }
         rcu_read_unlock();
+        if (ids[6] && ids[7]) {
+            static u8 stk_done;
+            if (now >= 125 && !(stk_done & 1)) { stk_done |= 1; flame_dump_hang(now); }
+            else if (now >= 165 && !(stk_done & 2)) { stk_done |= 2; flame_dump_hang(now); }
+            else if (now >= 205 && !(stk_done & 4)) { stk_done |= 4; flame_dump_hang(now); }
+        }
         a->used=scnprintf(req->buf,8192,"FLAME29 run=%s t=%llu",runid,now);
         for(i=0;i<ARRAY_SIZE(names);i++)
             a->used+=scnprintf((char *)req->buf+a->used,8192-a->used," %s=%d",labels[i],ids[i]);

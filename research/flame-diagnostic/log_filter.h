@@ -89,7 +89,8 @@ static int flame_log_select(const char *line)
         return 1;
 
     /* Always capture linker/crash/handoff/panic/lockup/OOM diagnostics. */
-    if (strstr(line, "CANNOT LINK EXECUTABLE") ||
+    if (strstr(line, "FL29STK") ||
+        strstr(line, "CANNOT LINK EXECUTABLE") ||
         strstr(line, "Fatal signal") ||
         strstr(line, "Received sys.powerctl") ||
         strstr(line, "V18 ") ||

@@ -87,10 +87,10 @@ if (-not $ready) {
     throw 'U-Boot not detected. Second image withheld. See usb.log.'
 }
 Save-UsbState 'U-Boot verified'
-Write-Host 'V29 diagnostic USB only. No ADB. Recording up to 180 seconds.'
+Write-Host 'V29 diagnostic USB only. No ADB. Recording up to 260 seconds.'
 Read-Fastboot "-s $loader boot 2-ram.img" 45
 $logfile='boot-v29-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.log'
-$limit=(Get-Date).AddSeconds(180)
+$limit=(Get-Date).AddSeconds(260)
 $writer=[IO.StreamWriter]::new((Join-Path $PSScriptRoot $logfile),$false,[Text.Encoding]::UTF8)
 $writer.AutoFlush=$true
 $count=0
