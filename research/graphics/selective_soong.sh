@@ -253,6 +253,14 @@ old_bcp = '\t\tctx.ModuleErrorf("dependency %s does not provide a dex jar: %s", 
 new_bcp = '\t\tif !ctx.Config().AllowMissingDependencies() {\n\t\t\tctx.ModuleErrorf("dependency %s does not provide a dex jar: %s", module, dexJar.InvalidReason())\n\t\t}'
 if old_bcp in bcp_txt:
     bcp_go.write_text(bcp_txt.replace(old_bcp, new_bcp, 1), encoding="utf-8")
+# Skip frozen AIDL import drift checks on unrelated audio/soundtrigger
+# interfaces when imported types are absent under ALLOW_MISSING_DEPENDENCIES=true.
+aidl_go = rom / "system/tools/aidl/build/aidl_api.go"
+aidl_txt = aidl_go.read_text(encoding="utf-8")
+old_aidl = '\t\tif !reflect.DeepEqual(current_imports, last_frozen_imports) {\n\t\t\tif m.isFrozen() {'
+new_aidl = '\t\tif !reflect.DeepEqual(current_imports, last_frozen_imports) {\n\t\t\tif m.isFrozen() && !ctx.Config().AllowMissingDependencies() {'
+if old_aidl in aidl_txt:
+    aidl_go.write_text(aidl_txt.replace(old_aidl, new_aidl, 1), encoding="utf-8")
 PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.
