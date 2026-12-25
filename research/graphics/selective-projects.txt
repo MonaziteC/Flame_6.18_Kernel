@@ -112,3 +112,4 @@ external/fec
 system/tools/xsdc
 prebuilts/siso
 prebuilts/clang-tools
+test/app_compat/csuite
