@@ -54,6 +54,7 @@ wanted = {
     "VENDOR/lib64/libgralloctypes.so",
     "VENDOR/lib64/android.hardware.graphics.allocator-V2-ndk.so",
     "VENDOR/etc/vintf/manifest/mapper.minigbm.xml",
+    "SYSTEM/lib64/libsync.so",
 }
 
 pos = 0
@@ -259,15 +260,18 @@ OUT_SO="$WORK/libminigbm_gralloc.so"
     "$AOSP_LIBS/libgralloctypes.so" \
     "$AOSP_LIBS/libbase.so" \
     "$AOSP_LIBS/libc++.so" \
-    -lbinder_ndk -llog -lnativewindow -lsync -lm -ldl \
+    "$WORK/aosp_prebuilt/SYSTEM/lib64/libsync.so" \
+    -lbinder_ndk -llog -lnativewindow -lm -ldl \
     -o "$OUT_SO"
 
 echo "=== 6. Verify DRV_MSM presence and 100% ABI symbol closure ==="
-strings "$OUT_SO" | grep -E 'backend_msm|msm_bo_create' | head -10
-strings "$OUT_SO" | grep -Fq 'backend_msm'
-
-python3 - "$OUT_SO" "$WORK/aosp_prebuilt/VENDOR/lib64/hw/mapper.minigbm.so" "$WORK/aosp_prebuilt/gralloc_apex_unpacked/bin/hw/android.hardware.graphics.allocator-service.minigbm" << 'PYEOF'
+python3 - "$OUT_SO" "$WORK/aosp_prebuilt/gralloc_apex_unpacked/lib64/libminigbm_gralloc4_utils.so" "$WORK/aosp_prebuilt/VENDOR/lib64/hw/mapper.minigbm.so" "$WORK/aosp_prebuilt/gralloc_apex_unpacked/bin/hw/android.hardware.graphics.allocator-service.minigbm" << 'PYEOF'
 import subprocess, sys
+
+so_strings = subprocess.check_output(["strings", sys.argv[1]], text=True)
+msm_hits = [l for l in so_strings.splitlines() if "backend_msm" in l or "msm_bo_create" in l]
+print("MSM symbols/strings:", msm_hits[:10])
+assert any("backend_msm" in l for l in msm_hits), "backend_msm not found in libminigbm_gralloc.so"
 
 def dyn_defined(path):
     out = subprocess.check_output(["nm", "-D", "--defined-only", path], text=True)
@@ -277,8 +281,8 @@ def dyn_undef_minigbm(path):
     out = subprocess.check_output(["nm", "-D", "-u", path], text=True)
     return {line.split()[-1] for line in out.splitlines() if line.strip() and any(k in line for k in ("cros_gralloc", "drv_", "gbm"))}
 
-provided = dyn_defined(sys.argv[1])
-for client in sys.argv[2:]:
+provided = dyn_defined(sys.argv[1]) | dyn_defined(sys.argv[2])
+for client in sys.argv[3:]:
     needed = dyn_undef_minigbm(client)
     missing = sorted(needed - provided)
     print(f"ABI check {client}: needed={len(needed)} missing={len(missing)}")
