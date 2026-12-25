@@ -132,6 +132,7 @@ clone_aosp external/minigbm minigbm
 clone_aosp external/libdrm libdrm
 clone_aosp system/core system_core
 clone_aosp system/logging system_logging
+clone_aosp system/libbase system_libbase
 clone_aosp system/memory/libdmabufheap libdmabufheap
 clone_aosp hardware/libhardware libhardware
 clone_aosp hardware/interfaces hardware_interfaces
@@ -194,6 +195,7 @@ COMMON_INC=(
     -I"$WORK/src/system_core/include"
     -I"$WORK/src/system_core/libsync/include"
     -I"$WORK/src/system_logging/liblog/include"
+    -I"$WORK/src/system_libbase/include"
     -I"$WORK/src/libdmabufheap/include"
     -I"$WORK/src/libhardware/include"
     -I"$WORK/src/frameworks_native/libs/nativebase/include"
@@ -255,6 +257,7 @@ OUT_SO="$WORK/libminigbm_gralloc.so"
     "$AOSP_LIBS/libdmabufheap.so" \
     "$AOSP_LIBS/libdrm.so" \
     "$AOSP_LIBS/libgralloctypes.so" \
+    "$AOSP_LIBS/libbase.so" \
     "$AOSP_LIBS/libc++.so" \
     -lbinder_ndk -llog -lnativewindow -lsync -lm -ldl \
     -o "$OUT_SO"
