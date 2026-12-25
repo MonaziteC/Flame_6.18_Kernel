@@ -229,6 +229,14 @@ old_cm = "\t\tm := GetModuleProxyFromPathDep(ctx, module, tag)\n"
 new_cm = "\t\tm := GetModuleProxyFromPathDep(ctx, module, tag)\n\t\tif m.IsNil() {\n\t\t\treturn\n\t\t}\n"
 if old_cm in cm_txt and "if m.IsNil()" not in cm_txt:
     cm_go.write_text(cm_txt.replace(old_cm, new_cm, 1), encoding="utf-8")
+# Skip missing default_team (trendy_team_*) metadata dependencies in package{}
+# blocks under ALLOW_MISSING_DEPENDENCIES=true when frameworks/base/*.bp is excluded.
+pkg_go = rom / "build/soong/android/package.go"
+pkg_txt = pkg_go.read_text(encoding="utf-8")
+old_pkg = "\tif p.properties.Default_team != nil {\n\t\tctx.AddDependency(ctx.Module(), nil, *p.properties.Default_team)\n"
+new_pkg = "\tif p.properties.Default_team != nil && (!ctx.Config().AllowMissingDependencies() || ctx.OtherModuleExists(*p.properties.Default_team)) {\n\t\tctx.AddDependency(ctx.Module(), nil, *p.properties.Default_team)\n"
+if old_pkg in pkg_txt:
+    pkg_go.write_text(pkg_txt.replace(old_pkg, new_pkg, 1), encoding="utf-8")
 PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.
