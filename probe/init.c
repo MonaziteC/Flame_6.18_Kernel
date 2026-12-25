@@ -33,28 +33,103 @@ static void put(const char *path, const char *value) {
     if (write(fd, value, strlen(value)) != (ssize_t)strlen(value)) stop();
     close(fd);
 }
+/* Discover the complete topology before locking a parent disk. Do not clear any
+ * existing RO flag. The parent-disk exceptions are intentional in this engineering boot. */
+static int lock_storage;
+struct storage_entry {
+    char name[64], parent[64];
+    unsigned allowed;
+    int partition;
+};
+static int storage_entry(const char *path,struct storage_entry *e){
+    char uevent[256],line[256],resolved[4096];
+    const char *base=strrchr(path,'/');
+    if(!base||strlen(base+1)>=sizeof e->name)return 0;
+    strcpy(e->name,base+1);
+    if(snprintf(uevent,sizeof uevent,"%s/uevent",path)>=(int)sizeof uevent)return 0;
+    FILE *f=fopen(uevent,"r");
+    if(!f)return 0;
+    int type=0;
+    while(fgets(line,sizeof line,f)){
+        if(!strchr(line,'\n')){fclose(f);return 0;}
+        if(!strcmp(line,"DEVTYPE=partition\n")){e->partition=1;type++;}
+        if(!strcmp(line,"DEVTYPE=disk\n"))type++;
+        if(!strcmp(line,"PARTNAME=userdata\n"))e->allowed=1;
+        if(!strcmp(line,"PARTNAME=metadata\n"))e->allowed=2;
+        if(!strcmp(line,"PARTNAME=misc\n"))e->allowed=4;
+    }
+    int failed=ferror(f);fclose(f);
+    if(failed||type!=1||(!e->partition&&e->allowed))return 0;
+    if(e->partition){
+        if(!realpath(path,resolved))return 0;
+        char *slash=strrchr(resolved,'/');
+        if(!slash||strcmp(slash+1,e->name))return 0;
+        *slash=0;slash=strrchr(resolved,'/');
+        if(!slash||strlen(slash+1)>=sizeof e->parent)return 0;
+        strcpy(e->parent,slash+1);
+    }
+    return 1;
+}
 static int guard(void) {
     glob_t g = {0};
-    int rc = glob("/sys/class/block/sd*", 0, NULL, &g);
-    if (rc == GLOB_NOMATCH) return 0;
-    if (rc) stop();
-    int n = 0;
-    for (size_t i=0; i<g.gl_pathc; ++i) {
-        char dev[128];
-        const char *base = strrchr(g.gl_pathv[i], '/');
-        if (!base || snprintf(dev, sizeof dev, "/dev%s", base) >= (int)sizeof dev) stop();
-        int fd = open(dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd<0 && (errno==ENOENT || errno==ENXIO)) { n=-1; continue; }
-        must(fd);
-        int one=1, ro=0;
-        must(ioctl(fd, BLKROSET, &one));
-        must(ioctl(fd, BLKROGET, &ro));
-        if (!ro) stop();
-        if (n>=0) ++n;
+    int rc=glob("/sys/class/block/sd*",0,NULL,&g);
+    if(rc==GLOB_NOMATCH)return 0;
+    if(rc)stop();
+    struct storage_entry *e=calloc(g.gl_pathc,sizeof *e);
+    if(!e)stop();
+    int n=-1;unsigned allowed=0;
+    for(size_t i=0;i<g.gl_pathc;i++){
+        if(!storage_entry(g.gl_pathv[i],&e[i]))goto out;
+        if(allowed&e[i].allowed)goto out;
+        allowed|=e[i].allowed;
+    }
+    /* Super-only disposable QEMU is the zero-target case. Reject a partial set. */
+    if(allowed&&allowed!=7)goto out;
+    for(size_t i=0;i<g.gl_pathc;i++){
+        if(e[i].partition){
+            int parent=0;
+            for(size_t j=0;j<g.gl_pathc;j++)
+                if(!e[j].partition&&!strcmp(e[i].parent,e[j].name))parent++;
+            if(parent!=1)goto out;
+        }
+        char dev[128];int fd;
+        if(snprintf(dev,sizeof dev,"/dev/%s",e[i].name)>=(int)sizeof dev)stop();
+        fd=open(dev,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+        if(fd<0)goto out;
+        struct stat st;
+        if(fstat(fd,&st)||!S_ISBLK(st.st_mode)){close(fd);goto out;}
         close(fd);
     }
-    globfree(&g);
-    return n;
+    if(lock_storage){
+        for(size_t i=0;i<g.gl_pathc;i++){
+            int writable=e[i].allowed!=0;
+            if(!e[i].partition)
+                for(size_t j=0;j<g.gl_pathc;j++)
+                    if(e[j].allowed&&!strcmp(e[j].parent,e[i].name))writable=1;
+            char dev[128],msg[160];int one=1,ro=-1;
+            if(snprintf(dev,sizeof dev,"/dev/%s",e[i].name)>=(int)sizeof dev)stop();
+            int fd=open(dev,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+            must(fd);
+            if(!writable)must(ioctl(fd,BLKROSET,&one));
+            must(ioctl(fd,BLKROGET,&ro));
+            if(ro!=(!writable))stop();
+            close(fd);
+            snprintf(msg,sizeof msg,"V18 storage %s %s",e[i].name,writable?"writable exception":"partition/LUN read-only");
+            logline(msg);
+        }
+    }
+    /* Detect hotplug/topology drift before making this snapshot authoritative. */
+    glob_t now={0};
+    if(glob("/sys/class/block/sd*",0,NULL,&now)||now.gl_pathc!=g.gl_pathc){
+        globfree(&now);goto out;
+    }
+    for(size_t i=0;i<g.gl_pathc;i++){
+        if(strcmp(g.gl_pathv[i],now.gl_pathv[i])){globfree(&now);goto out;}
+    }
+    globfree(&now);
+    n=(int)g.gl_pathc;
+out:
+    free(e);globfree(&g);return n;
 }
 static char boot_id[37];
 static void read_boot_id(void) {
@@ -168,7 +243,7 @@ int main(void) {
         if(stable>=4 && i>=7)break;
         sleep(1);
     }
-    if(stable<4){logline("V18 no stable read-only storage");stop();}
+    if(stable<4){logline("V18 no stable storage topology");stop();}
 
 #ifdef FLAME_SECURITY_BUILTIN
     const char *mods[]={"i2c-qcom-geni","max1720x_battery","qcom_tsens","qcom-cpufreq-hw","pm8941-pwrkey","rtc-pm8xxx","ftm5",NULL};
@@ -179,9 +254,10 @@ int main(void) {
 #endif
     for(int i=0;mods[i];i++)if(load_module(mods[i]))logline(mods[i]);
     logline(access("/sys/class/citadel/citadel0",F_OK)?"V18 citadel0 pending":"V18 citadel0 present");
+    lock_storage=1;
     if(guard()!=prev)stop();
     wdt_state();
-    logline("V18 storage protected, entering mount stage");
+    logline("V18 real-userdata bring-up, partition/LUN RO locks and writable parent exceptions, entering mount stage");
     if(load_module("boot_watch"))logline("V18 observer unavailable");
     finish_console(usb);
     sleep(3);

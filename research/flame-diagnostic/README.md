@@ -1,7 +1,7 @@
 # Flame V29 diagnostic RAM boot
 
 Unlocked Pixel 4 flame, active slot b only. Keep all files together beside Windows platform-tools. Run powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Probe.ps1 -Boot
-USB reserved for CDC during diagnostic boot. No ADB. Collect boot-v29-*.log, and usb.log if no frames. The host stops after 180s, phone does not automatically stop. This boots the installed OS which can write data. No flashing or formatting.
+USB reserved for CDC during diagnostic boot. No ADB. Collect boot-v29-*.log, and usb.log if no frames. The host stops after 260s; the phone does not automatically stop. This real-userdata engineering boot may format and write userdata and metadata. Do not use on a phone with data to preserve.
 
 Fields are boot UUID, uptime, process IDs by exact comm (zero means no matching sample), then cumulative kernel message substring counts m0..15 in stream.h declaration order. Counts are mentions, not failure codes. Short processes can be missed. In addition to periodic FLAME29 counter frames, the collector streams bounded, ASCII-sanitized FL29LOG seq=<n> lines filtered to boot, vold/storage, security/TEE/Citadel, SELinux AVC, and graphics failure records. USB ownership differs from normal boot and Android can still disconnect the gadget. Does not verify HAL operations or desktop.
 
@@ -10,9 +10,9 @@ c/n/e 0..5 = bounded message count, first failing request number and errno for Q
 V21 enables the stock SCSI generic driver for the vendor UFS RPMB client. No SG commands are issued by the collector. Android vendor services may communicate with persistent hardware. Only use on a test phone. The legacy ION shim accepts ordinary system heap 25 via permission-checked native dma heaps. No protected heaps, GPU userspace replacement or display HAL replacement.
 Slots 6,7,8 show system heap allocation, SG open and ioctl. Stage 0=no report, 1=board, 2=control, 3=device init, 4=DT, 5=CE, 6=clock, 7=bus, 8=app region, 9=threads, 10=device creation, 11=ION registration, 12=pool error. pe=errno of latest probe step.
 
-V29 keeps the stock listener readiness wait and the separate StrongBox wait; it does not report either as satisfied unless the system reaches it normally. With a failing vendor daemon it can stop earlier than V21. The temporary test uses RAM for /data and /metadata; it does not validate unlocking or booting with your real userdata.
+V29 keeps the stock listener readiness wait and the separate StrongBox wait; it does not report either as satisfied unless the system reaches it normally. With a failing vendor daemon it can stop earlier than V21. This engineering candidate leaves /data and /metadata to Android mount_all on the erased test phone. Actual encrypted storage initialization remains unverified.
 
-V29 enables ordinary extended attributes on the diagnostic RAM filesystem without changing Android policy. CI checks write, read, and removal on both temporary mounts. This does not demonstrate that the vendor daemon starts, or that a real phone reaches the desktop.
+The previous tmpfs xattr gate does not apply to real userdata. QEMU checks the fstab transformation, block_guard, read-only super, cgroups and PID1 handoff only; it does not test real userdata mounts, encryption or physical partition isolation.
 
 Anonymous diagnostic fields:
 - n8: first failed SG request when recognized (0x2285 SG_IO, 0x2288 SG_GET_KEEP_ORPHAN, 0x5388 vendor UFS query). Zero is unrecognized or no recorded failure; use e8 to distinguish. Older V21 values were only the command number's low byte.
@@ -22,7 +22,7 @@ Anonymous diagnostic fields:
 
 V29 supports only privileged UFS 0x5388 READ_DESC requests for device, geometry and unit descriptors on floral. No new write commands or provisioning. uok/ufail record success/error bitmaps, bits 0..3 = header/permission, device, geometry, unit. ue0..3 retain first errno per class. No descriptor bytes sent via CDC.
 
-V29 pins and wakes the UFS device WLUN for descriptor reads. pmerr tracks wake errors. opok/operr are accumulated qseecomd open successes/failures, oe0..11 first errno: bootdevice SSD, legacy SSD, by-partlabel SSD, QSEECom, ION, wake_lock, RPMB config, bootdevice, RPMB/SSD/DRMFS/DRMTime libraries. An absent marker is inconclusive. Graphics startup follows the installed init actions. No change to listener or StrongBox checks. No persistent partition unlocked.
+V29 pins and wakes the UFS device WLUN for descriptor reads. pmerr tracks wake errors. opok/operr are accumulated qseecomd open successes/failures, oe0..11 first errno: bootdevice SSD, legacy SSD, by-partlabel SSD, QSEECom, ION, wake_lock, RPMB config, bootdevice, RPMB/SSD/DRMFS/DRMTime libraries. An absent marker is inconclusive. Graphics startup follows the installed init actions. No change to listener or StrongBox checks. No new UFS query write commands; see the real-userdata build notes below for storage exceptions.
 
 
 V29 tries to keep UFS awake until reboot. pwr bits 0/1/2 mean the controller power/control, device WLUN power/control and clock gating writes succeeded. This can increase power draw. Missing nodes are nonfatal. Before starting vendor.qseecomd, init waits up to two seconds each for the SSD link. No partition contents are read by these checks.
@@ -36,5 +36,11 @@ drmok/drmerr contain three 8-bit groups (simpledrm, msm, other) for DRM ioctl su
 V29 runs a short child before Android. It checks the active 1080x2280 simpledrm route with a fresh ordinary DMA heap buffer. After a successful TEST_ONLY on ABGR8888 it tests the restore configuration, writes fresh RGB bars with a white top and dark bottom, presents them for about 0.9 seconds, then attempts to restore the previous plane. It never reads existing pixels. Its DRM and heap calls are excluded from the Android counters. kmsstep: 0 unavailable/child error, 1 card, 2 PRIME import capability, 3 atomic client, 4 active plane and properties, 5 heap allocation, 6 import, 7 ADDFB2, 8 TEST_ONLY, 9 pass. kmserr is errno. kmsfmt: 0 unknown, 1 ABGR8888, 2 XRGB8888. Passing does not verify Adreno or an Android HAL.
 The RAM-only data and secnvm subdirectories use the floral fs-stage modes earlier. The original fs actions and service barriers remain. No access decision is changed. perm tracks qseecomd permission errors as three nibbles (inode/DAC, device cgroup, LSM); bits per nibble are block, char, directory, other. auditkind summarizes qseecomd-related AVC text in stream.h order; absence is inconclusive. These summaries are cumulative and do not prove which call terminated a process.
 
-V29 registers the top-level floral SoC platform device as soc to match the installed UFS partition paths. DT paths remain /soc@0. No security policy edits, raw disk writes or changes to the block guard. Verify pwr=7 and compare oe0/opok, perm and auditkind.
+V29 registers the top-level floral SoC platform device as soc to match the installed UFS partition paths. DT paths remain /soc@0. No SELinux or block_guard policy edits. The real-userdata candidate permits the storage exceptions described below. Verify pwr=7 and compare oe0/opok, perm and auditkind.
 show=0 no report, 1 original plane precheck, 2 fill and sync, 3 blocking commit, 4 fence check, 5 fence passed but restore failed, 6 fence and restore passed. showerr and restoreerr are separate errno fields. A successful in-kernel commit does not prove visible pixels. This uses CPU-written buffers, independent of Adreno and SurfaceFlinger.
+
+## BUILD-NOTES: real-userdata bring-up (internal engineering only)
+
+Authorized only for the erased Pixel 4 test phone. The partition labels userdata, metadata and misc and their parent whole-disk devices are writable exceptions. All other discovered child partitions and other LUNs are set BLKROSET=1; the original block_guard continues to deny subsequent BLKROSET calls. This is not whole-disk read-only protection; writes through the parent disk are not isolated by the child flags. Other partitions and persistent hardware may be at risk. Do not test with data to preserve.
+
+The fstab retains formattable for the intended empty userdata/metadata; data encryption uses the ACK fscrypt v2 configuration, not legacy ICE or the old metadata encryption directory. Existing encrypted data is not supported by this candidate. The stock SELinux Enforcing, FaceID, MotionSense and Citadel checks are unchanged; actual hardware integration and encrypted storage operation remain unverified. The diagnostic protocol stays V29, not a V30 release.

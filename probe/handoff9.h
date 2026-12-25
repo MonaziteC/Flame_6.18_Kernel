@@ -40,7 +40,7 @@ static void block_guard(void){
     REQUIRE(syscall(SYS_seccomp,SECCOMP_SET_MODE_FILTER,0,&prog)==0);
 }
 // Replace the two device-specific mount lists in RAM only. The logical partitions
-// are already mounted. Only the stock slot-selected read-only firmware rule may reach mount_all.
+// are already mounted. Retain exact stock firmware, misc, metadata, userdata and zram rules.
 // RAM-only adaptation for the floral rc. Never claim secure services are ready.
 static void floral_rc(void){
     const char *target="/android/vendor/etc/init/hw/init.sm8150.rc";
@@ -91,6 +91,29 @@ static int stock_misc(const char *s){
         !strcmp(d,"/dev/block/bootdevice/by-name/misc") && !strcmp(m,"/misc") &&
         !strcmp(t,"emmc") && !strcmp(o,"defaults") && !strcmp(f,"defaults");
 }
+static int stock_metadata(const char *s){
+    char d[128],m[128],t[16],o[256],f[256],extra;
+    return sscanf(s,"%127s %127s %15s %255s %255s %c",d,m,t,o,f,&extra)==5 &&
+        !strcmp(d,"/dev/block/by-name/metadata") && !strcmp(m,"/metadata") &&
+        !strcmp(t,"ext4") &&
+        !strcmp(o,"noatime,nosuid,nodev,discard,data=journal,commit=1") &&
+        !strcmp(f,"wait,formattable,first_stage_mount,check");
+}
+static int stock_userdata(const char *s){
+    char d[128],m[128],t[16],o[256],f[512],extra;
+    return sscanf(s,"%127s %127s %15s %255s %511s %c",d,m,t,o,f,&extra)==5 &&
+        !strcmp(d,"/dev/block/bootdevice/by-name/userdata") && !strcmp(m,"/data") &&
+        !strcmp(t,"f2fs") &&
+        !strcmp(o,"noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier") &&
+        !strcmp(f,"latemount,wait,check,quota,formattable,fileencryption=ice,reservedsize=128M,sysfs_path=/dev/sys/block/bootdevice,keydirectory=/metadata/vold/metadata_encryption,checkpoint=fs");
+}
+static int stock_zram(const char *s){
+    char d[128],m[128],t[16],o[32],f[256],extra;
+    return sscanf(s,"%127s %127s %15s %31s %255s %c",d,m,t,o,f,&extra)==5 &&
+        !strcmp(d,"/dev/block/zram0") && !strcmp(m,"none") &&
+        !strcmp(t,"swap") && !strcmp(o,"defaults") &&
+        !strcmp(f,"zramsize=2147483648,max_comp_streams=8,zram_backingdev_size=512M");
+}
 #include <sys/xattr.h>
 static void fstab9(const char *target,const char *src,int primary){
     struct stat st;
@@ -99,7 +122,7 @@ static void fstab9(const char *target,const char *src,int primary){
     FILE *out=fopen(src,"wx");REQUIRE(out);
     if(primary){
         FILE *in=fopen(target,"r");REQUIRE(in);
-        char line[2048],dev[128],mountpoint[128];unsigned mask=0,firmware=0,misc=0;
+        char line[2048],dev[128],mountpoint[128];unsigned mask=0,firmware=0,misc=0,meta=0,udata=0,zram=0;
         const char *parts[]={"system","system_ext","vendor","product"};
         while(fgets(line,sizeof line,in)){
             if(!strchr(line,'\n')&&!feof(in))fail9("oversize fstab line");
@@ -115,15 +138,32 @@ static void fstab9(const char *target,const char *src,int primary){
                 REQUIRE(fputs("/dev/block/bootdevice/by-name/misc /misc emmc defaults defaults\n",out)>=0);
                 continue;
             }
+            if(stock_metadata(line)){
+                REQUIRE(!meta);meta=1;
+                REQUIRE(fputs("/dev/block/bootdevice/by-name/metadata /metadata ext4 noatime,nosuid,nodev,discard,data=journal,commit=1 wait,formattable,check\n",out)>=0);
+                continue;
+            }
+            if(stock_userdata(line)){
+                REQUIRE(!udata);udata=1;
+                /* Fresh erased test userdata only: standard fscrypt v2. */
+                REQUIRE(fputs("/dev/block/bootdevice/by-name/userdata /data f2fs noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier latemount,wait,check,quota,formattable,fileencryption=aes-256-xts:aes-256-cts:v2,reservedsize=128M,sysfs_path=/dev/sys/block/bootdevice,checkpoint=fs\n",out)>=0);
+                continue;
+            }
+            if(stock_zram(line)){
+                REQUIRE(!zram);zram=1;
+                REQUIRE(fputs("/dev/block/zram0 none swap defaults zramsize=2147483648,max_comp_streams=8,zram_backingdev_size=512M\n",out)>=0);
+                continue;
+            }
             if(sscanf(line,"%127s %127s",dev,mountpoint)!=2)continue;
             for(int i=0;i<4;i++)if(!strcmp(dev,parts[i])&&mountpoint[0]=='/'&&!strcmp(mountpoint+1,parts[i])){
                 fprintf(out,"%s /%s ext4 ro wait,slotselect,logical,first_stage_mount\n",dev,dev);
                 mask|=1u<<i;
             }
         }
-        REQUIRE(!ferror(in));fclose(in);REQUIRE(mask==15);
+        REQUIRE(!ferror(in));fclose(in);REQUIRE(mask==15 && meta && udata && zram);
         notice(firmware?"stock firmware mount rule retained":"no exact stock firmware rule; skipped");
         notice(misc?"stock misc partition rule retained":"no exact stock misc rule; skipped");
+        notice("real-userdata: exact metadata, userdata and zram rules adapted");
     }else fputs("# persist is not used for this RAM boot\n",out);
     REQUIRE(!fclose(out));
     REQUIRE(!chmod(src,st.st_mode&0777));
@@ -441,8 +481,8 @@ static _Noreturn void handoff9(void){
     REQUIRE(!symlink("/storage/self/primary","sdcard"));
     REQUIRE(!symlink("/system/etc/init/hw/init.rc","init.rc"));
     }
-    ram("data","mode=0771,uid=1000,gid=1000,size=1536m");
-    ram("metadata","mode=0771,uid=0,gid=1000,size=64m");
+    /* Keep mountpoints on the underlying root; Android mounts real partitions. */
+    directory("data");directory("metadata");
     ram("mnt","mode=0755,size=128m");
     directory("mnt/vendor");directory("mnt/product");directory("mnt/vendor/persist");
     if(!fw){
