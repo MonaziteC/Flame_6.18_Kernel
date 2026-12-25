@@ -35,6 +35,7 @@ for old, new in [
      "ireq.sglistinfo_ptr = (uint32_t)data->sglistinfo_shm.paddr;"),
     ("ireq_64bit.sglistinfo_ptr = (uint64_t)virt_to_phys(table);",
      "ireq_64bit.sglistinfo_ptr = (uint64_t)data->sglistinfo_shm.paddr;"),
+    ("\tstruct sglist_info *table = data->sglistinfo_ptr;\n", ""),
 ]:
     if result.count(old) != 2:
         raise SystemExit(f"unexpected sglistinfo virt_to_phys count: {old!r} -> {result.count(old)}")
