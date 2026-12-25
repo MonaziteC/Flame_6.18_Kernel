@@ -153,7 +153,7 @@ GEN_INC="$WORK/gen_inc"
 GEN_OUT="$WORK/gen_out"
 mkdir -p "$GEN_INC" "$GEN_OUT"
 for f in BlendMode.aidl Cta861_3.aidl Dataspace.aidl ExtendableType.aidl Smpte2086.aidl XyColor.aidl; do
-    "$AIDL" --lang=ndk -I "$AIDL_SRC" -h "$GEN_INC" -o "$GEN_OUT" "$AIDL_SRC/android/hardware/graphics/common/$f"
+    "$AIDL" --lang=ndk --structured --stability=vintf --min_sdk_version=35 -I "$AIDL_SRC" -h "$GEN_INC" -o "$GEN_OUT" "$AIDL_SRC/android/hardware/graphics/common/$f"
 done
 
 echo "=== 4. Prepare AOSP-compatible libc++ (__1 ABI namespace) headers ==="
@@ -191,6 +191,7 @@ COMMON_INC=(
     -I"$WORK/src/libdrm/android"
     -I"$WORK/src/system_core/libcutils/include"
     -I"$WORK/src/system_core/libsystem/include"
+    -I"$WORK/src/system_core/include"
     -I"$WORK/src/system_core/libsync/include"
     -I"$WORK/src/system_logging/liblog/include"
     -I"$WORK/src/libdmabufheap/include"
@@ -198,6 +199,9 @@ COMMON_INC=(
     -I"$WORK/src/frameworks_native/libs/nativebase/include"
     -I"$WORK/src/frameworks_native/libs/nativewindow/include"
     -I"$WORK/src/frameworks_native/libs/arect/include"
+    -I"$WORK/src/frameworks_native/libs/binder/ndk/include_cpp"
+    -I"$WORK/src/frameworks_native/libs/binder/ndk/include_ndk"
+    -I"$WORK/src/frameworks_native/libs/binder/ndk/include_platform"
     -I"$GEN_INC"
 )
 
