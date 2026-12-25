@@ -14,8 +14,8 @@ static void flame_stop(struct f_acm *a)
     if(a->port.in->enabled)usb_ep_disable(a->port.in);
     if(a->port.out->enabled)usb_ep_disable(a->port.out);
 }
-static bool flame_stk_match(const struct task_struct *leader,
-                            const struct task_struct *t, const char *comm)
+static bool flame_stk_match(struct task_struct *leader,
+                            struct task_struct *t, const char *comm)
 {
     char st = task_state_to_char(t);
     if (t == leader || st == 'D' || st == 'R')
