@@ -174,6 +174,39 @@ static void product_prop9(void){
     REQUIRE(!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
     notice("stripped ro.bpf.kver_override from product build.prop");
 }
+// Bind-mount a small RAM-only ext4 file with matching mode and SELinux xattr
+// over a read-only vendor file (e.g. broken VINTF fragments or init .rc files).
+static int ramcfg_text9(const char *target,const char *dst,const char *body){
+    struct stat st;
+    if(lstat(target,&st)||!S_ISREG(st.st_mode))return 0;
+    FILE *out=fopen(dst,"wx");REQUIRE(out);
+    REQUIRE(fputs(body,out)>=0);
+    REQUIRE(!fclose(out));
+    REQUIRE(!chmod(dst,st.st_mode&0777));
+    char ctx[256];
+    ssize_t n=lgetxattr(target,"security.selinux",ctx,sizeof ctx);
+    if(n>0&&lsetxattr(dst,"security.selinux",ctx,(size_t)n,0)<0)
+        notice("ramcfg selinux xattr copy skipped");
+    REQUIRE(!mount(dst,target,NULL,MS_BIND,NULL));
+    REQUIRE(!mount(NULL,target,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
+    return 1;
+}
+// Neutralize crashing legacy 4.14 thermal and USB AIDL HAL declarations in RAM
+// only so system_server does not deadlock in ServiceManager.waitForDeclaredService().
+static void vintf_unblock9(void){
+    static const char empty_vintf[]="<manifest version=\"9.0\" type=\"device\">\n</manifest>\n";
+    static const char empty_rc[]="# disabled in 6.18 RAM boot\n";
+    int n=0;
+    n+=ramcfg_text9("/android/vendor/etc/vintf/manifest/android.hardware.thermal-service.pixel.xml",
+                    "/ramcfg/ram.vintf.thermal",empty_vintf);
+    n+=ramcfg_text9("/android/vendor/etc/vintf/manifest/android.hardware.usb-service.xml",
+                    "/ramcfg/ram.vintf.usb",empty_vintf);
+    n+=ramcfg_text9("/android/vendor/etc/init/android.hardware.thermal-service.pixel.rc",
+                    "/ramcfg/ram.rc.thermal",empty_rc);
+    n+=ramcfg_text9("/android/vendor/etc/init/android.hardware.usb-service.rc",
+                    "/ramcfg/ram.rc.usb",empty_rc);
+    if(n)dprintf(journal,"<5>V18 masked %d crashing thermal/usb overlays\n",n);
+}
 // Check the actual ELF interpreter before replacing PID 1. Never execute
 // Android init as a normal child or skip its SELinux policy setup.
 static int linkcheck(const char *path,const char *libs){
@@ -333,6 +366,7 @@ static _Noreturn void handoff9(void){
     fstab9("/android/vendor/etc/fstab.sm8150","/ramcfg/ram.fstab",1);
     fstab9("/android/vendor/etc/fstab.persist","/ramcfg/ram.persist",0);
     product_prop9();
+    vintf_unblock9();
     REQUIRE(!mount(NULL,"/ramcfg",NULL,MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL));
     REQUIRE(!chdir("/android"));
     if(!sar){
