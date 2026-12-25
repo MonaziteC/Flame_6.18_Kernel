@@ -245,6 +245,14 @@ old_dex = '\tif dex2oatModule.IsNil() {\n\t\t// If this happens there\'s probabl
 new_dex = '\tif dex2oatModule.IsNil() {\n\t\tif ctx.Config().AllowMissingDependencies() {\n\t\t\treturn ctx.Config().HostToolPath(ctx, dex2oatBin)\n\t\t}\n\t\t// If this happens there\'s probably a missing call to AddToolDeps in DepsMutator.\n\t\tpanic(fmt.Sprintf("Failed to lookup %s dependency", dex2oatBin))\n\t}'
 if old_dex in dex_txt:
     dex_go.write_text(dex_txt.replace(old_dex, new_dex, 1), encoding="utf-8")
+# Skip missing dex-jar errors on unused bootclasspath_fragment/hiddenapi modules
+# (e.g. apex.apexd_test_bootclasspath-fragment) under ALLOW_MISSING_DEPENDENCIES=true.
+bcp_go = rom / "build/soong/java/hiddenapi_modular.go"
+bcp_txt = bcp_go.read_text(encoding="utf-8")
+old_bcp = '\t\tctx.ModuleErrorf("dependency %s does not provide a dex jar: %s", module, dexJar.InvalidReason())'
+new_bcp = '\t\tif !ctx.Config().AllowMissingDependencies() {\n\t\t\tctx.ModuleErrorf("dependency %s does not provide a dex jar: %s", module, dexJar.InvalidReason())\n\t\t}'
+if old_bcp in bcp_txt:
+    bcp_go.write_text(bcp_txt.replace(old_bcp, new_bcp, 1), encoding="utf-8")
 PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.
