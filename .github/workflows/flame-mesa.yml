@@ -3,6 +3,7 @@ on:
   push:
     branches: [develop]
     paths: ['research/graphics/mesa/**', '.github/workflows/flame-mesa.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

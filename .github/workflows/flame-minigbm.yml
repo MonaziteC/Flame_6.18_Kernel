@@ -1,0 +1,36 @@
+name: Flame Android 17 Graphics HAL Bundle (NDK + AOSP Prebuilt)
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/flame-minigbm.yml'
+      - 'research/graphics/minigbm/**'
+      - 'research/flame-integration/flame-scanout.patch'
+      - 'research/graphics/android17-split/0002-minigbm-msm-strict-linear.patch'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  graphics-hal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install e2fsprogs for APEX payload extraction
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends e2fsprogs
+      - name: Build MSM libminigbm_gralloc.so and bundle AOSP 17 prebuilts
+        run: bash research/graphics/minigbm/build.sh "$RUNNER_TEMP/flame-minigbm"
+      - name: Upload Flame graphics HAL bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: flame-graphics-hal-arm64
+          path: ${{ runner.temp }}/flame-minigbm/staged/
+          retention-days: 7
+          if-no-files-found: error
