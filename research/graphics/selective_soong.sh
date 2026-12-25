@@ -265,9 +265,10 @@ if old_aidl in aidl_txt:
 # whose defaults live in absent packages/modules/common, and guard
 # checkUpdatable in apex.go under ALLOW_MISSING_DEPENDENCIES=true
 # (our target drm_hwcomposer vendor APEX has updatable: false).
-conscrypt_apex_bp = rom / "external/conscrypt/apex/Android.bp"
-if conscrypt_apex_bp.exists():
-    conscrypt_apex_bp.unlink()
+conscrypt_apex_dir = rom / "external/conscrypt/apex"
+if conscrypt_apex_dir.is_dir():
+    for f in sorted(conscrypt_apex_dir.rglob("*.bp")):
+        f.unlink()
 apex_go = rom / "build/soong/apex/apex.go"
 apex_txt = apex_go.read_text(encoding="utf-8")
 old_apex = 'func (a *apexBundle) checkUpdatable(ctx android.ModuleContext) {\n\tif a.Updatable() {'
