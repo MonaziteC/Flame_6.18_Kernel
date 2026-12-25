@@ -347,7 +347,7 @@ static _Noreturn void handoff9(void){
     REQUIRE(!symlink("/system/etc/init/hw/init.rc","init.rc"));
     }
     ram("data","mode=0771,uid=1000,gid=1000,size=1536m");
-    ram("metadata","mode=0700,size=32m");
+    ram("metadata","mode=0771,uid=0,gid=1000,size=64m");
     ram("mnt","mode=0755,size=128m");
     directory("mnt/vendor");directory("mnt/product");directory("mnt/vendor/persist");
     if(!fw){
