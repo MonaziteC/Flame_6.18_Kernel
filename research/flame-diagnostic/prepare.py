@@ -4,12 +4,6 @@ from shutil import copyfile
 here=Path(__file__).parent
 p=Path('probe/init.c')
 s=p.read_text()
-s=s[:s.index('    int serial=bound?')]+'''    if(bound){
-        must(chdir("/"));
-        logline("V18 CDC retained");
-        return;
-    }
-'''+s[s.index('    if(unlink("configs/c.1/acm.usb0")'):]
 s=s.replace('acm.usb0','flamelog.usb0').replace('    read_boot_id();','').replace('    must(mount("configfs"', '''    read_boot_id();
     if(load_module("flamelog")){logline("V29 CDC failed");stop();}
     must(mount("configfs"''').replace('&& !strcmp(name,"boot_watch")','&& (!strcmp(name,"boot_watch")||!strcmp(name,"flamelog"))')
