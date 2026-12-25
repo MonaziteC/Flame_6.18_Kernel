@@ -205,7 +205,11 @@ static void vintf_unblock9(void){
                     "/ramcfg/ram.rc.thermal",empty_rc);
     n+=ramcfg_text9("/android/vendor/etc/init/android.hardware.usb-service.rc",
                     "/ramcfg/ram.rc.usb",empty_rc);
-    if(n)dprintf(journal,"<5>V18 masked %d crashing thermal/usb overlays\n",n);
+    n+=ramcfg_text9("/android/vendor/etc/vintf/manifest/android.hardware.vibrator-service.cs40l25.xml",
+                    "/ramcfg/ram.vintf.vibrator",empty_vintf);
+    n+=ramcfg_text9("/android/vendor/etc/init/android.hardware.vibrator-service.cs40l25.rc",
+                    "/ramcfg/ram.rc.vibrator",empty_rc);
+    if(n)dprintf(journal,"<5>V18 masked %d crashing thermal/usb/vibrator overlays\n",n);
 }
 // Check the actual ELF interpreter before replacing PID 1. Never execute
 // Android init as a normal child or skip its SELinux policy setup.
