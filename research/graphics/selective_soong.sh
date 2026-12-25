@@ -261,6 +261,19 @@ old_aidl = '\t\tif !reflect.DeepEqual(current_imports, last_frozen_imports) {\n\
 new_aidl = '\t\tif !reflect.DeepEqual(current_imports, last_frozen_imports) {\n\t\t\tif m.isFrozen() && !ctx.Config().AllowMissingDependencies() {'
 if old_aidl in aidl_txt:
     aidl_go.write_text(aidl_txt.replace(old_aidl, new_aidl, 1), encoding="utf-8")
+# Exclude unused mainline APEX blueprints (e.g. external/conscrypt/apex)
+# whose defaults live in absent packages/modules/common, and guard
+# checkUpdatable in apex.go under ALLOW_MISSING_DEPENDENCIES=true
+# (our target drm_hwcomposer vendor APEX has updatable: false).
+conscrypt_apex_bp = rom / "external/conscrypt/apex/Android.bp"
+if conscrypt_apex_bp.exists():
+    conscrypt_apex_bp.unlink()
+apex_go = rom / "build/soong/apex/apex.go"
+apex_txt = apex_go.read_text(encoding="utf-8")
+old_apex = 'func (a *apexBundle) checkUpdatable(ctx android.ModuleContext) {\n\tif a.Updatable() {'
+new_apex = 'func (a *apexBundle) checkUpdatable(ctx android.ModuleContext) {\n\tif a.Updatable() && !ctx.Config().AllowMissingDependencies() {'
+if old_apex in apex_txt:
+    apex_go.write_text(apex_txt.replace(old_apex, new_apex, 1), encoding="utf-8")
 PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.
