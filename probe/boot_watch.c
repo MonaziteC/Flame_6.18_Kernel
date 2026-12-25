@@ -122,7 +122,7 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
     bool stopping=false;
     bool second=false, handed=false;
     u64 now=ktime_get_seconds();
-    if(event!=SYS_RESTART || now>300)
+    if(now>300)
         return NOTIFY_DONE;
     kmsg_dump_rewind(&iter);
     while(count++<32768 && kmsg_dump_get_line(&iter,false,line,sizeof(line)-1,&len)){
@@ -143,8 +143,8 @@ static int on_restart(struct notifier_block *nb,unsigned long event,void *arg)
     if(runid[0])
         pr_emerg("V18EVENT run=%s t=%llu kind=restart pid1=%u\n",
                  runid,now,(unsigned int)(current->pid==1));
-    pr_emerg("V18 restart request pid=%d task=%.16s uptime=%llu second_stage_seen=%d\n",
-             current->pid,current->comm,now,second);
+    pr_emerg("V18 restart request pid=%d task=%.16s uptime=%llu second_stage_seen=%d event=%lu\n",
+             current->pid,current->comm,now,second,event);
     for(i=n>KEEP?n-KEEP:0;i<n;i++)
         pr_emerg("V18 boot: %s\n",history[i%KEEP]);
     if(handed && now<240 && (current->pid==1 || stopping)){
