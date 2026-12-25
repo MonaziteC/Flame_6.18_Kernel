@@ -11,7 +11,7 @@ for index,(path,prefix) in enumerate([
     p=root/path
     s=p.read_text()
     if index in (0, 1):
-        s='#include <linux/delay.h>\n#include <linux/timekeeping.h>\n'+s
+        s=s.replace('#include <linux/', '#include <linux/delay.h>\n#include <linux/timekeeping.h>\n#include <linux/', 1)
     for op in (['open','ioctl'] if index in (0,1,4) else [['ioctl'],['open']][index-2]):
         name=prefix+'_'+op
         m=re.search(r'(?m)^(?:static\s+)?(?:long|int)\s+'+name+r'\s*\([^;{}]*\)\s*\{',s)
