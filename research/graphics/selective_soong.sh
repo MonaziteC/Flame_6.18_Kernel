@@ -201,6 +201,15 @@ print("Floral MotionSense and 3D FaceID plugins prepared and verified.")
 # built-in prebuilt aapt2 fallback (prebuilts/sdk/tools) for APEX builds.
 for f in sorted((rom / "frameworks/base").rglob("*.bp")):
     f.unlink()
+# Allow java_sdk_library modules in partial trees (e.g. external/conscrypt) to
+# respect ALLOW_MISSING_DEPENDENCIES=true when historical API tracking files
+# from prebuilts/module_sdk are not checked out.
+sdk_lib_go = rom / "build/soong/java/sdk_library.go"
+sdk_go_txt = sdk_lib_go.read_text(encoding="utf-8")
+old_cond = "if len(missingApiModules) != 0 && !module.sdkLibraryProperties.Unsafe_ignore_missing_latest_api {"
+new_cond = "if len(missingApiModules) != 0 && !module.sdkLibraryProperties.Unsafe_ignore_missing_latest_api && !ctx.Config().AllowMissingDependencies() {"
+if old_cond in sdk_go_txt:
+    sdk_lib_go.write_text(sdk_go_txt.replace(old_cond, new_cond, 1), encoding="utf-8")
 PYEOF
 fi
 # Every normal build invocation reuses this tree and its existing out/.
