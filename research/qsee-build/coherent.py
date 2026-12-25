@@ -26,4 +26,19 @@ def order(match):
 result = re.sub(r"qtee_shmbridge_flush_shm_buf\(\s*&([a-z_>\-]+)\);", order, text)
 if seen != expected or "qtee_shmbridge_flush_shm_buf" in result:
     raise SystemExit(f"unexpected scratch buffers: {seen}")
+for old, new in [
+    ("send_data_rsp.sglistinfo_ptr =\n\t\t\t\t\t(uint32_t)virt_to_phys(table);",
+     "send_data_rsp.sglistinfo_ptr =\n\t\t\t\t\t(uint32_t)ptr_svc->sglistinfo_shm.paddr;"),
+    ("send_data_rsp_64bit.sglistinfo_ptr =\n\t\t\t\t\tvirt_to_phys(table);",
+     "send_data_rsp_64bit.sglistinfo_ptr =\n\t\t\t\t\t(uint64_t)ptr_svc->sglistinfo_shm.paddr;"),
+    ("ireq.sglistinfo_ptr = (uint32_t)virt_to_phys(table);",
+     "ireq.sglistinfo_ptr = (uint32_t)data->sglistinfo_shm.paddr;"),
+    ("ireq_64bit.sglistinfo_ptr = (uint64_t)virt_to_phys(table);",
+     "ireq_64bit.sglistinfo_ptr = (uint64_t)data->sglistinfo_shm.paddr;"),
+]:
+    if result.count(old) != 2:
+        raise SystemExit(f"unexpected sglistinfo virt_to_phys count: {old!r} -> {result.count(old)}")
+    result = result.replace(old, new)
+if "virt_to_phys(" in result:
+    raise SystemExit("remaining virt_to_phys() in coherent qseecom.c")
 source.write_text(result)
