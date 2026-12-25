@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <sys/reboot.h>
+#include <dirent.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
@@ -193,7 +194,63 @@ static int ramcfg_text9(const char *target,const char *dst,const char *body){
 }
 // Neutralize crashing legacy 4.14 thermal and USB AIDL HAL declarations in RAM
 // only so system_server does not deadlock in ServiceManager.waitForDeclaredService().
+static void pstore_tail9(const char *dir,const char *name){
+    char path[128],buf[8193];
+    snprintf(path,sizeof path,"%s/%s",dir,name);
+    int fd=open(path,O_RDONLY);
+    if(fd<0)return;
+    struct stat st;
+    if(fstat(fd,&st)<0){close(fd);return;}
+    dprintf(journal,"<5>V18 pstore file=%s size=%lld\n",name,(long long)st.st_size);
+    if(strncmp(name,"dmesg-",6)&&strncmp(name,"console-",8)){close(fd);return;}
+    off_t off=st.st_size>8192?st.st_size-8192:0;
+    if(off>0)lseek(fd,off,SEEK_SET);
+    ssize_t n=read(fd,buf,8192);
+    close(fd);
+    if(n<=0)return;
+    buf[n]=0;
+    char *p=buf;
+    if(off>0){char *nl=strchr(p,'\n');if(nl)p=nl+1;}
+    int lines=0;
+    while(*p&&lines<90){
+        char *nl=strchr(p,'\n');
+        size_t len=nl?(size_t)(nl-p):strlen(p);
+        while(len>0&&(p[len-1]=='\r'||p[len-1]==' '))len--;
+        if(len>0){
+            if(len>180)len=180;
+            dprintf(journal,"<5>V18 PS[%s] %.*s\n",name,(int)len,p);
+            lines++;
+            if((lines&7)==0)usleep(5000);
+        }
+        if(!nl)break;
+        p=nl+1;
+    }
+}
+static void pstore_dump9(void){
+    mkdir("/pstore",0700);
+    if(mount("pstore","/pstore","pstore",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0){
+        dprintf(journal,"<5>V18 pstore mount err=%d\n",errno);
+        rmdir("/pstore");
+        return;
+    }
+    DIR *d=opendir("/pstore");
+    int count=0;
+    if(d){
+        struct dirent *de;
+        while((de=readdir(d))!=NULL){
+            if(de->d_name[0]=='.')continue;
+            pstore_tail9("/pstore",de->d_name);
+            count++;
+            if(count>=6)break;
+        }
+        closedir(d);
+    }
+    if(!count)dprintf(journal,"<5>V18 pstore empty\n");
+    umount("/pstore");
+    rmdir("/pstore");
+}
 static void vintf_unblock9(void){
+    pstore_dump9();
     static const char empty_vintf[]="<manifest version=\"9.0\" type=\"device\">\n</manifest>\n";
     static const char empty_rc[]="# disabled in 6.18 RAM boot\n";
     int n=0;
