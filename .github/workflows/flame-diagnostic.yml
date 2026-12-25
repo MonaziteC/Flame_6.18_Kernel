@@ -12,7 +12,7 @@ on:
         default: ''
   push:
     branches: [develop]
-    paths: ['probe/**', 'configs/flame.config', 'research/qsee-build/phone.sh', 'research/graphics/0001-*.patch', 'research/graphics/0002-*.patch', 'research/qsee-build/flame-ion.*', 'research/flame-diagnostic/**', '.github/workflows/flame-diagnostic.yml']
+    paths: ['probe/**', 'configs/flame.config', 'research/qsee-build/phone.sh', 'research/qsee-build/coherent.py', 'research/graphics/0001-*.patch', 'research/graphics/0002-*.patch', 'research/qsee-build/flame-ion.*', 'research/flame-diagnostic/**', '.github/workflows/flame-diagnostic.yml']
 permissions:
   contents: read
   actions: read
