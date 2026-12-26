@@ -194,7 +194,7 @@
 		compatible = "gpio-keys";
 		
 		pinctrl-names = "default";
-		pinctrl-0 = <&key_home>, <&key_vol_up>;
+		pinctrl-0 = <&key_vol_up>;
 		
 		vol_up {
 			label = "Volume Up";
@@ -678,6 +678,30 @@
 
 &tlmm {
 	gpio-reserved-ranges = <130 1>; /* Ignore this GPIO to make TrustZone and Titan M happy and let up boot */
+
+	ctdl_ap_irq: ctdl-ap-irq-state {
+		pins = "gpio119";
+		function = "gpio";
+		drive-strength = <2>;
+		input-enable;
+		bias-disable;
+	};
+
+	cs40l2x_pinctrl: cs40l25ax-pinctrl-state {
+		rst-pins {
+			pins = "gpio152";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+
+		irq-pins {
+			pins = "gpio129";
+			function = "gpio";
+			bias-disable;
+		};
+	};
 	
 	fsa_usbc_ana_en: fsa_usbc_ana_en {
 		mux {
@@ -825,12 +849,21 @@
 };
 
 &pm8150_gpios {
-	key_home: key_home {
+	ap_ctdl_irq: ap-ctdl-irq-state {
 		pins = "gpio1";
 		function = "normal";
-		input-enable;
-		bias-pull-up;
+		bias-pull-down;
+		output-high;
 		power-source = <0>;
+	};
+
+	clk_out_default: clk-out-default-state {
+		pins = "gpio3";
+		function = "func1";
+		bias-disable;
+		power-source = <0>;
+		output-low;
+		input-disable;
 	};
 	
 	key_vol_up: key_vol_up {
@@ -1335,7 +1368,18 @@
 
 &spi6 {
 	status = "okay";
-	/* google,citadel @ 0 */
+
+	floral_citadel: citadel@0 {
+		compatible = "google,citadel";
+		reg = <0>;
+		spi-max-frequency = <1200000>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <119 IRQ_TYPE_NONE>;
+		ctdl-ap-irq-gpios = <&tlmm 119 GPIO_ACTIVE_HIGH>;
+		ctdl-rst-gpios = <&tlmm 59 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ap_ctdl_irq &ctdl_ap_irq>;
+	};
 };
 
 &i2c7 {
@@ -1364,7 +1408,19 @@
 	status = "okay";
 	clock-frequency = <400000>;
 	
-	/* st,st21nfc @ 8 */
+	st21nfc: nfc@8 {
+		compatible = "st,st21nfc";
+		reg = <0x08>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <47 IRQ_TYPE_NONE>;
+		reset-gpios = <&tlmm 21 GPIO_ACTIVE_HIGH>;
+		irq-gpios = <&tlmm 47 GPIO_ACTIVE_HIGH>;
+		pidle-gpios = <&tlmm 48 GPIO_ACTIVE_HIGH>;
+		clkreq-gpios = <&tlmm 96 GPIO_ACTIVE_HIGH>;
+		clocks = <&rpmhcc RPMH_RF_CLK3>;
+		clock-names = "nfc_ref_clk";
+		st,clk_pinctrl;
+	};
 
 	max77826: pmic@60 {
 		compatible = "maxim,max77826";
@@ -1497,7 +1553,40 @@
 	clock-frequency = <100000>;
 	/* cirrus,cs35l36 @ 40 */
 	/* cirrus,cs35l36 @ 41 */
-	/* cirrus,cs40l25a @ 43 */
+	floral_cs40l25a: cs40l25a@43 {
+		compatible = "cirrus,cs40l25a";
+		reg = <0x43>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cs40l2x_pinctrl &clk_out_default>;
+		reset-gpios = <&tlmm 152 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <129 IRQ_TYPE_LEVEL_LOW>;
+		async-suspend;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <4>;
+		cirrus,boost-ipk-milliamp = <4500>;
+		cirrus,boost-ctl-millivolt = <10000>;
+		cirrus,boost-ovp-millivolt = <11000>;
+		cirrus,f0-default = <2514000>;
+		cirrus,f0-min = <2293760>;
+		cirrus,f0-max = <2703360>;
+		cirrus,redc-comp-disable = <1>;
+		cirrus,redc-default = <327728>;
+		cirrus,redc-min = <302112>;
+		cirrus,redc-max = <369248>;
+		cirrus,gpio1-rise-index = <5>;
+		cirrus,gpio1-fall-index = <4>;
+		cirrus,gpio1-fall-timeout = <47278>;
+		cirrus,gpio1-mode = <2>;
+		cirrus,hiber-enable;
+		cirrus,refclk-gpio2 = <1>;
+		cirrus,asp-bclk-freq-hz = <6144000>;
+		cirrus,asp-bclk-inv;
+		cirrus,asp-fmt = <0>;
+		cirrus,asp-slot-num = <2>;
+		cirrus,asp-slot-width = <32>;
+		cirrus,asp-samp-width = <24>;
+	};
 };
 
 &i2c18 {
