@@ -11,6 +11,9 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/usb/pd.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/soc/qcom,apr.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 #include "sm8150.dtsi"
 #include "pm8150.dtsi"
 #include "pm8150b.dtsi"
@@ -1670,3 +1673,234 @@
 // &usb_1_qmpphy_out {
 // 	remote-endpoint = <&pm8150b_typec_mux_in>;
 // };
+
+/*
+ * v28: Wireless Charging (IDT P9221 on i2c0@0x61) & Stereo Audio
+ *      (QDSP6 ADSP + Dual Cirrus CS35L36 on i2c15@0x40/0x41 with 4.5V/1600mA safety clamp)
+ */
+
+&tlmm {
+	p9221_det_int: p9221-det-int-state {
+		pins = "gpio150";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	cs35l36_reset_top: cs35l36-reset-top-state {
+		pins = "gpio35";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cs35l36_irq_top: cs35l36-irq-top-state {
+		pins = "gpio36";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cs35l36_reset_bottom: cs35l36-reset-bottom-state {
+		pins = "gpio148";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cs35l36_irq_bottom: cs35l36-irq-bottom-state {
+		pins = "gpio132";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	tert_mi2s_active: tert-mi2s-active-state {
+		pins = "gpio131", "gpio133", "gpio134", "gpio135";
+		function = "ter_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
+
+&pm8150b_gpios {
+	p9221_int_default: p9221-int-default-state {
+		pins = "gpio2";
+		function = "normal";
+		power-source = <0>;
+		drive-open-drain;
+		input-enable;
+		bias-pull-up;
+	};
+
+	gpio_qien_default: gpio-qien-default-state {
+		pins = "gpio12";
+		function = "normal";
+		power-source = <0>;
+		bias-disable;
+		output-low;
+	};
+};
+
+&i2c0 {
+	p9221: wireless-charger@61 {
+		compatible = "idt,p9221";
+		reg = <0x61>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_qien_default &p9221_int_default &p9221_det_int>;
+
+		idt,irq-gpios = <&pm8150b_gpios 2 GPIO_ACTIVE_LOW>;
+		idt,det-gpios = <&tlmm 150 GPIO_ACTIVE_HIGH>;
+		idt,qien-gpios = <&pm8150b_gpios 12 GPIO_ACTIVE_LOW>;
+		idt,slct-gpios = <&tlmm 149 GPIO_ACTIVE_HIGH>;
+		idt,gpio_slct_value = <1>;
+		max_vout_mv = <9000>;
+	};
+};
+
+&i2c15 {
+	cs35l36_bottom: speaker-amp@40 {
+		compatible = "cirrus,cs35l36";
+		reg = <0x40>;
+		#sound-dai-cells = <0>;
+		sound-name-prefix = "Bottom";
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <132 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cs35l36_reset_bottom &cs35l36_irq_bottom>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-ctl-select = <0x01>;
+		cirrus,boost-ctl-millivolt = <4500>;
+		cirrus,boost-peak-milliamp = <1600>;
+		cirrus,temp-warn-threshold = <0x01>;
+		cirrus,multi-amp-mode;
+		cirrus,safe-volume-clamp;
+	};
+
+	cs35l36_top: speaker-amp@41 {
+		compatible = "cirrus,cs35l36";
+		reg = <0x41>;
+		#sound-dai-cells = <0>;
+		sound-name-prefix = "Top";
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+		reset-gpios = <&tlmm 35 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <36 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cs35l36_reset_top &cs35l36_irq_top>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-ctl-select = <0x01>;
+		cirrus,boost-ctl-millivolt = <4500>;
+		cirrus,boost-peak-milliamp = <1600>;
+		cirrus,temp-warn-threshold = <0x01>;
+		cirrus,multi-amp-mode;
+		cirrus,safe-volume-clamp;
+	};
+};
+
+&remoteproc_adsp {
+	glink-edge {
+		apr {
+			compatible = "qcom,apr-v2";
+			qcom,glink-channels = "apr_audio_svc";
+			qcom,domain = <APR_DOMAIN_ADSP>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			service@3 {
+				reg = <APR_SVC_ADSP_CORE>;
+				compatible = "qcom,q6core";
+				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+			};
+
+			q6afe: service@4 {
+				compatible = "qcom,q6afe";
+				reg = <APR_SVC_AFE>;
+				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+
+				q6afedai: dais {
+					compatible = "qcom,q6afe-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+
+					dai@20 {
+						reg = <TERTIARY_MI2S_RX>;
+						qcom,sd-lines = <0>;
+					};
+				};
+
+				q6afecc: clock-controller {
+					compatible = "qcom,q6afe-clocks";
+					#clock-cells = <2>;
+				};
+			};
+
+			q6asm: service@7 {
+				compatible = "qcom,q6asm";
+				reg = <APR_SVC_ASM>;
+				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+
+				q6asmdai: dais {
+					compatible = "qcom,q6asm-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+					iommus = <&apps_smmu 0x1801 0x0>;
+				};
+			};
+
+			q6adm: service@8 {
+				compatible = "qcom,q6adm";
+				reg = <APR_SVC_ADM>;
+				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+
+				q6routing: routing {
+					compatible = "qcom,q6adm-routing";
+					#sound-dai-cells = <0>;
+				};
+			};
+		};
+	};
+};
+
+/ {
+	sound {
+		compatible = "qcom,sm8150-sndcard";
+		model = "Google-Pixel-4";
+		pinctrl-names = "default";
+		pinctrl-0 = <&tert_mi2s_active>;
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		tert-mi2s-dai-link {
+			link-name = "Tertiary MI2S Playback";
+			cpu {
+				sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+			codec {
+				sound-dai = <&cs35l36_bottom>, <&cs35l36_top>;
+			};
+		};
+	};
+};

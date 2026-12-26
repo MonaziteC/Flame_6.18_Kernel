@@ -1,0 +1,88 @@
+From: Flame 6.18 Port <flame@pixel4.local>
+Subject: [PATCH] ASoC: cs35l36 & sm8250: fix 10V boost overwrite and support dual CS35L36 on SM8150
+
+1. Prevent cs35l36_component_probe() from overwriting a lower DT boost
+   voltage (e.g. 4.5V) with the 10V clamp on CS35L36_10V_L36 silicon.
+2. Add cirrus,safe-volume-clamp DT flag to enforce -26 dB digital / 0 dB
+   analog safety ceiling when DSP speaker protection is absent.
+3. Configure all codec DAIs on TERTIARY_MI2S_RX in sm8250.c and match
+   qcom,sm8150-sndcard.
+---
+diff --git a/sound/soc/codecs/cs35l36.c b/sound/soc/codecs/cs35l36.c
+--- a/sound/soc/codecs/cs35l36.c
++++ b/sound/soc/codecs/cs35l36.c
+@@ -1255,9 +1255,12 @@
+ 		regmap_update_bits(cs35l36->regmap, CS35L36_BSTCVRT_VCTRL2,
+ 				   CS35L36_BST_CTRL_LIM_MASK,
+ 				   1 << CS35L36_BST_CTRL_LIM_SHIFT);
+-		regmap_update_bits(cs35l36->regmap, CS35L36_BSTCVRT_VCTRL1,
+-				   CS35L35_BSTCVRT_CTL_MASK,
+-				   CS35L36_BST_CTRL_10V_CLAMP);
++		if (!cs35l36->pdata.bst_vctl ||
++		    cs35l36->pdata.bst_vctl > CS35L36_BST_CTRL_10V_CLAMP)
++			regmap_update_bits(cs35l36->regmap,
++					   CS35L36_BSTCVRT_VCTRL1,
++					   CS35L35_BSTCVRT_CTL_MASK,
++					   CS35L36_BST_CTRL_10V_CLAMP);
+ 		regmap_write(cs35l36->regmap, CS35L36_TESTKEY_CTRL,
+ 			     CS35L36_TEST_LOCK1);
+ 		regmap_write(cs35l36->regmap, CS35L36_TESTKEY_CTRL,
+@@ -1272,6 +1275,21 @@
+ 	regmap_update_bits(cs35l36->regmap, CS35L36_CTRL_OVRRIDE,
+ 			   CS35L36_SYNC_GLOBAL_OVR_MASK,
+ 			   0 << CS35L36_SYNC_GLOBAL_OVR_SHIFT);
++
++	/*
++	 * Hardware speaker safety clamp when no DSP speaker-protection
++	 * algorithm is active (e.g. Pixel 4 mainline QDSP6): cap digital
++	 * PCM volume to -26 dB (0x260 = 608) and lock analog gain to 0 dB.
++	 */
++	if (of_property_read_bool(component->dev->of_node,
++				  "cirrus,safe-volume-clamp")) {
++		regmap_update_bits(cs35l36->regmap, CS35L36_AMP_GAIN_CTRL,
++				   0x1F << 5, 0);
++		regmap_update_bits(cs35l36->regmap, CS35L36_AMP_DIG_VOL_CTRL,
++				   0x7FF << 3, 0x260 << 3);
++		dev_info(component->dev,
++			 "CS35L36 hardware speaker safety clamp active (4.5V / -26dB / 0dB)\n");
++	}
+ 
+ 	return 0;
+ }
+diff --git a/sound/soc/qcom/sm8250.c b/sound/soc/qcom/sm8250.c
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -97,14 +97,22 @@
+ 		snd_soc_dai_set_fmt(cpu_dai, fmt);
+ 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+ 		break;
+-	case TERTIARY_MI2S_RX:
++	case TERTIARY_MI2S_RX: {
++		struct snd_soc_dai *c_dai;
++		int i;
++
+ 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
+ 		snd_soc_dai_set_sysclk(cpu_dai,
+ 			Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
+ 			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
+ 		snd_soc_dai_set_fmt(cpu_dai, fmt);
+-		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+-		break;
++		for_each_rtd_codec_dais(rtd, i, c_dai) {
++			snd_soc_dai_set_fmt(c_dai, codec_dai_fmt);
++			snd_soc_dai_set_sysclk(c_dai, 0, MI2S_BCLK_RATE,
++					       SND_SOC_CLOCK_IN);
++		}
++		break;
++	}
+ 	default:
+ 		break;
+ 	}
+@@ -212,6 +220,7 @@
+ 	{ .compatible = "fairphone,fp5-sndcard", .data = "qcm6490" },
+ 	{ .compatible = "qcom,qrb4210-rb2-sndcard", .data = "sm4250" },
+ 	{ .compatible = "qcom,qrb5165-rb5-sndcard", .data = "sm8250" },
++	{ .compatible = "qcom,sm8150-sndcard", .data = "sm8150" },
+ 	{ .compatible = "qcom,sm8250-sndcard", .data = "sm8250" },
+ 	{}
+ };
