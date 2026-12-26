@@ -1,0 +1,26 @@
+diff --git a/drivers/base/firmware_loader/fallback.c b/drivers/base/firmware_loader/fallback.c
+index ffe1b37..4ca39e2 100644
+--- a/drivers/base/firmware_loader/fallback.c
++++ b/drivers/base/firmware_loader/fallback.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ 
+ #include <linux/types.h>
++#include <linux/kernel.h>
+ #include <linux/kconfig.h>
+ #include <linux/list.h>
+ #include <linux/security.h>
+@@ -192,6 +193,13 @@ static bool fw_run_sysfs_fallback(u32 opt_flags)
+ {
+ 	int ret;
+ 
++	/*
++	 * Never stall do_initcalls() for the 60s usermode helper timeout
++	 * before /init and ueventd can possibly exist.
++	 */
++	if (system_state < SYSTEM_RUNNING)
++		return false;
++
+ 	if (fw_fallback_config.ignore_sysfs_fallback) {
+ 		pr_info_once("Ignoring firmware sysfs fallback due to sysctl knob\n");
+ 		return false;
