@@ -22,6 +22,12 @@ bash probe/check-spi-payload.sh artifacts/probe.dtb root/drivers
 
 initflags=()
 if [[ ${FLAME_SECURITY_BUILTIN:-0} = 1 ]]; then initflags=(-DFLAME_SECURITY_BUILTIN); fi
+if grep -Fxq CONFIG_ARM_QCOM_CPUFREQ_HW=y kernel/artifacts/flame.config; then
+    test ! -e root/drivers/qcom-cpufreq-hw.ko
+    initflags+=(-DFLAME_CPUFREQ_BUILTIN)
+else
+    test -s root/drivers/qcom-cpufreq-hw.ko
+fi
 aarch64-linux-gnu-gcc "${initflags[@]}" -Os -Wall -Wextra -Werror -static -s probe/init.c -o root/init
 curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.c -o sha256.c
 curl -fsSL --retry 3 https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.h -o sha256.h

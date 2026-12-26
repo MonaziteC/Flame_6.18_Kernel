@@ -52,9 +52,15 @@ cat > ext/Makefile <<'EOF'
 obj-m := citadel-spi.o boot_watch.o fts/ qcom-cpufreq-hw.o pm8941-pwrkey.o rtc-pm8xxx.o dma/qcom/gpi.o spi-geni-qcom.o i2c-qcom-geni.o max1720x_battery.o qcom_tsens.o
 qcom_tsens-y := thermal/qcom/tsens.o thermal/qcom/tsens-v2.o thermal/qcom/tsens-v1.o thermal/qcom/tsens-v0_1.o thermal/qcom/tsens-8960.o
 EOF
+# Do not build or package a duplicate driver when CPUFreq is built in.
+cpufreq_builtin=0
+if grep -Fxq CONFIG_ARM_QCOM_CPUFREQ_HW=y "$k/flame.config"; then
+    cpufreq_builtin=1
+    sed -i 's/ qcom-cpufreq-hw\.o / /' ext/Makefile
+fi
 build M="$root/ext" modules
 find ext -name '*.ko' -exec cp {} drivers/ \;
-test "$(ls drivers/*.ko | wc -l)" -eq 11
+test "$(($(ls drivers/*.ko | wc -l) + cpufreq_builtin))" -eq 11
 release=$(cat out/include/config/kernel.release)
 echo "Checking release $release"
 grep -aFq "Linux version $release " "$k/Image"
