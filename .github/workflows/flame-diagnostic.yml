@@ -5,7 +5,7 @@ on:
       ack_run_id:
         description: 'ACK CI run ID providing flame-6.18-experimental-<run_id>'
         required: false
-        default: '51538349482'
+        default: '51904679466'
       loader_run_id:
         description: 'Optional temporary-loader CI run ID (leave empty to build inline)'
         required: false
@@ -69,8 +69,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.ack_run_id || '51538349482' }}
-          name: flame-6.18-experimental-${{ inputs.ack_run_id || '51538349482' }}
+          run-id: ${{ inputs.ack_run_id || '51904679466' }}
+          name: flame-6.18-experimental-${{ inputs.ack_run_id || '51904679466' }}
           path: kernel
       - uses: actions/cache/restore@v4
         id: ack
@@ -78,7 +78,7 @@ jobs:
           path: |
             common
             out
-          key: flame-qsee-ack-3dd93d5-${{ inputs.ack_run_id || '51538349482' }}-v1
+          key: flame-qsee-ack-3dd93d5-${{ inputs.ack_run_id || '51904679466' }}-v1
           restore-keys: |
             flame-qsee-ack-3dd93d5-
       - name: Build independent Flame board and full Image
