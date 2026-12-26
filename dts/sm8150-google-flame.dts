@@ -1561,8 +1561,8 @@
 
 /* Everything below here is partially/fully broken */
 &remoteproc_slpi {
-	status = "disabled";
-	firmware-name = "qcom/sm8150/google/flame/slpi.mdt";
+	status = "okay";
+	firmware-name = "slpi.mdt";
 };
 
 // &&remoteproc_venus {
