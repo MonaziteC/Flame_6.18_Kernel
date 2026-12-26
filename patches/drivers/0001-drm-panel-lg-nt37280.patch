@@ -34,7 +34,7 @@ diff --git a/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c b/drivers/gp
 new file mode 100644
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,392 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// Copyright (c) 2025 FIXME
 +// Generated with linux-mdss-dsi-panel-driver-generator from vendor device tree:
@@ -139,6 +139,7 @@ new file mode 100644
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_GAMMA_CURVE, 0x02);
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbf, 0x03);
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc0, 0x03);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x28);
 +	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 +	mipi_dsi_msleep(&dsi_ctx, 120);
 +	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
@@ -279,9 +280,22 @@ new file mode 100644
 +{
 +	struct mipi_dsi_device *dsi = bl_get_data(bl);
 +	u16 brightness = backlight_get_brightness(bl);
++	u8 payload[3] = {
++		MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++		brightness >> 8,
++		brightness & 0xff,
++	};
++	struct mipi_dsi_msg msg = {
++		.channel = dsi->channel,
++		.type = MIPI_DSI_DCS_LONG_WRITE,
++		.tx_buf = payload,
++		.tx_len = sizeof(payload),
++	};
++	ssize_t ret;
 +
-+	/* Keep the panel's configured LP command mode; never change global flags. */
-+	return mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
++	/* Send 0x51 in HS mode (no MIPI_DSI_MSG_USE_LPM) without mutating dsi->mode_flags. */
++	ret = dsi->host->ops->transfer(dsi->host, &msg);
++	return ret < 0 ? (int)ret : 0;
 +}
 +
 +static int nt37280_lh568wf3_ed01_bl_get_brightness(struct backlight_device *bl)
