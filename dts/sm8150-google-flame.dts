@@ -1494,17 +1494,17 @@
 
 &remoteproc_adsp {
 	status = "okay";
-	firmware-name = "qcom/sm8150/google/flame/adsp.mdt";
+	firmware-name = "adsp.mdt";
 };
 
 &remoteproc_cdsp {
 	status = "okay";
-	firmware-name = "qcom/sm8150/google/flame/cdsp.mdt";
+	firmware-name = "cdsp.mdt";
 };
 
 &remoteproc_mpss {
 	status = "okay";
-	firmware-name = "qcom/sm8150/google/flame/modem.mdt";
+	firmware-name = "modem.mdt";
 };
 
 &wifi {
@@ -1539,9 +1539,5 @@
 // 	remote-endpoint = <&pm8150b_typec_mux_in>;
 // };
 
-&remoteproc_adsp { status = "disabled"; };
-&remoteproc_cdsp { status = "disabled"; };
-&remoteproc_mpss { status = "disabled"; };
-&wifi { status = "disabled"; };
 /* Leave the GPU and GMU enabled. Keep the boot framebuffer for scanout. */
 &mdss { status = "disabled"; };
