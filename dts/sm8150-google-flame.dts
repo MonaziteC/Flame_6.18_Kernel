@@ -1198,13 +1198,22 @@
 	status = "okay";
 };
 
+&soc {
+	refgen: regulator@88e7000 {
+		compatible = "qcom,sm8150-refgen-regulator", "qcom,sdm845-refgen-regulator";
+		reg = <0x0 0x088e7000 0x0 0x60>;
+	};
+};
+
 &mdss {
 	status = "okay";
+	resets = <&dispcc DISP_CC_MDSS_CORE_BCR>;
 };
 
 &mdss_dsi0 {
 	status = "okay";
 	vdda-supply = <&vreg_l3c_1p2>;
+	refgen-supply = <&refgen>;
 	
 	panel@0 {
 		compatible = "lg,nt37280-lh568wf3-ed01";
