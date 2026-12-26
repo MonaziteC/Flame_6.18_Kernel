@@ -1,0 +1,43 @@
+From: Flame 6.18 Bringup <flame@monazitec.local>
+Subject: [PATCH] wifi: nl80211: gracefully clear unsupported NL80211_SCAN_FLAG_RANDOM_ADDR
+
+Android wificond unconditionally sets NL80211_SCAN_FLAG_RANDOM_ADDR (0x08) on
+NL80211_CMD_TRIGGER_SCAN even on drivers such as ath10k_snoc (WCN3990) that do
+not advertise NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR, causing every Wi-Fi scan to
+fail with -EOPNOTSUPP (error 95).
+
+Clear NL80211_SCAN_FLAG_RANDOM_ADDR when the wiphy does not advertise the
+corresponding randomness_flag so scans proceed normally using the interface MAC.
+
+---
+ net/wireless/nl80211.c | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/net/wireless/nl80211.c b/net/wireless/nl80211.c
+index 111111111111..222222222222 100644
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -10881,13 +10881,17 @@ nl80211_check_scan_flags(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 	if (*flags & NL80211_SCAN_FLAG_RANDOM_ADDR) {
+ 		int err;
+ 
+-		if (!(wiphy->features & randomness_flag) ||
+-		    (wdev && wdev->connected))
+-			return -EOPNOTSUPP;
++		if (!(wiphy->features & randomness_flag)) {
++			*flags &= ~NL80211_SCAN_FLAG_RANDOM_ADDR;
++		} else {
++			if (wdev && wdev->connected)
++				return -EOPNOTSUPP;
+ 
+-		err = nl80211_parse_random_mac(attrs, mac_addr, mac_addr_mask);
+-		if (err)
+-			return err;
++			err = nl80211_parse_random_mac(attrs, mac_addr,
++						       mac_addr_mask);
++			if (err)
++				return err;
++		}
+ 	}
+ 
+ 	return 0;
