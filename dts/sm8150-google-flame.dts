@@ -1215,7 +1215,7 @@
 		
 		reset-gpios = <&tlmm 67 GPIO_ACTIVE_LOW>;
 		
-		pinctrl-names = "panel_active";
+		pinctrl-names = "default", "sleep";
 		pinctrl-0 = <&sde_dsi_active &sde_te_active>;
 		pinctrl-1 = <&sde_dsi_suspend &sde_te_suspend>;
 		
@@ -1538,6 +1538,3 @@
 // &usb_1_qmpphy_out {
 // 	remote-endpoint = <&pm8150b_typec_mux_in>;
 // };
-
-/* Leave the GPU and GMU enabled. Keep the boot framebuffer for scanout. */
-&mdss { status = "disabled"; };

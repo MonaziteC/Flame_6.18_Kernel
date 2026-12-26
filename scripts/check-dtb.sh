@@ -9,4 +9,4 @@ for node in gpu@2c00000 gmu@2c6a000; do
   [[ $(fdtget "$1" "/soc@0/$node" status) == okay ]]
 done
 [[ $(fdtget "$1" /soc@0/gpu@2c00000/zap-shader firmware-name) == qcom/sm8150/google/flame/a640_zap.mdt ]]
-[[ $(fdtget "$1" /soc@0/display-subsystem@ae00000 status) == disabled ]]
+[[ $(fdtget "$1" /soc@0/display-subsystem@ae00000 status) == okay ]]

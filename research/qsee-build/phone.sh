@@ -5,6 +5,7 @@ root=$PWD
 d=research/qsee-build
 git clone -q --local --no-checkout common phone-src
 git -C phone-src checkout -q --detach "$(cat kernel/artifacts/ACK_SHA)"
+git -C phone-src apply "$root/patches/drivers/0001-drm-panel-lg-nt37280.patch"
 python3 "$d/phone.py"
 patch --batch --fuzz=0 -d phone-src/drivers/spi -p1 < probe/geni-gpi-cs.patch
 python3 probe/test-geni-gpi-cs.py phone-src/drivers/spi/spi-geni-qcom.c phone-src/drivers/dma/qcom/gpi.c phone-src/include/linux/dma/qcom-gpi-dma.h phone-src/include/linux/bitfield.h
