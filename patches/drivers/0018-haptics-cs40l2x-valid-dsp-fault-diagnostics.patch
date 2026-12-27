@@ -1,0 +1,67 @@
+From: Flame 6.18 Port <flame@pixel4.local>
+Subject: [PATCH] mfd: cs40l2x: distinguish DSP clock settings from valid readback
+
+Preserve the existing DSP startup and timeout behavior. Mark failed
+diagnostic reads explicitly and record the running-state expectation
+and configured PLL bits. These settings alone cannot establish PLL
+lock or MCLK presence. Applies after both 0014 and optional 0015.
+---
+diff --git a/drivers/mfd/cs40l2x.c b/drivers/mfd/cs40l2x.c
+--- a/drivers/mfd/cs40l2x.c
++++ b/drivers/mfd/cs40l2x.c
+@@ -8800,20 +8800,43 @@
+ 	}
+ 
+ 	if (dsp_timeout == 0 || dsp_scratch != 0) {
+-		unsigned int pll = 0, pad = 0, pwr = 0;
+-		unsigned int irq1 = 0, irq2 = 0, irq3 = 0, irq4 = 0;
+-
+-		regmap_read(regmap, CS40L2X_PLL_CLK_CTRL, &pll);
+-		regmap_read(regmap, CS40L2X_GPIO_PAD_CONTROL, &pad);
+-		regmap_read(regmap, CS40L2X_PWRMGT_STS, &pwr);
+-		regmap_read(regmap, CS40L2X_IRQ1_STATUS1, &irq1);
+-		regmap_read(regmap, CS40L2X_IRQ1_STATUS2, &irq2);
+-		regmap_read(regmap, CS40L2X_IRQ1_STATUS3, &irq3);
+-		regmap_read(regmap, CS40L2X_IRQ1_STATUS4, &irq4);
++		static const struct {
++			unsigned int reg;
++			const char *name;
++		} diag_regs[] = {
++			{ CS40L2X_PLL_CLK_CTRL, "pll" },
++			{ CS40L2X_GPIO_PAD_CONTROL, "pad" },
++			{ CS40L2X_PWRMGT_STS, "pwr" },
++			{ CS40L2X_IRQ1_STATUS1, "irq1" },
++			{ CS40L2X_IRQ1_STATUS2, "irq2" },
++			{ CS40L2X_IRQ1_STATUS3, "irq3" },
++			{ CS40L2X_IRQ1_STATUS4, "irq4" },
++		};
++		unsigned int i, val;
++
+ 		dev_err(dev, "Timed out with DSP status, scratch = %u, %u\n",
+ 				dsp_status, dsp_scratch);
+-		dev_err(dev, "DSP diag: pll=0x%08x pad=0x%08x pwr=0x%08x irq=0x%08x/0x%08x/0x%08x/0x%08x\n",
+-			pll, pad, pwr, irq1, irq2, irq3, irq4);
++		dev_err(dev, "DSP diag: revid=0x%x fw=0x%x expected=%u refclk_gpio2=%u\n",
++			cs40l2x->revid, cs40l2x->fw_desc->id,
++			cs40l2x->fw_desc->halo_state_run, cs40l2x->pdata.refclk_gpio2);
++		for (i = 0; i < ARRAY_SIZE(diag_regs); i++) {
++			ret = regmap_read(regmap, diag_regs[i].reg, &val);
++			if (ret) {
++				dev_err(dev, "DSP diag: %s unavailable: %d\n",
++					diag_regs[i].name, ret);
++				continue;
++			}
++			dev_err(dev, "DSP diag: %s=0x%08x\n",
++				diag_regs[i].name, val);
++			if (diag_regs[i].reg == CS40L2X_PLL_CLK_CTRL)
++				dev_err(dev, "DSP diag: refsrc=%u freq_idx=%u enabled=%u open_loop=%u\n",
++					(val & CS40L2X_PLL_REFCLK_SEL_MASK) >>
++						CS40L2X_PLL_REFCLK_SEL_SHIFT,
++					(val & CS40L2X_PLL_REFCLK_FREQ_MASK) >>
++						CS40L2X_PLL_REFCLK_FREQ_SHIFT,
++					!!(val & CS40L2X_PLL_REFCLK_EN_MASK),
++					!!(val & CS40L2X_PLL_OPEN_LOOP_MASK));
++		}
+ 		return -ETIME;
+ 	}
+ 

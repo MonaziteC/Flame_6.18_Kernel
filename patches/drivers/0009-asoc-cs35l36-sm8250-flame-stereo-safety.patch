@@ -2,10 +2,20 @@ From: Flame 6.18 Port <flame@pixel4.local>
 Subject: [PATCH] ASoC: cs35l36/qdsp6/sm8250: full Pixel 4 TERTIARY_TDM_RX_0 4x32-bit stereo & safety clamp
 
 diff --git a/sound/soc/codecs/cs35l36.c b/sound/soc/codecs/cs35l36.c
-index b60697f..a6a0b48 100644
+index b60697f..5dff15b 100644
 --- a/sound/soc/codecs/cs35l36.c
 +++ b/sound/soc/codecs/cs35l36.c
-@@ -1257,7 +1257,8 @@ static int cs35l36_component_probe(struct snd_soc_component *component)
+@@ -37,6 +37,9 @@
+  * get written to the device to mark those.
+  */
+ #define CS35L36_VALID_PDATA 0x80000000
++/* ALSA SX control min is 0x4d0, and 608 steps is the -26 dB ceiling. */
++#define CS35L36_SAFE_PCM_REG (0x4d0 + 608)
++#define CS35L36_SAFE_BST_VCTL ((((4500 - 2550) / 100) + 1) << 1)
+ 
+ static const char * const cs35l36_supplies[] = {
+ 	"VA",
+@@ -1257,7 +1260,8 @@ static int cs35l36_component_probe(struct snd_soc_component *component)
  				   1 << CS35L36_BST_CTRL_LIM_SHIFT);
  		regmap_update_bits(cs35l36->regmap, CS35L36_BSTCVRT_VCTRL1,
  				   CS35L35_BSTCVRT_CTL_MASK,
@@ -15,21 +25,59 @@ index b60697f..a6a0b48 100644
  		regmap_write(cs35l36->regmap, CS35L36_TESTKEY_CTRL,
  			     CS35L36_TEST_LOCK1);
  		regmap_write(cs35l36->regmap, CS35L36_TESTKEY_CTRL,
-@@ -1273,6 +1274,21 @@ static int cs35l36_component_probe(struct snd_soc_component *component)
+@@ -1273,6 +1277,59 @@ static int cs35l36_component_probe(struct snd_soc_component *component)
  			   CS35L36_SYNC_GLOBAL_OVR_MASK,
  			   0 << CS35L36_SYNC_GLOBAL_OVR_SHIFT);
  
 +	if (of_property_read_bool(component->dev->of_node,
 +				  "cirrus,safe-volume-clamp")) {
++		/* Reject unsafe or missing board data rather than starting an amp. */
++		if (cs35l36->pdata.bst_vctl != CS35L36_SAFE_BST_VCTL ||
++		    cs35l36->pdata.bst_ipk != CS35L36_VALID_PDATA ||
++		    cs35l36->pdata.temp_warn_thld != (1 | CS35L36_VALID_PDATA))
++			return dev_err_probe(component->dev, -EINVAL,
++					     "Invalid speaker safety limits\n");
++		ret = regmap_update_bits(cs35l36->regmap, CS35L36_BSTCVRT_VCTRL1,
++					 CS35L35_BSTCVRT_CTL_MASK, CS35L36_SAFE_BST_VCTL);
++		if (ret < 0)
++			return ret;
++		ret = regmap_update_bits(cs35l36->regmap, CS35L36_BSTCVRT_PEAK_CUR,
++					 CS35L36_BST_IPK_MASK, 0);
++		if (ret < 0)
++			return ret;
++		ret = regmap_update_bits(cs35l36->regmap, CS35L36_DTEMP_WARN_THLD,
++					 CS35L36_TEMP_THLD_MASK, 1);
++		if (ret < 0)
++			return ret;
 +		ret = regmap_update_bits(cs35l36->regmap, CS35L36_AMP_GAIN_CTRL,
-+				   0x1F << 5, 0);
-+		if (ret)
++					 0x1f << 5, 0);
++		if (ret < 0)
 +			return ret;
-+		/* SOC_SINGLE_SX offset 0x4d0 + 608 steps = -26 dB. */
 +		ret = regmap_update_bits(cs35l36->regmap, CS35L36_AMP_DIG_VOL_CTRL,
-+				   0x7FF << 3, 0x730 << 3);
-+		if (ret)
++					 0x7ff << 3, CS35L36_SAFE_PCM_REG << 3);
++		if (ret < 0)
 +			return ret;
++
++		/* Use the existing RX1/RX2 mux before DAPM adds its routes.
++		 * The two codec prefixes identify the Flame TDM playback channels.
++		 */
++		if (of_machine_is_compatible("google,floral-sm8150") ||
++		    of_machine_is_compatible("google,flame")) {
++			const char *prefix = component->name_prefix;
++			unsigned int slot;
++
++			if (prefix && !strcmp(prefix, "Top"))
++				slot = 0;
++			else if (prefix && !strcmp(prefix, "Bottom"))
++				slot = 1;
++			else
++				return dev_err_probe(component->dev, -EINVAL,
++						     "Unknown Flame speaker channel\n");
++			ret = regmap_update_bits(cs35l36->regmap, CS35L36_ASP_RX1_SLOT,
++						 CS35L36_ASP_RX1_SLOT_MASK, slot);
++			if (ret < 0)
++				return ret;
++		}
 +		dev_info(component->dev,
 +			 "CS35L36 hardware speaker safety clamp active (4.5V / -26dB / 0dB)\n");
 +	}
@@ -37,7 +85,7 @@ index b60697f..a6a0b48 100644
  	return 0;
  }
  
-@@ -1454,7 +1470,7 @@ static int cs35l36_handle_of_data(struct i2c_client *i2c_client,
+@@ -1454,7 +1511,7 @@ static int cs35l36_handle_of_data(struct i2c_client *i2c_client,
  			return -EINVAL;
  		}
  

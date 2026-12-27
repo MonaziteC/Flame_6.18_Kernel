@@ -1,0 +1,183 @@
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+index fff3313..a41ba45 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -22,6 +22,7 @@
+ 
+ #include <drm/display/drm_dsc_helper.h>
+ #include <drm/drm_of.h>
++#include <drm/msm_dsi.h>
+ 
+ #include "dsi.h"
+ #include "dsi.xml.h"
+@@ -165,6 +166,7 @@ struct msm_dsi_host {
+ 	struct regmap *sfpb;
+ 
+ 	struct drm_display_mode *mode;
++	unsigned int commit_vrefresh;
+ 	struct drm_dsc_config *dsc;
+ 
+ 	/* connected device info */
+@@ -2560,15 +2562,27 @@ int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,
+ 		msm_host->mode = NULL;
+ 	}
+ 
++	WRITE_ONCE(msm_host->commit_vrefresh, 0);
+ 	msm_host->mode = drm_mode_duplicate(msm_host->dev, mode);
+ 	if (!msm_host->mode) {
+ 		pr_err("%s: cannot duplicate mode\n", __func__);
+ 		return -ENOMEM;
+ 	}
+ 
++	WRITE_ONCE(msm_host->commit_vrefresh, drm_mode_vrefresh(mode));
+ 	return 0;
+ }
+ 
++/* The panel prepare callback follows the host mode_set in the same commit. */
++unsigned int msm_dsi_host_commit_vrefresh(struct mipi_dsi_host *host)
++{
++	if (!host || host->ops != &dsi_host_ops)
++		return 0;
++
++	return READ_ONCE(to_msm_dsi_host(host)->commit_vrefresh);
++}
++EXPORT_SYMBOL_GPL(msm_dsi_host_commit_vrefresh);
++
+ enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,
+ 					    const struct drm_display_mode *mode)
+ {
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index 486b926..57b147a 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -419,6 +419,7 @@ config DRM_PANEL_LG_LG4573
+ config DRM_PANEL_LG_NT37280
+ 	tristate "LG NT37280 LH568WF3-ED01 OLED panel"
+ 	depends on OF
++	depends on DRM_MSM && DRM_MSM_DSI
+ 	depends on DRM_MIPI_DSI
+ 	depends on BACKLIGHT_CLASS_DEVICE
+ 	select DRM_DISPLAY_DSC_HELPER
+diff --git a/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c b/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c
+index 0d52914..3e25853 100644
+--- a/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c
++++ b/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c
+@@ -16,7 +16,7 @@
+ #include <drm/display/drm_dsc_helper.h>
+ #include <drm/drm_mipi_dsi.h>
+ #include <drm/drm_connector.h>
+-#include <drm/drm_crtc.h>
++#include <drm/msm_dsi.h>
+ #include <drm/drm_modes.h>
+ #include <drm/drm_panel.h>
+ #include <drm/drm_probe_helper.h>
+@@ -25,7 +25,6 @@ struct nt37280_lh568wf3_ed01 {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi;
+ 	struct drm_dsc_config dsc;
+-	struct drm_connector *connector;
+ 	struct regulator_bulk_data *supplies;
+ 	struct gpio_desc *reset_gpio;
+ };
+@@ -53,6 +52,13 @@ static void nt37280_lh568wf3_ed01_reset(struct nt37280_lh568wf3_ed01 *ctx)
+ static int nt37280_lh568wf3_ed01_on(struct nt37280_lh568wf3_ed01 *ctx)
+ {
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	unsigned int vrefresh = msm_dsi_host_commit_vrefresh(ctx->dsi->host);
++	bool is_60hz = vrefresh == 60;
++
++	if (vrefresh != 60 && vrefresh != 90)
++		dev_warn_once(&ctx->dsi->dev,
++			      "No supported host refresh (%u Hz), keeping 90 Hz fallback\n",
++			      vrefresh);
+ 
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0xe0);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
+@@ -79,17 +85,6 @@ static int nt37280_lh568wf3_ed01_on(struct nt37280_lh568wf3_ed01 *ctx)
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xdb, 0x05);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xdc, 0x01);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
+-	bool is_60hz = false;
+-
+-	if (ctx->connector && ctx->connector->state &&
+-	    ctx->connector->state->crtc &&
+-	    ctx->connector->state->crtc->state) {
+-		int vrefresh = drm_mode_vrefresh(
+-			&ctx->connector->state->crtc->state->adjusted_mode);
+-		if (vrefresh > 0 && vrefresh <= 65)
+-			is_60hz = true;
+-	}
+-
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x2c);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
+ 	if (is_60hz) {
+@@ -142,6 +137,10 @@ static int nt37280_lh568wf3_ed01_on(struct nt37280_lh568wf3_ed01 *ctx)
+ 	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
+ 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+ 
++	if (!dsi_ctx.accum_err)
++		dev_info(&ctx->dsi->dev, "Panel initialized at %u Hz (host %u Hz)\n",
++			 is_60hz ? 60 : 90, vrefresh);
++
+ 	return dsi_ctx.accum_err;
+ }
+ 
+@@ -249,25 +248,31 @@ static const struct drm_display_mode nt37280_lh568wf3_ed01_60_mode = {
+ static int nt37280_lh568wf3_ed01_get_modes(struct drm_panel *panel,
+ 				struct drm_connector *connector)
+ {
+-	struct nt37280_lh568wf3_ed01 *ctx = to_nt37280_lh568wf3_ed01(panel);
+ 	struct drm_display_mode *mode;
+-
+-	ctx->connector = connector;
++	int count = 1;
+ 
+ 	mode = drm_mode_duplicate(connector->dev, &nt37280_lh568wf3_ed01_90_mode);
+ 	if (!mode)
+ 		return -ENOMEM;
++	drm_mode_set_name(mode);
+ 	drm_mode_probed_add(connector, mode);
+ 
+ 	mode = drm_mode_duplicate(connector->dev, &nt37280_lh568wf3_ed01_60_mode);
+-	if (!mode)
+-		return -ENOMEM;
+-	drm_mode_probed_add(connector, mode);
++	if (mode) {
++		drm_mode_set_name(mode);
++		drm_mode_probed_add(connector, mode);
++		count++;
++	} else {
++		dev_warn_ratelimited(panel->dev, "Could not allocate 60 Hz mode\n");
++	}
+ 
+ 	connector->display_info.width_mm = nt37280_lh568wf3_ed01_90_mode.width_mm;
+ 	connector->display_info.height_mm = nt37280_lh568wf3_ed01_90_mode.height_mm;
+ 
+-	return 2;
++	if (count == 2)
++		dev_info_once(panel->dev, "Offering 1080x2280 90/60 Hz modes to DRM\n");
++
++	return count;
+ }
+ 
+ static const struct drm_panel_funcs nt37280_lh568wf3_ed01_panel_funcs = {
+diff --git a/include/drm/msm_dsi.h b/include/drm/msm_dsi.h
+new file mode 100644
+index 0000000..1031a6b
+--- /dev/null
++++ b/include/drm/msm_dsi.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __DRM_MSM_DSI_H__
++#define __DRM_MSM_DSI_H__
++
++struct mipi_dsi_host;
++
++/*
++ * Return the refresh rate of the mode last set by the MSM DSI bridge.
++ * Intended for panel prepare, after the host mode_set in a DRM commit;
++ * returns 0 for other hosts or when no mode has been set.
++ */
++unsigned int msm_dsi_host_commit_vrefresh(struct mipi_dsi_host *host);
++
++#endif
