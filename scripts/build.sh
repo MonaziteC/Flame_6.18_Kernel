@@ -38,6 +38,10 @@ cp out/.config artifacts/flame.config
 while read -r setting; do
   grep -Fxq "$setting" out/.config || echo "$setting"
 done < configs/flame.config | tee artifacts/missing-builtins.txt
+if grep -Eq '^CONFIG_VIDEO_QCOM_VENUS=[ym]$' out/.config; then
+  echo "::error::Venus must stay off during baseline validation"
+  exit 1
+fi
 version=$(build -s --no-print-directory kernelversion)
 [[ $version == 6.18* ]]
 grep 'sm8150-' common/arch/arm64/boot/dts/qcom/Makefile > artifacts/boards.txt || true

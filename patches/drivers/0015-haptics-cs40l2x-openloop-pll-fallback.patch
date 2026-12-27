@@ -9,27 +9,37 @@ and retry DSP start once before reporting -ETIME.
 diff --git a/drivers/mfd/cs40l2x.c b/drivers/mfd/cs40l2x.c
 --- a/drivers/mfd/cs40l2x.c
 +++ b/drivers/mfd/cs40l2x.c
-@@ -8800,6 +8800,45 @@
+@@ -8800,6 +8800,55 @@
  	}
  
  	if (dsp_timeout == 0 || dsp_scratch != 0) {
 +		unsigned int pll_ctrl = 0;
 +
-+		regmap_read(regmap, CS40L2X_PLL_CLK_CTRL, &pll_ctrl);
-+		if (!(pll_ctrl & CS40L2X_PLL_OPEN_LOOP_MASK)) {
++		ret = regmap_read(regmap, CS40L2X_PLL_CLK_CTRL, &pll_ctrl);
++		if (ret)
++			return ret;
++		if (!dsp_timeout && !(pll_ctrl & CS40L2X_PLL_OPEN_LOOP_MASK)) {
 +			dev_warn(dev, "Closed-loop DSP start timed out (%u, %u, pll=0x%08x); retrying in open-loop PLL mode\n",
 +				 dsp_status, dsp_scratch, pll_ctrl);
-+			regmap_update_bits(regmap, CS40L2X_DSP1_CCM_CORE_CTRL,
++			ret = regmap_update_bits(regmap, CS40L2X_DSP1_CCM_CORE_CTRL,
 +					   CS40L2X_DSP1_RESET_MASK | CS40L2X_DSP1_EN_MASK,
 +					   0);
-+			regmap_update_bits(regmap, CS40L2X_PLL_CLK_CTRL,
++			if (ret)
++				return ret;
++			ret = regmap_update_bits(regmap, CS40L2X_PLL_CLK_CTRL,
 +					   CS40L2X_PLL_OPEN_LOOP_MASK,
 +					   1 << CS40L2X_PLL_OPEN_LOOP_SHIFT);
-+			regmap_write(regmap, CS40L2X_DSP1_SCRATCH1, 0);
-+			regmap_update_bits(regmap, CS40L2X_DSP1_CCM_CORE_CTRL,
++			if (ret)
++				return ret;
++			ret = regmap_write(regmap, CS40L2X_DSP1_SCRATCH1, 0);
++			if (ret)
++				return ret;
++			ret = regmap_update_bits(regmap, CS40L2X_DSP1_CCM_CORE_CTRL,
 +					   CS40L2X_DSP1_RESET_MASK | CS40L2X_DSP1_EN_MASK,
 +					   (1 << CS40L2X_DSP1_RESET_SHIFT) |
 +					   (1 << CS40L2X_DSP1_EN_SHIFT));
++			if (ret)
++				return ret;
 +
 +			dsp_timeout = CS40L2X_DSP_TIMEOUT_COUNT;
 +			while (dsp_timeout > 0) {

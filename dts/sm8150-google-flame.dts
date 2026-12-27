@@ -1930,11 +1930,6 @@
 	cirrus,dyn-f0-disable;
 };
 
-/* Preserve XBL/TZ preset apps_smmu SMR & context-bank mappings (required for Venus 5.2) */
-&apps_smmu {
-	qcom,skip-init;
-};
-
 /* SLPI FastRPC 34-bit SDSP remote heap & sleepstate */
 / {
 	smp2p-slpi {
@@ -1970,87 +1965,6 @@
 			};
 			compute-cb@3 {
 				dma-coherent;
-			};
-		};
-	};
-};
-
-&soc {
-	venus: video-codec@aa00000 {
-		compatible = "qcom,sm8150-venus";
-		status = "okay";
-		reg = <0 0x0aa00000 0 0x100000>;
-		interrupts = <GIC_SPI 174 IRQ_TYPE_LEVEL_HIGH>;
-		power-domains = <&videocc VENUS_GDSC>,
-				<&videocc VCODEC0_GDSC>,
-				<&videocc VCODEC1_GDSC>,
-				<&rpmhpd SM8150_MX>,
-				<&rpmhpd SM8150_MMCX>;
-		power-domain-names = "venus", "vcodec0", "vcodec1", "mx", "mmcx";
-		operating-points-v2 = <&venus_opp_table>;
-
-		clocks = <&gcc GCC_VIDEO_AXIC_CLK>,
-			 <&gcc GCC_VIDEO_AXI0_CLK>,
-			 <&gcc GCC_VIDEO_AXI1_CLK>,
-			 <&videocc VIDEO_CC_MVSC_CORE_CLK>,
-			 <&videocc VIDEO_CC_MVS0_CORE_CLK>,
-			 <&videocc VIDEO_CC_MVS1_CORE_CLK>,
-			 <&videocc VIDEO_CC_IRIS_AHB_CLK>;
-		clock-names = "gcc_video_axic", "gcc_video_axi0",
-			      "gcc_video_axi1", "core",
-			      "vcodec0_core", "cvp_clk", "ahb";
-
-		resets = <&gcc GCC_VIDEO_AXIC_CLK_BCR>,
-			 <&videocc VIDEO_CC_MVSC_CORE_CLK_BCR>,
-			 <&gcc GCC_VIDEO_AXI0_CLK_BCR>,
-			 <&gcc GCC_VIDEO_AXI1_CLK_BCR>;
-		reset-names = "video_axi_reset", "video_core_reset",
-			      "video_axi0_reset", "video_axi1_reset";
-
-		iommus = <&apps_smmu 0x2300 0x60>,
-			 <&apps_smmu 0x2304 0x60>,
-			 <&apps_smmu 0x2301 0x4>,
-			 <&apps_smmu 0x2303 0x20>;
-		memory-region = <&venus_mem>;
-		firmware-name = "venus.mdt";
-
-		interconnects = <&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_VENUS_CFG 0>,
-				<&mmss_noc MASTER_VIDEO_P0 0 &mc_virt SLAVE_EBI_CH0 0>;
-		interconnect-names = "cpu-cfg", "video-mem";
-
-		video-decoder {
-			compatible = "venus-decoder";
-		};
-
-		video-encoder {
-			compatible = "venus-encoder";
-		};
-
-		venus_opp_table: opp-table {
-			compatible = "operating-points-v2";
-
-			opp-240000000 {
-				opp-hz = /bits/ 64 <240000000>;
-				required-opps = <&rpmhpd_opp_svs>,
-						<&rpmhpd_opp_low_svs>;
-			};
-
-			opp-338000000 {
-				opp-hz = /bits/ 64 <338000000>;
-				required-opps = <&rpmhpd_opp_svs>,
-						<&rpmhpd_opp_svs>;
-			};
-
-			opp-366000000 {
-				opp-hz = /bits/ 64 <366000000>;
-				required-opps = <&rpmhpd_opp_svs_l1>,
-						<&rpmhpd_opp_svs_l1>;
-			};
-
-			opp-533000000 {
-				opp-hz = /bits/ 64 <533000000>;
-				required-opps = <&rpmhpd_opp_svs_l1>,
-						<&rpmhpd_opp_nom>;
 			};
 		};
 	};
