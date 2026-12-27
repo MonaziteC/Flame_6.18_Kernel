@@ -1,0 +1,49 @@
+diff --git a/sound/soc/qcom/sm8250.c b/sound/soc/qcom/sm8250.c
+index ed0b63e..a3ce53c 100644
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -104,6 +104,35 @@ static void sm8250_flame_shutdown(struct snd_pcm_substream *substream)
+ 		dev_err(rtd->dev, "Flame TDM clock stop failed: %d\n", ret);
+ }
+ 
++/*
++ * Stock Flame's portrait-left (top, 0x41) amplifier is unprefixed;
++ * portrait-right (bottom, 0x40) uses R. Its speaker/mono mixer paths use
++ * these exact switch names. Rename the existing DAPM controls before
++ * card registration; do not duplicate controls or change their callbacks,
++ * route state, component prefixes, or the gain/boost protection.
++ */
++static void sm8250_flame_fixup_controls(struct snd_soc_card *card)
++{
++	struct snd_kcontrol *top, *bottom;
++
++	top = snd_soc_card_get_kcontrol(card, "Top AMP Enable Switch");
++	bottom = snd_soc_card_get_kcontrol(card, "Bottom AMP Enable Switch");
++	if (!top || !bottom || top == bottom ||
++	    top->count != 1 || bottom->count != 1 ||
++	    top->get != snd_soc_dapm_get_volsw ||
++	    bottom->get != snd_soc_dapm_get_volsw ||
++	    top->put != snd_soc_dapm_put_volsw ||
++	    bottom->put != snd_soc_dapm_put_volsw ||
++	    snd_soc_card_get_kcontrol(card, "AMP Enable Switch") ||
++	    snd_soc_card_get_kcontrol(card, "R AMP Enable Switch")) {
++		dev_warn(card->dev, "Unexpected Flame AMP switch ABI; leaving controls unchanged\n");
++		return;
++	}
++
++	snd_ctl_rename(card->snd_card, top, "AMP Enable Switch");
++	snd_ctl_rename(card->snd_card, bottom, "R AMP Enable Switch");
++}
++
+ static int sm8250_flame_late_probe(struct snd_soc_card *card)
+ {
+ 	static const char * const names[] = {
+@@ -373,6 +402,8 @@ static int sm8250_platform_probe(struct platform_device *pdev)
+ 		return ret;
+ 
+ 	card->late_probe = sm8250_flame_late_probe;
++	if (sm8250_is_flame(card))
++		card->fixup_controls = sm8250_flame_fixup_controls;
+ 	card->driver_name = of_device_get_match_data(dev);
+ 	sm8250_add_be_ops(card);
+ 	return devm_snd_soc_register_card(dev, card);

@@ -1,0 +1,28 @@
+From: Flame 6.18 Port <flame@pixel4.local>
+Subject: [PATCH] mfd: cs40l2x: recognize stock Floral IMON offset symbol
+
+Pixel 4 stock REMAP WMFW provides IMON_OFFSET_CALC_ENABLE in XM,
+rather than the later VMON_IMON_OFFSET_ENABLE name. Retain the new
+name when available and use the original stock symbol only when it
+is missing. Keep the existing CLAB check and identical 0/1 semantics.
+No change to playback, boost, voltage, current, temperature or fault
+handling; no new writable interface and no extra register writes.
+---
+diff --git a/drivers/mfd/cs40l2x.c b/drivers/mfd/cs40l2x.c
+--- a/drivers/mfd/cs40l2x.c
++++ b/drivers/mfd/cs40l2x.c
+@@ -5868,6 +5868,14 @@
+ 	unsigned int reg, val;
+ 	int ret;
+ 
++	/*
++	 * Pixel 4 stock REMAP firmware uses the older IMON symbol for
++	 * this same CLAB-dependent offset-calculation switch.
++	 */
++	if (!reg_calc_enable)
++		reg_calc_enable = cs40l2x_dsp_reg(cs40l2x,
++				"IMON_OFFSET_CALC_ENABLE",
++				CS40L2X_XM_UNPACKED_TYPE, cs40l2x->fw_desc->id);
+ 	if (!reg_calc_enable)
+ 		return 0;
+ 

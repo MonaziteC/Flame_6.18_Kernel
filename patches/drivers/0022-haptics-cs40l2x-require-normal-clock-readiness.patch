@@ -1,0 +1,80 @@
+diff --git a/drivers/mfd/cs40l2x.c b/drivers/mfd/cs40l2x.c
+--- a/drivers/mfd/cs40l2x.c
++++ b/drivers/mfd/cs40l2x.c
+@@ -8828,51 +8828,6 @@
+ 	}
+ 
+ 	if (dsp_timeout == 0 || dsp_scratch != 0) {
+-		unsigned int pll_ctrl = 0;
+-
+-		ret = regmap_read(regmap, CS40L2X_PLL_CLK_CTRL, &pll_ctrl);
+-		if (ret)
+-			return ret;
+-		if (!dsp_timeout && !(pll_ctrl & CS40L2X_PLL_OPEN_LOOP_MASK)) {
+-			dev_warn(dev, "Closed-loop DSP start timed out (%u, %u, pll=0x%08x); retrying in open-loop PLL mode\n",
+-				 dsp_status, dsp_scratch, pll_ctrl);
+-			ret = regmap_update_bits(regmap, CS40L2X_DSP1_CCM_CORE_CTRL,
+-					   CS40L2X_DSP1_RESET_MASK | CS40L2X_DSP1_EN_MASK,
+-					   0);
+-			if (ret)
+-				return ret;
+-			ret = regmap_update_bits(regmap, CS40L2X_PLL_CLK_CTRL,
+-					   CS40L2X_PLL_OPEN_LOOP_MASK,
+-					   1 << CS40L2X_PLL_OPEN_LOOP_SHIFT);
+-			if (ret)
+-				return ret;
+-			ret = regmap_write(regmap, CS40L2X_DSP1_SCRATCH1, 0);
+-			if (ret)
+-				return ret;
+-			ret = regmap_update_bits(regmap, CS40L2X_DSP1_CCM_CORE_CTRL,
+-					   CS40L2X_DSP1_RESET_MASK | CS40L2X_DSP1_EN_MASK,
+-					   (1 << CS40L2X_DSP1_RESET_SHIFT) |
+-					   (1 << CS40L2X_DSP1_EN_SHIFT));
+-			if (ret)
+-				return ret;
+-
+-			dsp_timeout = CS40L2X_DSP_TIMEOUT_COUNT;
+-			while (dsp_timeout > 0) {
+-				usleep_range(10000, 10100);
+-				ret = regmap_read(regmap, halo_reg, &dsp_status);
+-				if (ret)
+-					return ret;
+-				if (dsp_status == cs40l2x->fw_desc->halo_state_run)
+-					break;
+-				dsp_timeout--;
+-			}
+-			ret = regmap_read(regmap, CS40L2X_DSP1_SCRATCH1, &dsp_scratch);
+-			if (ret)
+-				return ret;
+-		}
+-	}
+-
+-	if (dsp_timeout == 0 || dsp_scratch != 0) {
+ 		static const struct {
+ 			unsigned int reg;
+ 			const char *name;
+@@ -8911,6 +8866,24 @@
+ 					!!(val & CS40L2X_PLL_OPEN_LOOP_MASK));
+ 		}
+ 		return -ETIME;
++	}
++
++	/* On Flame's B1 part the ROM handles REFCLK setup.  A running
++	 * DSP in experimental open-loop mode is not normal HAL readiness.
++	 * This checks configuration, not a fabricated physical lock bit.
++	 */
++	if (cs40l2x->devid == CS40L2X_DEVID_L25A &&
++			cs40l2x->revid == CS40L2X_REVID_B1) {
++		unsigned int pll_ctrl;
++
++		ret = regmap_read(regmap, CS40L2X_PLL_CLK_CTRL, &pll_ctrl);
++		if (ret)
++			return ret;
++		if ((pll_ctrl & CS40L2X_PLL_OPEN_LOOP_MASK) ||
++				!(pll_ctrl & CS40L2X_PLL_REFCLK_EN_MASK)) {
++			dev_err(dev, "DSP init: normal REFCLK configuration not ready\n");
++			return -EIO;
++		}
+ 	}
+ 
+ 	dev_info(dev, "DSP init: running state=%u scratch=%u fw=0x%x\n",

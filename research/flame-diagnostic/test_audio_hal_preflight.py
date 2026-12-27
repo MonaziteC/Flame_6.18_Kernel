@@ -77,6 +77,21 @@ class AudioPreflight(unittest.TestCase):
             playback = subprocess.run(['python3', *argv, '--phase', 'playback'],
                                       capture_output=True, text=True, check=True).stdout
             self.assertIn('still require physical verification', playback)
+            for stock, old in audio.AMP_ABI:
+                active[stock] = active.pop(old)
+            (p / 'tinymix.txt').write_text(tinymix(active))
+            playback = subprocess.run(['python3', *argv, '--phase', 'playback'],
+                                      capture_output=True, text=True, check=True).stdout
+            self.assertIn('AMP Enable Switch: On', playback)
+            self.assertIn('R AMP Enable Switch: On', playback)
+            self.assertNotIn('Top AMP Enable Switch:', playback)
+            self.assertIn('still require physical verification', playback)
+            active['Top AMP Enable Switch'] = 'On'
+            (p / 'tinymix.txt').write_text(tinymix(active))
+            playback = subprocess.run(['python3', *argv, '--phase', 'playback'],
+                                      capture_output=True, text=True, check=True).stdout
+            self.assertIn('AMP switch ABI missing or ambiguous', playback)
+            self.assertNotIn('still require physical verification', playback)
 
     def test_live_command_allowlist(self):
         def run(args, **kwargs):

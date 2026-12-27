@@ -1,0 +1,50 @@
+diff --git a/drivers/mfd/cs40l2x.c b/drivers/mfd/cs40l2x.c
+--- a/drivers/mfd/cs40l2x.c
++++ b/drivers/mfd/cs40l2x.c
+@@ -6787,8 +6787,22 @@
+ 	NULL,
+ };
+ 
++static umode_t cs40l2x_attr_is_visible(struct kobject *kobj,
++				      struct attribute *attr, int n)
++{
++	struct cs40l2x_private *cs40l2x =
++		cs40l2x_get_private(kobj_to_dev(kobj));
++
++	/* A fixed wavetable cannot provide dynamic PWLE waveforms. */
++	if (attr == &dev_attr_pwle.attr && cs40l2x->pdata.open_wt_disable)
++		return 0;
++
++	return attr->mode;
++}
++
+ static struct attribute_group cs40l2x_dev_attr_group = {
+ 	.attrs = cs40l2x_dev_attrs,
++	.is_visible = cs40l2x_attr_is_visible,
+ };
+ 
+ static void cs40l2x_wl_apply(struct cs40l2x_private *cs40l2x)
+@@ -8268,15 +8282,17 @@
+ 
+ 	led_dev->name = CS40L2X_DEVICE_NAME;
+ 
++	/* Publish the real parent ABI before exposing the LED to Android. */
++	ret = sysfs_create_group(&dev->kobj, &cs40l2x_dev_attr_group);
++	if (ret) {
++		dev_err(dev, "Failed to create sysfs group: %d\n", ret);
++		return ret;
++	}
++
+ 	ret = led_classdev_register(dev, led_dev);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to register LED device: %d\n", ret);
+-		return ret;
+-	}
+-
+-	ret = sysfs_create_group(&cs40l2x->dev->kobj, &cs40l2x_dev_attr_group);
+-	if (ret) {
+-		dev_err(dev, "Failed to create sysfs group: %d\n", ret);
++		sysfs_remove_group(&dev->kobj, &cs40l2x_dev_attr_group);
+ 		return ret;
+ 	}
+ 

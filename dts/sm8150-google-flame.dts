@@ -1950,6 +1950,8 @@
 /* === Flame 6.18 v29: Venus Hardware Video Codec + CS40L25A DSP Boot Fix === */
 &floral_cs40l25a {
 	cirrus,dyn-f0-disable;
+	/* Pixel 4 stock DSP firmware uses the original fixed wavetable. */
+	cirrus,open-wt-disable;
 };
 
 /* SLPI FastRPC 34-bit SDSP remote heap & sleepstate */

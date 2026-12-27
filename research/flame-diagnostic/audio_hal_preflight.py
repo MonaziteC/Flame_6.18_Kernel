@@ -23,6 +23,14 @@ ROUTES = ('speaker', 'speaker-safe', 'deep-buffer-playback speaker',
           'mmap-playback speaker')
 SAFETY = ('Top Digital PCM Volume', 'Top Analog PCM Volume',
           'Bottom Digital PCM Volume', 'Bottom Analog PCM Volume')
+AMP_ABI = (('AMP Enable Switch', 'Top AMP Enable Switch'),
+           ('R AMP Enable Switch', 'Bottom AMP Enable Switch'))
+
+
+def amp_switches(ctl):
+    # Each physical switch must have exactly one name, never two aliases.
+    found = [tuple(n for n in family if n in ctl) for family in AMP_ABI]
+    return tuple(names[0] for names in found) if all(len(n) == 1 for n in found) else ()
 
 
 def cards(text):
@@ -77,11 +85,15 @@ def route_controls(root, route):
 
 def describe(cards_found, pcm, ctl, status, roots, phase):
     print('ALSA playback PCM:', ', '.join(f'{i}={n}' for i, n in sorted(pcm.items())) or 'unavailable')
+    amps = amp_switches(ctl)
     for name in (*SAFETY, 'Top Channel Mux', 'Bottom Channel Mux',
-                 'Top AMP Enable Switch', 'Bottom AMP Enable Switch',
+                 *(amps or tuple(n for family in AMP_ABI for n in family)),
                  'Top BOOST Enable Switch', 'Bottom BOOST Enable Switch',
-                 'TERT_TDM_RX_0 Audio Mixer MultiMedia1', 'TERT_TDM_RX_0 Audio Mixer MultiMedia2'):
+                 'TERT_TDM_RX_0 Audio Mixer MultiMedia1', 'TERT_TDM_RX_0 Audio Mixer MultiMedia2',
+                 'TERT_TDM_RX_0 Audio Mixer MultiMedia5'):
         print(f'  {name}: {ctl.get(name, "unavailable")}')
+    if not amps:
+        print('AMP switch ABI missing or ambiguous; cannot confirm both routes.')
     expected = dict(zip(SAFETY, ('608', '0', '608', '0')))
     if all(ctl.get(n) == v for n, v in expected.items()):
         print('Safety values: expected 608/0 on both; read-only ABI access flags not verified.')
@@ -126,7 +138,7 @@ def describe(cards_found, pcm, ctl, status, roots, phase):
                   if n.startswith('TERT_TDM_RX_0 Audio Mixer ') and v.lower() in ('on', '1')]
         if not active:
             print('Playback PCM is running, but no tertiary TDM RX0 mixer route observed. Investigate Android mixer selection.')
-        elif any(ctl.get(n, '').lower() not in ('on', '1') for n in ('Top AMP Enable Switch', 'Bottom AMP Enable Switch')):
+        elif not amps or any(ctl.get(n, '').lower() not in ('on', '1') for n in amps):
             print('TDM route is active, but both codec AMP switches are not enabled; inspect DAPM/HAL routing.')
         else:
             print('PCM and TDM/AMP route observed active. Actual audible independent channels and thermal stability still require physical verification.')
