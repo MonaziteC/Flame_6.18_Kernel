@@ -1,0 +1,127 @@
+Subject: [PATCH] media: venus: allocate SM8150 HFI DMA queues after PAS authentication
+
+Match the SM8150 downstream __load_fw -> __interface_queues_init ->
+__boot_firmware ordering. Keep the IRQ disabled until the headers and SFR
+are ready. Use existing DMA API allocations and the common destroy path.
+
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -27,6 +27,7 @@
+ #include "core.h"
+ #include "firmware.h"
+ #include "pm_helpers.h"
++#include "hfi_venus.h"
+ #include "hfi_venus_io.h"
+ 
+ /* Explicit opt-in even if userspace follows the OF module alias. */
+@@ -395,6 +396,7 @@
+ static int venus_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	bool sm8150_irq_enabled = false;
+ 	struct venus_core *core;
+ 	int ret;
+ 
+@@ -496,8 +498,14 @@
+ 		goto err_firmware_deinit;
+ 
+ 	if (IS_SM8150(core)) {
+-		dev_info(dev, "SM8150 PAS authenticated, starting HFI\n");
++		dev_info(dev, "SM8150 G: PAS authenticated, allocating HFI queues\n");
++		ret = venus_hfi_sm8150_init_queues(core);
++		if (ret) {
++			dev_err(dev, "SM8150 G: queue allocation failed: %d\n", ret);
++			goto err_venus_shutdown;
++		}
+ 		enable_irq(core->irq);
++		sm8150_irq_enabled = true;
+ 	}
+ 
+ 	ret = venus_firmware_cfg(core);
+@@ -570,7 +578,8 @@
+ 	if (IS_SM8150(core)) {
+ 		int shutdown_ret;
+ 
+-		disable_irq(core->irq);
++		if (sm8150_irq_enabled)
++			disable_irq(core->irq);
+ 		shutdown_ret = venus_shutdown(core);
+ 		dev_info(dev, "SM8150 F: PAS shutdown=%d\n", shutdown_ret);
+ 	} else {
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -869,8 +869,12 @@
+ 	}
+ }
+ 
+-static int sm8150_queues_init(struct venus_hfi_device *hdev)
++/* Called after PAS authentication, with IRQF_NO_AUTOEN still in effect.
++ * On error the probe unwind stops PAS and then frees any partial set.
++ */
++int venus_hfi_sm8150_init_queues(struct venus_core *core)
+ {
++	struct venus_hfi_device *hdev = to_hfi_priv(core);
+ 	struct mem_desc *mem = &hdev->ifaceq_table;
+ 	struct sm8150_queue_table *table;
+ 	struct hfi_queue_header *hdr;
+@@ -885,10 +889,10 @@
+ 		return ret;
+ 	ret = venus_alloc(hdev, &hdev->sfr, ALIGNED_SFR_SIZE);
+ 	if (ret)
+-		goto release;
++		return ret;
+ 	ret = venus_alloc(hdev, &hdev->dsp_queue, SHARED_QSIZE);
+ 	if (ret)
+-		goto release;
++		return ret;
+ 
+ 	sm8150_init_table(mem);
+ 	sm8150_init_table(&hdev->dsp_queue);
+@@ -906,11 +910,9 @@
+ 	}
+ 	hdr[IFACEQ_DBG_IDX].rx_req = 0;
+ 	wmb();
++	dev_info(core->dev, "SM8150 G: queues ready host=%pad dsp=%pad sfr=%pad\n",
++		 &mem->da, &hdev->dsp_queue.da, &hdev->sfr.da);
+ 	return 0;
+-
+-release:
+-	venus_interface_queues_release(hdev);
+-	return ret;
+ }
+ 
+ static int venus_interface_queues_init(struct venus_hfi_device *hdev)
+@@ -923,9 +925,6 @@
+ 	unsigned int i;
+ 	int ret;
+ 
+-	if (IS_SM8150(hdev->core))
+-		return sm8150_queues_init(hdev);
+-
+ 	ret = venus_alloc(hdev, &desc, ALIGNED_QUEUE_SIZE);
+ 	if (ret)
+ 		return ret;
+@@ -1850,6 +1849,10 @@
+ 	core->priv = hdev;
+ 	core->ops = &venus_hfi_ops;
+ 
++	/* VPU5 gets its DMA mappings only after PAS has finished. */
++	if (IS_SM8150(core))
++		return 0;
++
+ 	ret = venus_interface_queues_init(hdev);
+ 	if (ret)
+ 		goto err_kfree;
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.h b/drivers/media/platform/qcom/venus/hfi_venus.h
+--- a/drivers/media/platform/qcom/venus/hfi_venus.h
++++ b/drivers/media/platform/qcom/venus/hfi_venus.h
+@@ -10,6 +10,7 @@
+ 
+ void venus_hfi_destroy(struct venus_core *core);
+ int venus_hfi_create(struct venus_core *core);
++int venus_hfi_sm8150_init_queues(struct venus_core *core);
+ void venus_hfi_queues_reinit(struct venus_core *core);
+ 
+ #endif
