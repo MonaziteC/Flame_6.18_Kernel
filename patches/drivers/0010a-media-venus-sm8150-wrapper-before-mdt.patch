@@ -1,0 +1,83 @@
+Subject: [PATCH] media: venus: configure SM8150 VPU5 wrapper clocks before MDT load
+
+Follow the clock_config_on_enable_vpu5 order from the Pixel 4 msm kernel.
+Move the two existing writes only. Report sampled status without additional
+MMIO. Keep the same PAS path, status predicate, retry limit and queue layout.
+
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -479,8 +479,13 @@
+ 	if (ret < 0)
+ 		goto err_runtime_disable;
+ 
+-	if (IS_SM8150(core))
++	if (IS_SM8150(core)) {
+ 		dev_info(dev, "SM8150 power and clocks ready, stage %u\n", sm8150_stage);
++		/* VPU5 configures the wrapper after clock enable, before PIL. */
++		writel(0, core->wrapper_base + WRAPPER_CPU_CGC_DIS);
++		writel(0, core->wrapper_base + WRAPPER_CPU_CLOCK_CONFIG);
++		dev_info(dev, "SM8150 F: wrapper clocks configured before MDT\n");
++	}
+ 
+ 	ret = venus_firmware_init(core);
+ 	if (ret)
+@@ -562,9 +567,15 @@
+ err_core_deinit:
+ 	hfi_core_deinit(core, false);
+ err_venus_shutdown:
+-	if (IS_SM8150(core))
++	if (IS_SM8150(core)) {
++		int shutdown_ret;
++
+ 		disable_irq(core->irq);
+-	venus_shutdown(core);
++		shutdown_ret = venus_shutdown(core);
++		dev_info(dev, "SM8150 F: PAS shutdown=%d\n", shutdown_ret);
++	} else {
++		venus_shutdown(core);
++	}
+ err_firmware_deinit:
+ 	venus_firmware_deinit(core);
+ err_runtime_disable:
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -478,6 +478,7 @@
+ 	struct device *dev = hdev->core->dev;
+ 	const unsigned int max_tries = IS_SM8150(hdev->core) ? 2000 : 100;
+ 	u32 ctrl_status = 0, mask_val = 0;
++	u32 first_status = 0;
+ 	unsigned int count = 0;
+ 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
+ 	void __iomem *wrapper_base = hdev->core->wrapper_base;
+@@ -505,6 +506,8 @@
+ 
+ 	while (!ctrl_status && count < max_tries) {
+ 		ctrl_status = readl(cpu_cs_base + CPU_CS_SCIACMDARG0);
++		if (!count)
++			first_status = ctrl_status;
+ 		if ((ctrl_status & CPU_CS_SCIACMDARG0_ERROR_STATUS_MASK) == 4) {
+ 			dev_err(dev, "invalid setting for UC_REGION\n");
+ 			ret = -EINVAL;
+@@ -516,6 +519,11 @@
+ 	}
+ 
+ 	if (IS_SM8150(hdev->core)) {
++		dev_info(dev, "SM8150 F: CTRL_STATUS first=%#x last=%#x polls=%u/%u\n",
++			 first_status, ctrl_status, count + (ret ? 1U : 0U), max_tries);
++		dev_info(dev, "SM8150 F: queue=%pad size=%u dsp=%pad sfr=%pad\n",
++			 &hdev->ifaceq_table.da, (unsigned int)SHARED_QSIZE,
++			 &hdev->dsp_queue.da, &hdev->sfr.da);
+ 		if (ctrl_status & CPU_CS_SCIACMDARG0_ERROR_STATUS_MASK)
+ 			return dev_err_probe(dev, -EIO, "HFI status %#x\n", ctrl_status);
+ 		if (!(ctrl_status & CPU_CS_SCIACMDARG0_INIT_STATUS_MASK))
+@@ -576,8 +584,6 @@
+ 		void __iomem *wrapper = hdev->core->wrapper_base;
+ 		u32 halt;
+ 
+-		writel(0, wrapper + WRAPPER_CPU_CGC_DIS);
+-		writel(0, wrapper + WRAPPER_CPU_CLOCK_CONFIG);
+ 		halt = readl(wrapper + WRAPPER_CPU_AXI_HALT);
+ 		if (halt & WRAPPER_CPU_AXI_HALT_HALT)
+ 			writel(halt & ~WRAPPER_CPU_AXI_HALT_HALT,
