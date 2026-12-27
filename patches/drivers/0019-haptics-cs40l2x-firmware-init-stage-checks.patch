@@ -1,0 +1,247 @@
+From: Flame 6.18 Port <flame@pixel4.local>
+Subject: [PATCH] mfd: cs40l2x: validate asynchronous firmware startup stages
+
+Count callbacks from the same filter that queues coefficient files. Report
+queue, parse, DSP configuration and endpoint registration failures without
+changing optional-coefficient handling. Queue primary firmware only after
+the MFD setup succeeds and check the submission error. Refuse DSP startup
+when firmware lacks its HALO_STATE symbol. Preserve PLL retry, boost,
+thermal limits, IRQ fault checks, and hardware protection settings.
+---
+diff --git a/drivers/mfd/cs40l2x.c b/drivers/mfd/cs40l2x.c
+--- a/drivers/mfd/cs40l2x.c
++++ b/drivers/mfd/cs40l2x.c
+@@ -8733,9 +8733,17 @@
+ {
+ 	struct regmap *regmap = cs40l2x->regmap;
+ 	struct device *dev = cs40l2x->dev;
+-	unsigned int dsp_status, dsp_scratch;
++	unsigned int dsp_status, dsp_scratch, halo_reg;
+ 	int dsp_timeout = CS40L2X_DSP_TIMEOUT_COUNT;
+ 	int ret;
++
++	halo_reg = cs40l2x_dsp_reg(cs40l2x, "HALO_STATE",
++				  CS40L2X_XM_UNPACKED_TYPE, cs40l2x->fw_desc->id);
++	if (!halo_reg) {
++		dev_err(dev, "DSP init: firmware 0x%x has no HALO_STATE symbol\n",
++			cs40l2x->fw_desc->id);
++		return -EINVAL;
++	}
+ 
+ 	ret = regmap_multi_reg_write(regmap, cs40l2x_dsp_errata,
+ 			ARRAY_SIZE(cs40l2x_dsp_errata));
+@@ -8777,11 +8785,7 @@
+ 	while (dsp_timeout > 0) {
+ 		usleep_range(10000, 10100);
+ 
+-		ret = regmap_read(regmap,
+-				cs40l2x_dsp_reg(cs40l2x, "HALO_STATE",
+-						CS40L2X_XM_UNPACKED_TYPE,
+-						cs40l2x->fw_desc->id),
+-				&dsp_status);
++		ret = regmap_read(regmap, halo_reg, &dsp_status);
+ 		if (ret) {
+ 			dev_err(dev, "Failed to read DSP status\n");
+ 			return ret;
+@@ -8831,11 +8835,7 @@
+ 			dsp_timeout = CS40L2X_DSP_TIMEOUT_COUNT;
+ 			while (dsp_timeout > 0) {
+ 				usleep_range(10000, 10100);
+-				ret = regmap_read(regmap,
+-						  cs40l2x_dsp_reg(cs40l2x, "HALO_STATE",
+-								  CS40L2X_XM_UNPACKED_TYPE,
+-								  cs40l2x->fw_desc->id),
+-						  &dsp_status);
++				ret = regmap_read(regmap, halo_reg, &dsp_status);
+ 				if (ret)
+ 					return ret;
+ 				if (dsp_status == cs40l2x->fw_desc->halo_state_run)
+@@ -8889,6 +8889,8 @@
+ 		return -ETIME;
+ 	}
+ 
++	dev_info(dev, "DSP init: running state=%u scratch=%u fw=0x%x\n",
++		 dsp_status, dsp_scratch, cs40l2x->fw_desc->id);
+ 	cs40l2x->dsp_reg = cs40l2x_dsp_reg;
+ 
+ 	return 0;
+@@ -9494,40 +9496,70 @@
+ }
+ EXPORT_SYMBOL_GPL(cs40l2x_coeff_file_parse);
+ 
++static bool cs40l2x_skip_coeff(struct cs40l2x_private *cs40l2x, const char *name)
++{
++	return !cs40l2x->dyn_f0_enable &&
++		!strncmp(name, CS40L2X_DYN_F0_FILE_NAME,
++			 CS40L2X_WT_FILE_NAME_LEN_MAX);
++}
++
++static unsigned int cs40l2x_expected_coeffs(struct cs40l2x_private *cs40l2x)
++{
++	unsigned int i, count = 0;
++
++	for (i = 0; i < cs40l2x->fw_desc->num_coeff_files; i++)
++		if (!cs40l2x_skip_coeff(cs40l2x, cs40l2x->fw_desc->coeff_files[i]))
++			count++;
++
++	return count;
++}
++
+ static void cs40l2x_coeff_file_load(const struct firmware *fw, void *context)
+ {
+ 	struct cs40l2x_private *cs40l2x = (struct cs40l2x_private *)context;
+ 	struct device *dev = cs40l2x->dev;
+-	unsigned int num_coeff_files = 0;
+-	unsigned int total_coeff_files = cs40l2x->fw_desc->num_coeff_files;
++	unsigned int num_coeff_files, total_coeff_files;
+ 	int ret = 0;
+ 
+ 	mutex_lock(&cs40l2x->lock);
+ 
+-	if (fw)
++	total_coeff_files = cs40l2x_expected_coeffs(cs40l2x);
++	if (fw) {
++		dev_info(dev, "DSP init: coefficient received (%zu bytes)\n",
++			 fw->size);
+ 		ret = cs40l2x_coeff_file_parse(cs40l2x, fw);
+-
+-	if (!ret)
+-		num_coeff_files = ++(cs40l2x->num_coeff_files);
+-
+-	if (!cs40l2x->dyn_f0_enable && !cs40l2x->par_bin_found &&
+-		!cs40l2x->clab_bin_found)
+-		total_coeff_files = (cs40l2x->fw_desc->num_coeff_files - 1);
+-
++		if (ret) {
++			dev_err(dev, "DSP init: coefficient parse failed: %d\n", ret);
++			goto err_mutex;
++		}
++	} else {
++		/* Retain the original handling of optional missing coefficients. */
++		dev_warn(dev, "DSP init: coefficient unavailable (legacy optional-file path)\n");
++	}
++
++	num_coeff_files = ++cs40l2x->num_coeff_files;
++	dev_info(dev, "DSP init: coefficient callbacks %u/%u\n",
++		 num_coeff_files, total_coeff_files);
+ 	if (num_coeff_files != total_coeff_files)
+ 		goto err_mutex;
+ 
+ 	ret = cs40l2x_dsp_pre_config(cs40l2x);
+-	if (ret)
+-		goto err_mutex;
++	if (ret) {
++		dev_err(dev, "DSP init: pre-config failed: %d\n", ret);
++		goto err_mutex;
++	}
+ 
+ 	ret = cs40l2x_dsp_start(cs40l2x);
+-	if (ret)
+-		goto err_mutex;
++	if (ret) {
++		dev_err(dev, "DSP init: start failed: %d\n", ret);
++		goto err_mutex;
++	}
+ 
+ 	ret = cs40l2x_dsp_post_config(cs40l2x);
+-	if (ret)
+-		goto err_mutex;
++	if (ret) {
++		dev_err(dev, "DSP init: post-config failed: %d\n", ret);
++		goto err_mutex;
++	}
+ 
+ #ifdef CONFIG_HAPTICS_CS40L2X_INPUT
+ 	ret = cs40l2x_create_input_ff(cs40l2x);
+@@ -9536,10 +9568,13 @@
+ #else
+ 	ret = cs40l2x_create_led(cs40l2x);
+ #endif /* CONFIG_ANDROID_TIMED_OUTPUT */
+-	if (ret)
+-		goto err_mutex;
++	if (ret) {
++		dev_err(dev, "DSP init: vibrator endpoint registration failed: %d\n", ret);
++		goto err_mutex;
++	}
+ 
+ 	cs40l2x->vibe_init_success = true;
++	dev_info(dev, "DSP init: vibrator endpoint registered\n");
+ 
+ 	dev_info(cs40l2x->dev, "Firmware revision %d.%d.%d\n",
+ 			(cs40l2x->algo_info[0].rev & 0xFF0000) >> 16,
+@@ -9741,21 +9776,25 @@
+ 	int ret, i;
+ 
+ 	if (!fw) {
+-		dev_err(dev, "Failed to request firmware file\n");
++		dev_err(dev, "DSP init: firmware %s unavailable\n",
++			cs40l2x->fw_desc->fw_file);
+ 		return;
+ 	}
+ 
+ 	mutex_lock(&cs40l2x->lock);
+ 
++	dev_info(dev, "DSP init: firmware %s received (%zu bytes), family=0x%x\n",
++		 cs40l2x->fw_desc->fw_file, fw->size, cs40l2x->fw_desc->id);
+ 	ret = cs40l2x_firmware_parse(cs40l2x, fw);
+-	if (ret)
+-		goto err_mutex;
+-
++	if (ret) {
++		dev_err(dev, "DSP init: firmware parse failed: %d\n", ret);
++		goto err_mutex;
++	}
++
++	dev_info(dev, "DSP init: expecting %u coefficient callbacks\n",
++		 cs40l2x_expected_coeffs(cs40l2x));
+ 	for (i = 0; i < cs40l2x->fw_desc->num_coeff_files; i++) {
+-		if ((!cs40l2x->dyn_f0_enable) &&
+-			(!strncmp(cs40l2x->fw_desc->coeff_files[i],
+-				CS40L2X_DYN_F0_FILE_NAME,
+-				CS40L2X_WT_FILE_NAME_LEN_MAX)))
++		if (cs40l2x_skip_coeff(cs40l2x, cs40l2x->fw_desc->coeff_files[i]))
+ 			continue;
+ 		if (!strncmp(cs40l2x->fw_desc->coeff_files[i],
+ 				CS40L2X_PAR_CONFIG_FILE_NAME,
+@@ -9765,9 +9804,15 @@
+ 				CS40L2X_CLAB_CONFIG_FILE_NAME,
+ 				CS40L2X_WT_FILE_NAME_LEN_MAX))
+ 			cs40l2x->clab_bin_found = true;
+-		request_firmware_nowait(THIS_MODULE, FW_ACTION_UEVENT,
++		ret = request_firmware_nowait(THIS_MODULE, FW_ACTION_UEVENT,
+ 				cs40l2x->fw_desc->coeff_files[i], dev,
+ 				GFP_KERNEL, cs40l2x, cs40l2x_coeff_file_load);
++		if (ret)
++			dev_err(dev, "DSP init: cannot queue coefficient %s: %d\n",
++				cs40l2x->fw_desc->coeff_files[i], ret);
++		else
++			dev_info(dev, "DSP init: queued coefficient %s\n",
++				 cs40l2x->fw_desc->coeff_files[i]);
+ 	}
+ 
+ err_mutex:
+@@ -11783,14 +11828,20 @@
+ 	if (ret)
+ 		goto err;
+ 
+-	request_firmware_nowait(THIS_MODULE, FW_ACTION_UEVENT,
+-			cs40l2x->fw_desc->fw_file, dev, GFP_KERNEL, cs40l2x,
+-			cs40l2x_firmware_load);
+-
+ 	ret = devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, cs40l2x_devs,
+ 				ARRAY_SIZE(cs40l2x_devs), NULL, 0, NULL);
+ 	if (ret) {
+ 		dev_err(dev, "Cannot register codec component\n");
++		goto err;
++	}
++
++	dev_info(dev, "DSP init: requesting %s\n", cs40l2x->fw_desc->fw_file);
++	ret = request_firmware_nowait(THIS_MODULE, FW_ACTION_UEVENT,
++			cs40l2x->fw_desc->fw_file, dev, GFP_KERNEL, cs40l2x,
++			cs40l2x_firmware_load);
++	if (ret) {
++		dev_err(dev, "DSP init: cannot queue firmware %s: %d\n",
++			cs40l2x->fw_desc->fw_file, ret);
+ 		goto err;
+ 	}
+ 
