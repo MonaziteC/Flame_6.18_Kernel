@@ -1924,40 +1924,49 @@
 &soc {
 	venus: video-codec@aa00000 {
 		compatible = "qcom,sm8150-venus";
-		status = "disabled";
-		reg = <0 0x0aa00000 0 0xff000>;
+		status = "okay";
+		reg = <0 0x0aa00000 0 0x100000>;
 		interrupts = <GIC_SPI 174 IRQ_TYPE_LEVEL_HIGH>;
 		power-domains = <&videocc VENUS_GDSC>,
 				<&videocc VCODEC0_GDSC>,
 				<&videocc VCODEC1_GDSC>,
-				<&rpmhpd SM8150_CX>;
-		power-domain-names = "venus", "vcodec0", "vcodec1", "cx";
+				<&rpmhpd SM8150_MMCX>;
+		power-domain-names = "venus", "vcodec0", "vcodec1", "mmcx";
 		operating-points-v2 = <&venus_opp_table>;
 
-		clocks = <&videocc VIDEO_CC_MVSC_CORE_CLK>,
-			 <&gcc GCC_VIDEO_AHB_CLK>,
-			 <&gcc GCC_VIDEO_AXIC_CLK>,
-			 <&videocc VIDEO_CC_MVS0_CORE_CLK>,
+		clocks = <&gcc GCC_VIDEO_AXIC_CLK>,
 			 <&gcc GCC_VIDEO_AXI0_CLK>,
+			 <&gcc GCC_VIDEO_AXI1_CLK>,
+			 <&videocc VIDEO_CC_MVSC_CORE_CLK>,
+			 <&videocc VIDEO_CC_MVS0_CORE_CLK>,
 			 <&videocc VIDEO_CC_MVS1_CORE_CLK>,
-			 <&gcc GCC_VIDEO_AXI1_CLK>;
-		clock-names = "core", "iface", "bus",
-			      "vcodec0_core", "vcodec0_bus",
-			      "vcodec1_core", "vcodec1_bus";
+			 <&videocc VIDEO_CC_IRIS_AHB_CLK>;
+		clock-names = "gcc_video_axic", "gcc_video_axi0",
+			      "gcc_video_axi1", "core",
+			      "vcodec0_core", "cvp_clk", "ahb";
 
-		iommus = <&apps_smmu 0x1300 0x60>,
-			 <&apps_smmu 0x1304 0x60>;
+		resets = <&gcc GCC_VIDEO_AXIC_CLK_BCR>,
+			 <&videocc VIDEO_CC_MVSC_CORE_CLK_BCR>,
+			 <&gcc GCC_VIDEO_AXI0_CLK_BCR>,
+			 <&gcc GCC_VIDEO_AXI1_CLK_BCR>;
+		reset-names = "video_axi_reset", "video_core_reset",
+			      "video_axi0_reset", "video_axi1_reset";
+
+		iommus = <&apps_smmu 0x2300 0x60>,
+			 <&apps_smmu 0x2304 0x60>,
+			 <&apps_smmu 0x2301 0x4>,
+			 <&apps_smmu 0x2303 0x20>;
 		memory-region = <&venus_mem>;
 
-		interconnects = <&mmss_noc MASTER_VIDEO_P0 0 &mc_virt SLAVE_EBI_CH0 0>,
-				<&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_VENUS_CFG 0>;
-		interconnect-names = "video-mem", "cpu-cfg";
+		interconnects = <&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_VENUS_CFG 0>,
+				<&mmss_noc MASTER_VIDEO_P0 0 &mc_virt SLAVE_EBI_CH0 0>;
+		interconnect-names = "cpu-cfg", "video-mem";
 
-		video-core0 {
+		video-decoder {
 			compatible = "venus-decoder";
 		};
 
-		video-core1 {
+		video-encoder {
 			compatible = "venus-encoder";
 		};
 
@@ -1979,26 +1988,10 @@
 				required-opps = <&rpmhpd_opp_svs_l1>;
 			};
 
-			opp-444000000 {
-				opp-hz = /bits/ 64 <444000000>;
-				required-opps = <&rpmhpd_opp_nom>;
-			};
-
 			opp-533000000 {
 				opp-hz = /bits/ 64 <533000000>;
-				required-opps = <&rpmhpd_opp_turbo>;
+				required-opps = <&rpmhpd_opp_nom>;
 			};
 		};
-	};
-};
-
-/* === Flame 6.18 v29r2: Expose MultiMedia1 & MultiMedia2 DAIs for q6asm-dais === */
-&q6asmdai {
-	dai@0 {
-		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
-	};
-
-	dai@1 {
-		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
 	};
 };

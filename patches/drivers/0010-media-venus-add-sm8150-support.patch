@@ -1,55 +1,77 @@
+From: Flame 6.18 Port <flame@pixel4.local>
+Subject: [PATCH] media: venus: add verified SM8150 v2 (Iris 1 / Venus 5.2) support
+
+Add sm8150_res using VPU_VERSION_IRIS1, HFI_VERSION_6XX, reg_tbl=NULL,
+video_axi_reset + video_core_reset (2 <= VIDC_RESETS_NUM_MAX), MMCX OPP
+power domain, cp_size=0x25800000, and self-contained SM8150 freq/bw tables.
+---
 diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
-index abf959b..806d87a 100644
 --- a/drivers/media/platform/qcom/venus/core.c
 +++ b/drivers/media/platform/qcom/venus/core.c
-@@ -899,6 +899,46 @@ static const struct venus_resources sdm845_res_v2 = {
+@@ -899,6 +899,62 @@ static const struct venus_resources sdm845_res_v2 = {
  	.enc_nodename = "video-core1",
  };
  
 +static const struct freq_tbl sm8150_freq_table[] = {
 +	{ 0, 533000000 },
-+	{ 0, 444000000 },
 +	{ 0, 366000000 },
 +	{ 0, 338000000 },
 +	{ 0, 240000000 },
 +};
 +
++static const struct bw_tbl sm8150_bw_table_enc[] = {
++	{  979200, 1044000, 0, 2446336, 0 },	/* 4k UHD @ 30 */
++	{  489600,  666000, 0, 1223168, 0 },	/* 1080p @ 60 */
++	{  244800,  333000, 0,  611584, 0 },	/* 1080p @ 30 */
++};
++
++static const struct bw_tbl sm8150_bw_table_dec[] = {
++	{ 2073600, 2403000, 0, 4113000, 0 },	/* 4k UHD @ 60 */
++	{ 1036800, 1354000, 0, 2227000, 0 },	/* 4k UHD @ 30 */
++	{  489600,  677000, 0, 1114000, 0 },	/* 1080p @ 60 */
++	{  244800,  339000, 0,  557000, 0 },	/* 1080p @ 30 */
++};
++
 +static const struct venus_resources sm8150_res = {
 +	.freq_tbl = sm8150_freq_table,
 +	.freq_tbl_size = ARRAY_SIZE(sm8150_freq_table),
-+	.bw_tbl_enc = sdm845_bw_table_enc,
-+	.bw_tbl_enc_size = ARRAY_SIZE(sdm845_bw_table_enc),
-+	.bw_tbl_dec = sdm845_bw_table_dec,
-+	.bw_tbl_dec_size = ARRAY_SIZE(sdm845_bw_table_dec),
-+	.clks = { "core", "iface", "bus" },
-+	.clks_num = 3,
-+	.vcodec0_clks = { "vcodec0_core", "vcodec0_bus" },
-+	.vcodec1_clks = { "vcodec1_core", "vcodec1_bus" },
-+	.vcodec_clks_num = 2,
++	.bw_tbl_enc = sm8150_bw_table_enc,
++	.bw_tbl_enc_size = ARRAY_SIZE(sm8150_bw_table_enc),
++	.bw_tbl_dec = sm8150_bw_table_dec,
++	.bw_tbl_dec_size = ARRAY_SIZE(sm8150_bw_table_dec),
++	.reg_tbl = NULL,
++	.reg_tbl_size = 0,
++	.clks = { "gcc_video_axic", "gcc_video_axi0", "gcc_video_axi1", "core" },
++	.clks_num = 4,
++	.resets = { "video_axi_reset", "video_core_reset" },
++	.resets_num = 2,
++	.vcodec0_clks = { "vcodec0_core" },
++	.vcodec_clks_num = 1,
 +	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0", "vcodec1" },
 +	.vcodec_pmdomains_num = 3,
-+	.opp_pmdomain = (const char *[]) { "cx" },
-+	.vcodec_num = 2,
-+	.max_load = 3110400,	/* 4096x2160@90 */
-+	.hfi_version = HFI_VERSION_4XX,
-+	.vpu_version = VPU_VERSION_AR50,
++	.opp_pmdomain = (const char *[]) { "mmcx", NULL },
++	.vcodec_num = 1,
++	.num_vpp_pipes = 4,
++	.max_load = 7833600,
++	.hfi_version = HFI_VERSION_6XX,
++	.vpu_version = VPU_VERSION_IRIS1,
 +	.vmem_id = VIDC_RESOURCE_NONE,
 +	.vmem_size = 0,
 +	.vmem_addr = 0,
 +	.dma_mask = 0xe0000000 - 1,
 +	.cp_start = 0,
-+	.cp_size = 0x70800000,
++	.cp_size = 0x25800000,
 +	.cp_nonpixel_start = 0x1000000,
 +	.cp_nonpixel_size = 0x24800000,
 +	.fwname = "venus.mdt",
-+	.dec_nodename = "video-core0",
-+	.enc_nodename = "video-core1",
++	.dec_nodename = "video-decoder",
++	.enc_nodename = "video-encoder",
 +};
 +
  static const struct freq_tbl sc7180_freq_table[] = {
  	{  0, 500000000 },
  	{  0, 434000000 },
-@@ -1129,6 +1169,7 @@ static const struct of_device_id venus_dt_match[] = {
+@@ -1129,6 +1185,7 @@ static const struct of_device_id venus_dt_match[] = {
  	{ .compatible = "qcom,sdm660-venus", .data = &sdm660_res, },
  	{ .compatible = "qcom,sdm845-venus", .data = &sdm845_res, },
  	{ .compatible = "qcom,sdm845-venus-v2", .data = &sdm845_res_v2, },

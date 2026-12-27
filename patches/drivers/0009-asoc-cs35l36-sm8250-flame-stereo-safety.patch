@@ -5,8 +5,9 @@ Subject: [PATCH] ASoC: cs35l36 & sm8250: fix 10V boost overwrite and support dua
    voltage (e.g. 4.5V) with the 10V clamp on CS35L36_10V_L36 silicon.
 2. Add cirrus,safe-volume-clamp DT flag to enforce -26 dB digital / 0 dB
    analog safety ceiling when DSP speaker protection is absent.
-3. Configure all codec DAIs on TERTIARY_MI2S_RX in sm8250.c and match
-   qcom,sm8150-sndcard.
+3. Configure all codec DAIs on TERTIARY_MI2S_RX in sm8250.c with per-amp
+   TDM RX slots (slot 0 bottom, slot 1 top, 2x16-bit @ 1.536 MHz) and
+   match qcom,sm8150-sndcard.
 ---
 diff --git a/sound/soc/codecs/cs35l36.c b/sound/soc/codecs/cs35l36.c
 --- a/sound/soc/codecs/cs35l36.c
@@ -52,7 +53,7 @@ diff --git a/sound/soc/codecs/cs35l36.c b/sound/soc/codecs/cs35l36.c
 diff --git a/sound/soc/qcom/sm8250.c b/sound/soc/qcom/sm8250.c
 --- a/sound/soc/qcom/sm8250.c
 +++ b/sound/soc/qcom/sm8250.c
-@@ -97,14 +97,22 @@
+@@ -97,14 +97,23 @@
  		snd_soc_dai_set_fmt(cpu_dai, fmt);
  		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
  		break;
@@ -72,13 +73,14 @@ diff --git a/sound/soc/qcom/sm8250.c b/sound/soc/qcom/sm8250.c
 +			snd_soc_dai_set_fmt(c_dai, codec_dai_fmt);
 +			snd_soc_dai_set_sysclk(c_dai, 0, MI2S_BCLK_RATE,
 +					       SND_SOC_CLOCK_IN);
++			snd_soc_dai_set_tdm_slot(c_dai, 0, 1U << i, 2, 16);
 +		}
 +		break;
 +	}
  	default:
  		break;
  	}
-@@ -212,6 +220,7 @@
+@@ -212,6 +221,7 @@
  	{ .compatible = "fairphone,fp5-sndcard", .data = "qcm6490" },
  	{ .compatible = "qcom,qrb4210-rb2-sndcard", .data = "sm4250" },
  	{ .compatible = "qcom,qrb5165-rb5-sndcard", .data = "sm8250" },
