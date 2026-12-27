@@ -1,0 +1,104 @@
+From: Flame 6.18 Port <flame@pixel4.local>
+Subject: [PATCH] iommu: arm-smmu: preserve XBL/TZ preset stream mappings via qcom,skip-init
+
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu.c b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+index 488632b..44ca10b 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+@@ -1665,17 +1665,33 @@ static void arm_smmu_device_reset(struct arm_smmu_device *smmu)
+ 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_sGFSR, reg);
+ 
+ 	/*
+-	 * Reset stream mapping groups: Initial values mark all SMRn as
+-	 * invalid and all S2CRn as bypass unless overridden.
++	 * beyond2q A7: qcom,skip-init —— 不擦 XBL/TZ 预置的流映射表与 CB 配置。
++	 *
++	 * 与下游 stock 4.14 `arm-smmu.c:4401` 逐字等价：
++	 *   if (!(smmu->options & ARM_SMMU_OPT_SKIP_INIT)) { 写 SMR; reset CB }
++	 *
++	 * 背景（见 arm-smmu.h 里 skip_init 的注释）：stock 有 qcom,skip-init，
++	 * 主线没有；主线在这里把 94 个 SMR 全写 0、57 个 CB 全部重编程，
++	 * 而 secure 流（venus 0x1300）的配置一旦被擦就再也写不回去
++	 * （A5 实测：SMR[13] write=0x80601300 → readback=0）。
+ 	 */
+-	for (i = 0; i < smmu->num_mapping_groups; ++i)
+-		arm_smmu_write_sme(smmu, i);
+-
+-	/* Make sure all context banks are disabled and clear CB_FSR  */
+-	for (i = 0; i < smmu->num_context_banks; ++i) {
+-		arm_smmu_write_context_bank(smmu, i);
+-		arm_smmu_cb_write(smmu, i, ARM_SMMU_CB_FSR, ARM_SMMU_CB_FSR_FAULT);
++	if (!smmu->skip_init) {
++		/*
++		 * Reset stream mapping groups: Initial values mark all SMRn as
++		 * invalid and all S2CRn as bypass unless overridden.
++		 */
++		for (i = 0; i < smmu->num_mapping_groups; ++i)
++			arm_smmu_write_sme(smmu, i);
++
++		/* Make sure all context banks are disabled and clear CB_FSR  */
++		for (i = 0; i < smmu->num_context_banks; ++i) {
++			arm_smmu_write_context_bank(smmu, i);
++			arm_smmu_cb_write(smmu, i, ARM_SMMU_CB_FSR,
++					  ARM_SMMU_CB_FSR_FAULT);
++		}
+ 	}
++	/* else: skip-init —— 保留 XBL/TZ 预置的 SMR 与 CB，不擦除（对齐
++	 * stock 4.14 的 qcom,skip-init 语义，见 arm-smmu.h 的说明）。 */
+ 
+ 	/* Invalidate the TLB, just in case */
+ 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_TLBIALLH, QCOM_DUMMY_VAL);
+@@ -1715,6 +1731,7 @@ static void arm_smmu_device_reset(struct arm_smmu_device *smmu)
+ 	/* Push the button */
+ 	arm_smmu_tlb_sync_global(smmu);
+ 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_sCR0, reg);
++
+ }
+ 
+ static int arm_smmu_id_size_to_bits(int size)
+@@ -2131,6 +2148,13 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
+ 	}
+ 	smmu->dev = dev;
+ 
++	/*
++	 * beyond2q A7: `qcom,skip-init`（与下游 stock 4.14 同名同义）。
++	 * 置位时 arm_smmu_device_reset() 不擦 SMR/S2CR 表、不复位 context bank，
++	 * 让 XBL/TZ 预置的 secure 流配置活下来。详见 arm-smmu.h 的 skip_init 注释。
++	 */
++	smmu->skip_init = of_property_read_bool(dev->of_node, "qcom,skip-init");
++
+ 	if (dev->of_node)
+ 		err = arm_smmu_device_dt_probe(smmu, &global_irqs, &pmu_irqs);
+ 	else
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu.h b/drivers/iommu/arm/arm-smmu/arm-smmu.h
+index 26d2e33..69552f5 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.h
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.h
+@@ -313,6 +313,27 @@ struct arm_smmu_device {
+ 	enum arm_smmu_implementation	model;
+ 	const struct arm_smmu_impl	*impl;
+ 
++	/*
++	 * qcom,skip-init 等价语义（对齐 stock 4.14）。
++	 *
++	 * 为什么需要：下游 stock 4.14 的 apps_smmu DTS 有 `qcom,skip-init`，
++	 * 主线没有。stock 的 arm-smmu.c:4401 是
++	 *   if (!(options & ARM_SMMU_OPT_SKIP_INIT)) { 写全部 SMR/S2CR; 复位全部 CB }
++	 * 也就是 **stock 从不擦掉 XBL/TZ 预置的流映射表和 context bank 配置**。
++	 *
++	 * 而主线 arm_smmu_device_reset() 无条件把 94 个 SMR 写成 0、57 个 CB
++	 * 全部重编程 —— 如果 TZ 在开机时给 secure 流（venus 的 0x1300 等）
++	 * 预置过配置，这一擦就再也建不回来了（实测：写 0x1300 的 SMR
++	 * 读回 0，写 sCR0.USFCFG 也被丢）。
++	 *
++	 * 实测对照（2026-10-27，同一颗 apps_smmu）：
++	 *   stock（有 skip-init）：venus core_init 成功、固件正常处理 SYS 属性
++	 *   mainline（无 skip-init）：CTRL_STATUS err=1 / cmdrd=0，或 7ms 硬挂
++	 * 但 stock 的 95 槽里同样**看不到** 0x1300（slot=-1），所以这个开关
++	 * 到底保住了什么，只能靠实验判定 —— 这正是本补丁的目的。
++	 */
++	bool				skip_init;
++
+ 	u32				num_context_banks;
+ 	u32				num_s2_context_banks;
+ 	DECLARE_BITMAP(context_map, ARM_SMMU_MAX_CBS);

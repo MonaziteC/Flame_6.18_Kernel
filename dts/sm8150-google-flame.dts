@@ -1719,7 +1719,7 @@
 	};
 
 	tert_mi2s_active: tert-mi2s-active-state {
-		pins = "gpio131", "gpio133", "gpio134", "gpio135";
+		pins = "gpio131", "gpio133", "gpio134";
 		function = "ter_mi2s";
 		drive-strength = <8>;
 		bias-disable;
@@ -1832,9 +1832,14 @@
 					#size-cells = <0>;
 					#sound-dai-cells = <1>;
 
-					dai@20 {
-						reg = <TERTIARY_MI2S_RX>;
-						qcom,sd-lines = <0>;
+					dai@38 {
+						reg = <TERTIARY_TDM_RX_0>;
+						qcom,tdm-sync-mode = <0>;
+						qcom,tdm-sync-src = <1>;
+						qcom,tdm-data-out = <0>;
+						qcom,tdm-invert-sync = <0>;
+						qcom,tdm-data-delay = <1>;
+						qcom,tdm-data-align = <0>;
 					};
 				};
 
@@ -1884,6 +1889,10 @@
 	sound {
 		compatible = "qcom,sm8150-sndcard";
 		model = "Google-Pixel-4";
+		widgets = "Speaker", "Bottom Speaker", "Speaker", "Top Speaker";
+		pin-switches = "Bottom Speaker", "Top Speaker";
+		audio-routing = "Bottom Speaker", "Bottom SPK",
+				"Top Speaker", "Top SPK";
 		pinctrl-names = "default";
 		pinctrl-0 = <&tert_mi2s_active>;
 
@@ -1901,16 +1910,16 @@
 			};
 		};
 
-		tert-mi2s-dai-link {
-			link-name = "Tertiary MI2S Playback";
+		speaker-dai-link {
+			link-name = "Flame Speakers";
 			cpu {
-				sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+				sound-dai = <&q6afedai TERTIARY_TDM_RX_0>;
 			};
 			platform {
 				sound-dai = <&q6routing>;
 			};
 			codec {
-				sound-dai = <&cs35l36_bottom>, <&cs35l36_top>;
+				sound-dai = <&cs35l36_top>, <&cs35l36_bottom>;
 			};
 		};
 	};
@@ -1919,6 +1928,51 @@
 /* === Flame 6.18 v29: Venus Hardware Video Codec + CS40L25A DSP Boot Fix === */
 &floral_cs40l25a {
 	cirrus,dyn-f0-disable;
+};
+
+/* Preserve XBL/TZ preset apps_smmu SMR & context-bank mappings (required for Venus 5.2) */
+&apps_smmu {
+	qcom,skip-init;
+};
+
+/* SLPI FastRPC 34-bit SDSP remote heap & sleepstate */
+/ {
+	smp2p-slpi {
+		sleepstate {
+			qcom,entry-name = "sleepstate";
+			#qcom,smem-state-cells = <1>;
+		};
+	};
+
+	reserved-memory {
+		flame_fastrpc_mem: fastrpc {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x1000000>;
+			reusable;
+		};
+	};
+};
+
+&remoteproc_slpi {
+	glink-edge {
+		fastrpc {
+			qcom,vmids = <QCOM_SCM_VMID_HLOS QCOM_SCM_VMID_SSC_Q6
+				      QCOM_SCM_VMID_ADSP_Q6>;
+			memory-region = <&flame_fastrpc_mem>;
+
+			compute-cb@1 {
+				dma-coherent;
+			};
+			compute-cb@2 {
+				dma-coherent;
+			};
+			compute-cb@3 {
+				dma-coherent;
+			};
+		};
+	};
 };
 
 &soc {
@@ -1930,8 +1984,9 @@
 		power-domains = <&videocc VENUS_GDSC>,
 				<&videocc VCODEC0_GDSC>,
 				<&videocc VCODEC1_GDSC>,
+				<&rpmhpd SM8150_MX>,
 				<&rpmhpd SM8150_MMCX>;
-		power-domain-names = "venus", "vcodec0", "vcodec1", "mmcx";
+		power-domain-names = "venus", "vcodec0", "vcodec1", "mx", "mmcx";
 		operating-points-v2 = <&venus_opp_table>;
 
 		clocks = <&gcc GCC_VIDEO_AXIC_CLK>,
@@ -1957,6 +2012,7 @@
 			 <&apps_smmu 0x2301 0x4>,
 			 <&apps_smmu 0x2303 0x20>;
 		memory-region = <&venus_mem>;
+		firmware-name = "venus.mdt";
 
 		interconnects = <&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_VENUS_CFG 0>,
 				<&mmss_noc MASTER_VIDEO_P0 0 &mc_virt SLAVE_EBI_CH0 0>;
@@ -1975,22 +2031,26 @@
 
 			opp-240000000 {
 				opp-hz = /bits/ 64 <240000000>;
-				required-opps = <&rpmhpd_opp_low_svs>;
+				required-opps = <&rpmhpd_opp_svs>,
+						<&rpmhpd_opp_low_svs>;
 			};
 
 			opp-338000000 {
 				opp-hz = /bits/ 64 <338000000>;
-				required-opps = <&rpmhpd_opp_svs>;
+				required-opps = <&rpmhpd_opp_svs>,
+						<&rpmhpd_opp_svs>;
 			};
 
 			opp-366000000 {
 				opp-hz = /bits/ 64 <366000000>;
-				required-opps = <&rpmhpd_opp_svs_l1>;
+				required-opps = <&rpmhpd_opp_svs_l1>,
+						<&rpmhpd_opp_svs_l1>;
 			};
 
 			opp-533000000 {
 				opp-hz = /bits/ 64 <533000000>;
-				required-opps = <&rpmhpd_opp_nom>;
+				required-opps = <&rpmhpd_opp_svs_l1>,
+						<&rpmhpd_opp_nom>;
 			};
 		};
 	};
