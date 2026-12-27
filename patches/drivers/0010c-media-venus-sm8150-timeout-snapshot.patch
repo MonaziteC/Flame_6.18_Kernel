@@ -1,0 +1,77 @@
+Subject: [PATCH] media: venus: sample SM8150 wrapper and queue registers on zero-status timeout
+
+Keep the G boot sequence intact. Report one bounded diagnostic snapshot
+only after the final zero sample, before PAS shutdown. The status read
+is diagnostic only and never changes the result of the handshake.
+
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -4,6 +4,7 @@
+  * Copyright (C) 2017 Linaro Ltd.
+  */
+ 
++#include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/dma-mapping.h>
+@@ -473,6 +474,46 @@
+ 	return 0;
+ }
+ 
++/*
++ * One snapshot after the SM8150 boot poll has already failed. The caller
++ * still holds runtime power and has not shut down PAS. Do not poll again
++ * or access VBIF, TZ, VIDEOCC or SMMU registers here.
++ */
++static void sm8150_boot_timeout_snapshot(struct venus_hfi_device *hdev)
++{
++	struct venus_core *core = hdev->core;
++	struct device *dev = core->dev;
++	void __iomem *cs = core->cpu_cs_base;
++	void __iomem *wrapper = core->wrapper_base;
++	u32 cpu, halt, version, init, status, uc, size, table, info, sfr;
++	unsigned int i;
++
++	dev_info(dev, "SM8150 H0: timeout snapshot, cached_irq=%#x\n",
++		 READ_ONCE(hdev->irq_status));
++
++	cpu = readl(wrapper + WRAPPER_CPU_STATUS);
++	halt = readl(wrapper + WRAPPER_CPU_AXI_HALT);
++	version = readl(wrapper + WRAPPER_HW_VERSION);
++	dev_info(dev, "SM8150 H1: cpu=%#x wfi=%u halt=%#x hw=%#x\n",
++		 cpu, (unsigned int)!!(cpu & WRAPPER_CPU_STATUS_WFI), halt, version);
++
++	init = readl(cs + VIDC_CTRL_INIT);
++	status = readl(cs + CPU_CS_SCIACMDARG0);
++	dev_info(dev, "SM8150 H2: init=%#x status=%#x\n", init, status);
++
++	uc = readl(cs + UC_REGION_ADDR);
++	size = readl(cs + UC_REGION_SIZE);
++	table = readl(cs + CPU_CS_SCIACMDARG2);
++	info = readl(cs + CPU_CS_SCIACMDARG1);
++	sfr = readl(cs + SFR_ADDR);
++	dev_info(dev, "SM8150 H3: uc=%#x size=%#x table=%#x info=%#x sfr=%#x\n",
++		 uc, size, table, info, sfr);
++
++	for (i = 0; i < core->res->clks_num; i++)
++		dev_info(dev, "SM8150 H4: %s rate=%lu Hz\n",
++			 core->res->clks[i], clk_get_rate(core->clks[i]));
++}
++
+ static int venus_boot_core(struct venus_hfi_device *hdev)
+ {
+ 	struct device *dev = hdev->core->dev;
+@@ -526,8 +567,11 @@
+ 			 &hdev->dsp_queue.da, &hdev->sfr.da);
+ 		if (ctrl_status & CPU_CS_SCIACMDARG0_ERROR_STATUS_MASK)
+ 			return dev_err_probe(dev, -EIO, "HFI status %#x\n", ctrl_status);
+-		if (!(ctrl_status & CPU_CS_SCIACMDARG0_INIT_STATUS_MASK))
++		if (!(ctrl_status & CPU_CS_SCIACMDARG0_INIT_STATUS_MASK)) {
++			if (!ctrl_status && count == max_tries)
++				sm8150_boot_timeout_snapshot(hdev);
+ 			return -ETIMEDOUT;
++		}
+ 	} else if (count >= max_tries) {
+ 		ret = -ETIMEDOUT;
+ 	}
