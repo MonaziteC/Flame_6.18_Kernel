@@ -1854,7 +1854,15 @@
 					#address-cells = <1>;
 					#size-cells = <0>;
 					#sound-dai-cells = <1>;
-					iommus = <&apps_smmu 0x1821 0x0>;
+					iommus = <&apps_smmu 0x1801 0x0>;
+
+					dai@0 {
+						reg = <0>;
+					};
+
+					dai@1 {
+						reg = <1>;
+					};
 				};
 			};
 
@@ -1916,6 +1924,7 @@
 &soc {
 	venus: video-codec@aa00000 {
 		compatible = "qcom,sm8150-venus";
+		status = "disabled";
 		reg = <0 0x0aa00000 0 0xff000>;
 		interrupts = <GIC_SPI 174 IRQ_TYPE_LEVEL_HIGH>;
 		power-domains = <&videocc VENUS_GDSC>,

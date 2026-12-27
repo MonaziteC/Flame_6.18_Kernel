@@ -1,0 +1,31 @@
+From: Flame 6.18 Port <flame@pixel4.local>
+Subject: [PATCH] mfd: cs40l2x: log PLL/PAD/PWR/IRQ registers on DSP start timeout
+
+When cs40l2x_dsp_start() fails with HALO_STATE != halo_state_run or
+DSP1_SCRATCH1 != 0, log PLL_CLK_CTRL, GPIO_PAD_CONTROL, PWRMGT_STS, and
+IRQ1_STATUS1..4 to pinpoint the exact hardware/clock fault on B1 silicon.
+---
+diff --git a/drivers/mfd/cs40l2x.c b/drivers/mfd/cs40l2x.c
+--- a/drivers/mfd/cs40l2x.c
++++ b/drivers/mfd/cs40l2x.c
+@@ -8800,8 +8800,20 @@
+ 	}
+ 
+ 	if (dsp_timeout == 0 || dsp_scratch != 0) {
++		unsigned int pll = 0, pad = 0, pwr = 0;
++		unsigned int irq1 = 0, irq2 = 0, irq3 = 0, irq4 = 0;
++
++		regmap_read(regmap, CS40L2X_PLL_CLK_CTRL, &pll);
++		regmap_read(regmap, CS40L2X_GPIO_PAD_CONTROL, &pad);
++		regmap_read(regmap, CS40L2X_PWRMGT_STS, &pwr);
++		regmap_read(regmap, CS40L2X_IRQ1_STATUS1, &irq1);
++		regmap_read(regmap, CS40L2X_IRQ1_STATUS2, &irq2);
++		regmap_read(regmap, CS40L2X_IRQ1_STATUS3, &irq3);
++		regmap_read(regmap, CS40L2X_IRQ1_STATUS4, &irq4);
+ 		dev_err(dev, "Timed out with DSP status, scratch = %u, %u\n",
+ 				dsp_status, dsp_scratch);
++		dev_err(dev, "DSP diag: pll=0x%08x pad=0x%08x pwr=0x%08x irq=0x%08x/0x%08x/0x%08x/0x%08x\n",
++			pll, pad, pwr, irq1, irq2, irq3, irq4);
+ 		return -ETIME;
+ 	}
+ 
