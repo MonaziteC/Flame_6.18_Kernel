@@ -50,6 +50,17 @@
 		hsuart0 = &uart13;
 		display0 = &framebuffer0;
 		wifi0 = &wifi;
+
+		/*
+		 * Preserve the five GENI adapter numbers observed on the
+		 * working Flame kernel before enabling camera CCI. Unaliased
+		 * adapters are allocated dynamically above the highest alias.
+		 */
+		i2c0 = &i2c0;
+		i2c1 = &i2c7;
+		i2c2 = &i2c9;
+		i2c3 = &i2c18;
+		i2c4 = &i2c15;
 	};
 	
 	chosen {
