@@ -867,6 +867,7 @@
 		power-source = <0>;
 		output-low;
 		input-disable;
+		qcom,drive-strength = <3>;
 	};
 	
 	key_vol_up: key_vol_up {
@@ -1559,6 +1560,8 @@
 	floral_cs40l25a: cs40l25a@43 {
 		compatible = "cirrus,cs40l25a";
 		reg = <0x43>;
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&cs40l2x_pinctrl &clk_out_default>;
 		reset-gpios = <&tlmm 152 GPIO_ACTIVE_HIGH>;
@@ -1573,7 +1576,7 @@
 		cirrus,f0-default = <2514000>;
 		cirrus,f0-min = <2293760>;
 		cirrus,f0-max = <2703360>;
-		cirrus,redc-comp-disable = <1>;
+		cirrus,redc-comp-disable;
 		cirrus,redc-default = <327728>;
 		cirrus,redc-min = <302112>;
 		cirrus,redc-max = <369248>;
@@ -1582,7 +1585,7 @@
 		cirrus,gpio1-fall-timeout = <47278>;
 		cirrus,gpio1-mode = <2>;
 		cirrus,hiber-enable;
-		cirrus,refclk-gpio2 = <1>;
+		cirrus,refclk-gpio2;
 		cirrus,asp-bclk-freq-hz = <6144000>;
 		cirrus,asp-bclk-inv;
 		cirrus,asp-fmt = <0>;
@@ -1851,7 +1854,7 @@
 					#address-cells = <1>;
 					#size-cells = <0>;
 					#sound-dai-cells = <1>;
-					iommus = <&apps_smmu 0x1801 0x0>;
+					iommus = <&apps_smmu 0x1821 0x0>;
 				};
 			};
 
@@ -1907,7 +1910,6 @@
 
 /* === Flame 6.18 v29: Venus Hardware Video Codec + CS40L25A DSP Boot Fix === */
 &floral_cs40l25a {
-	/delete-property/ cirrus,refclk-gpio2;
 	cirrus,dyn-f0-disable;
 };
 
