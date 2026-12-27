@@ -1,0 +1,41 @@
+#!/system/bin/sh
+set -eu
+cd "$(dirname "$0")"
+fail() { echo "$*" >&2; exit 1; }
+mode=${1:-check}
+case "$mode" in check|enumerate) ;; *) fail 'use check or enumerate' ;; esac
+[ "$(getprop sys.boot_completed)" = 1 ] || fail 'Android not ready'
+[ "$(getenforce)" = Enforcing ] || fail 'expected Enforcing'
+[ "$(cat /proc/sys/kernel/modules_disabled)" = 0 ] || fail 'module loading disabled'
+[ "$(uname -r)" = "$(cat kernel.release)" ] || fail 'kernel release mismatch'
+sha256sum -c SHA256SUMS
+node=/proc/device-tree/soc@0/video-codec@aa00000
+dev=/sys/bus/platform/devices/aa00000.video-codec
+check_idle() {
+  for m in venus_core venus_dec venus_enc; do
+    [ ! -d "/sys/module/$m" ] || fail "unexpected $m"
+  done
+  [ ! -L "$dev/driver" ] || fail 'unexpected driver binding'
+  count=0
+  for r in /sys/class/remoteproc/remoteproc*; do
+    [ -r "$r/state" ] || continue
+    [ "$(cat "$r/state")" = running ] || fail "remoteproc unhealthy: $r"
+    count=$((count + 1))
+  done
+  [ "$count" -eq 4 ] || fail 'expected four remote processors'
+}
+check_idle
+[ ! -d /sys/module/flame_venus_enum ] || fail 'already attempted'
+[ ! -d "$dev" ] || fail 'device already exists'
+[ "$(tr -d '\000' < "$node/status")" = disabled ] || fail 'expected B DTB'
+echo "B preflight OK, uptime $(cat /proc/uptime)"
+[ "$mode" = enumerate ] || exit 0
+echo 'D0 requesting enumeration, no firmware'
+insmod ./flame_venus_enum.ko ns_only=1
+[ "$(cat /sys/module/flame_venus_enum/parameters/ns_ready)" = Y ] || fail 'unexpected IOMMU spec'
+[ "$(wc -c < "$node/iommus" | tr -d ' ')" = 12 ] || fail 'expected one three-cell specifier'
+dmesg | grep 'flame-venus-enum:' || fail 'no trace'
+dmesg | grep -q 'flame-venus-enum: D3 apply=0 available=1' || fail 'no successful OF update'
+[ -d "$dev" ] && [ -L "$dev/iommu_group" ] || fail 'device or group missing'
+check_idle
+echo "unbound device, group $(readlink "$dev/iommu_group")"
