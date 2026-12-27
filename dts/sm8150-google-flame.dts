@@ -867,7 +867,6 @@
 		power-source = <0>;
 		output-low;
 		input-disable;
-		qcom,drive-strength = <3>;
 	};
 	
 	key_vol_up: key_vol_up {
@@ -1431,10 +1430,10 @@
 		status = "okay";
 		reg = <0x60>;
 		
-		pinctrl-names = "cam_pmic_en";
+		pinctrl-names = "default";
 		pinctrl-0 = <&cam_sensor_pmic_active>;
 		
-		maxim,enable-gpio = <&tlmm 102 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&tlmm 102 GPIO_ACTIVE_HIGH>;
 		
 		regulators {
 			max77826_ldo1: LDO1 {
@@ -1554,7 +1553,7 @@
 
 &i2c15{
 	status = "okay";
-	clock-frequency = <100000>;
+	clock-frequency = <1000000>;
 	/* cirrus,cs35l36 @ 40 */
 	/* cirrus,cs35l36 @ 41 */
 	floral_cs40l25a: cs40l25a@43 {
@@ -1868,6 +1867,11 @@
 					dai@1 {
 						reg = <1>;
 					};
+
+					dai@4 {
+						reg = <MSM_FRONTEND_DAI_MULTIMEDIA5>;
+						direction = <Q6ASM_DAI_RX>;
+					};
 				};
 			};
 
@@ -1907,6 +1911,13 @@
 			link-name = "MultiMedia2";
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm5-dai-link {
+			link-name = "MultiMedia5";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA5>;
 			};
 		};
 
@@ -1968,4 +1979,25 @@
 			};
 		};
 	};
+};
+
+
+/*
+ * Stock Flame rear RGB camera uses CCI device 1, master 0.
+ * Bring up only that empty controller bus first: no sensor is declared
+ * before its address and CSI graph are independently verified.
+ */
+&cci1 {
+	status = "okay";
+	pinctrl-0 = <&cci1_i2c0_default>;
+	pinctrl-1 = <&cci1_i2c0_sleep>;
+};
+
+&cci1_i2c0 {
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
+&cci1_i2c1 {
+	status = "disabled";
 };

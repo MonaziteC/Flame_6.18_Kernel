@@ -1,0 +1,71 @@
+MAX77826 standard optional GPIO enable and reachable-before-register safety for the stock Flame RGB camera power provider.
+Stock GPIO semantics: https://android.googlesource.com/kernel/msm/+/refs/heads/android-msm-coral-4.14-android13/drivers/regulator/max77826.c
+
+diff --git a/Documentation/devicetree/bindings/regulator/maxim,max77826.yaml b/Documentation/devicetree/bindings/regulator/maxim,max77826.yaml
+index 6d6bbfb..634b063 100644
+--- a/Documentation/devicetree/bindings/regulator/maxim,max77826.yaml
++++ b/Documentation/devicetree/bindings/regulator/maxim,max77826.yaml
+@@ -19,6 +19,10 @@ properties:
+   reg:
+     maxItems: 1
+ 
++  enable-gpios:
++    maxItems: 1
++    description: Optional board GPIO that enables the PMIC.
++
+   regulators:
+     type: object
+     $ref: regulator.yaml#
+diff --git a/drivers/regulator/max77826-regulator.c b/drivers/regulator/max77826-regulator.c
+index 310bc8e..3ad5d14 100644
+--- a/drivers/regulator/max77826-regulator.c
++++ b/drivers/regulator/max77826-regulator.c
+@@ -13,6 +13,7 @@
+ #include <linux/regulator/driver.h>
+ #include <linux/regulator/of_regulator.h>
+ #include <linux/i2c.h>
++#include <linux/gpio/consumer.h>
+ #include <linux/regmap.h>
+ 
+ enum max77826_registers {
+@@ -237,6 +238,7 @@ static int max77826_i2c_probe(struct i2c_client *client)
+ 	struct max77826_regulator_info *info;
+ 	struct regulator_config config = {};
+ 	struct regulator_dev *rdev;
++	struct gpio_desc *enable;
+ 	struct regmap *regmap;
+ 	int i;
+ 
+@@ -245,12 +247,23 @@ static int max77826_i2c_probe(struct i2c_client *client)
+ 	if (!info)
+ 		return -ENOMEM;
+ 
++	/* The board may gate the camera PMIC itself with an enable GPIO. */
++	enable = devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_HIGH);
++	if (IS_ERR(enable))
++		return dev_err_probe(dev, PTR_ERR(enable),
++				     "failed to enable PMIC\n");
++
+ 	regmap = devm_regmap_init_i2c(client, &max77826_regmap_config);
+ 	if (IS_ERR(regmap)) {
+ 		dev_err(dev, "Failed to allocate regmap!\n");
+ 		return PTR_ERR(regmap);
+ 	}
+ 
++	/* Confirm the PMIC is reachable before publishing its regulators. */
++	i = max77826_read_device_id(regmap, dev);
++	if (i)
++		return dev_err_probe(dev, i, "PMIC did not respond\n");
++
+ 	info->regmap = regmap;
+ 	i2c_set_clientdata(client, info);
+ 
+@@ -268,7 +281,7 @@ static int max77826_i2c_probe(struct i2c_client *client)
+ 		}
+ 	}
+ 
+-	return max77826_read_device_id(regmap, dev);
++	return 0;
+ }
+ 
+ static const struct of_device_id __maybe_unused max77826_of_match[] = {

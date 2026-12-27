@@ -1,0 +1,68 @@
+From: Flame 6.18 Port <flame@pixel4.local>
+Subject: [PATCH] ASoC: expose real Flame MultiMedia5 playback frontend at PCM13
+
+The public Flame mixer/policy and platform info from AOSP and PixelOS 17
+pin 86de5f04 associate the ordinary low-latency playback usecase with
+MultiMedia5/PCM13. The Coral downstream SM8150 machine source also
+identifies MultiMedia5 as its playback frontend for that usecase.
+ACK already has the QDSP MultiMedia5 DAI and RX0 route. Keep QDSP routing
+ID 4, assigning only the ALSA PCM device number before registration.
+Do not expose capture, alias gain controls, change the card identity or
+claim stock low-latency DSP behavior. Existing PCM0/1 are unchanged.
+---
+diff --git a/sound/soc/qcom/sm8250.c b/sound/soc/qcom/sm8250.c
+index 045cf43..ed0b63e 100644
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -2,6 +2,7 @@
+ // Copyright (c) 2020, Linaro Limited
+ 
+ #include <dt-bindings/sound/qcom,q6afe.h>
++#include <dt-bindings/sound/qcom,q6asm.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+@@ -302,6 +303,32 @@ static const struct snd_soc_ops sm8250_be_ops = {
+ 	.prepare = sm8250_snd_prepare,
+ };
+ 
++/* Stock Flame assigns its ordinary low-latency PCM usecase to device 13
++ * (audio platform info) and the real Q6ASM MultiMedia5 frontend. Keep the
++ * QDSP DAI link ID separate: q6routing_stream_open/close consume that ID.
++ * The PCM number is assigned before soc_new_pcm() creates the ALSA device.
++ * This provides the PCM ABI, not Qualcomm's proprietary latency tuning.
++ */
++#define FLAME_MM5_PCM_ID 13
++static int sm8250_flame_mm5_init(struct snd_soc_pcm_runtime *rtd)
++{
++	struct snd_soc_pcm_runtime *other;
++
++	if (rtd->dai_link->id != MSM_FRONTEND_DAI_MULTIMEDIA5 ||
++	    snd_soc_rtd_to_cpu(rtd, 0)->id != MSM_FRONTEND_DAI_MULTIMEDIA5 ||
++	    FLAME_MM5_PCM_ID >= SNDRV_PCM_DEVICES)
++		return -EINVAL;
++
++	for_each_card_rtds(rtd->card, other) {
++		if (other != rtd && other->id == FLAME_MM5_PCM_ID)
++			return dev_err_probe(rtd->dev, -EBUSY,
++					     "Flame MultiMedia5 PCM index collision\n");
++	}
++
++	rtd->id = FLAME_MM5_PCM_ID;
++	return 0;
++}
++
+ static void sm8250_add_be_ops(struct snd_soc_card *card)
+ {
+ 	struct snd_soc_dai_link *link;
+@@ -313,6 +340,10 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
+ 			link->exit = sm8250_snd_exit;
+ 			link->be_hw_params_fixup = sm8250_be_hw_params_fixup;
+ 			link->ops = &sm8250_be_ops;
++		} else if (sm8250_is_flame(card) && link->dynamic &&
++			   link->id == MSM_FRONTEND_DAI_MULTIMEDIA5) {
++			link->init = sm8250_flame_mm5_init;
++			link->playback_only = 1;
+ 		}
+ 	}
+ }

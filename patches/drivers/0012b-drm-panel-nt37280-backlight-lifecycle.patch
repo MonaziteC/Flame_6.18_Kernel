@@ -1,0 +1,234 @@
+diff --git a/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c b/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c
+index 3e25853..851783b 100644
+--- a/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c
++++ b/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c
+@@ -8,6 +8,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/regulator/consumer.h>
+ 
+ #include <video/mipi_display.h>
+@@ -27,6 +28,11 @@ struct nt37280_lh568wf3_ed01 {
+ 	struct drm_dsc_config dsc;
+ 	struct regulator_bulk_data *supplies;
+ 	struct gpio_desc *reset_gpio;
++	/* Serialize page-changing panel sequences and backlight DCS I/O. */
++	struct mutex io_lock;
++	bool io_ready;
++	bool brightness_valid;
++	u16 applied_brightness;
+ };
+ 
+ static const struct regulator_bulk_data nt37280_lh568wf3_ed01_supplies[] = {
+@@ -162,12 +168,16 @@ static int nt37280_lh568wf3_ed01_prepare(struct drm_panel *panel)
+ 	struct nt37280_lh568wf3_ed01 *ctx = to_nt37280_lh568wf3_ed01(panel);
+ 	struct device *dev = &ctx->dsi->dev;
+ 	struct drm_dsc_picture_parameter_set pps;
+-	int ret;
++	int ret, disable_ret;
++
++	mutex_lock(&ctx->io_lock);
++	ctx->io_ready = false;
++	ctx->brightness_valid = false;
+ 
+ 	ret = regulator_bulk_enable(ARRAY_SIZE(nt37280_lh568wf3_ed01_supplies), ctx->supplies);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Failed to enable regulators: %d\n", ret);
+-		return ret;
++		goto unlock;
+ 	}
+ 
+ 	nt37280_lh568wf3_ed01_reset(ctx);
+@@ -175,9 +185,7 @@ static int nt37280_lh568wf3_ed01_prepare(struct drm_panel *panel)
+ 	ret = nt37280_lh568wf3_ed01_on(ctx);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
+-		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+-		regulator_bulk_disable(ARRAY_SIZE(nt37280_lh568wf3_ed01_supplies), ctx->supplies);
+-		return ret;
++		goto power_off;
+ 	}
+ 
+ 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
+@@ -185,18 +193,31 @@ static int nt37280_lh568wf3_ed01_prepare(struct drm_panel *panel)
+ 	ret = mipi_dsi_picture_parameter_set(ctx->dsi, &pps);
+ 	if (ret < 0) {
+ 		dev_err(panel->dev, "failed to transmit PPS: %d\n", ret);
+-		return ret;
++		goto power_off;
+ 	}
+ 
+ 	ret = mipi_dsi_compression_mode(ctx->dsi, true);
+ 	if (ret < 0) {
+ 		dev_err(dev, "failed to enable compression mode: %d\n", ret);
+-		return ret;
++		goto power_off;
+ 	}
+ 
+ 	msleep(28); /* TODO: Is this panel-dependent? */
+ 
+-	return 0;
++	ctx->io_ready = true;
++	ret = 0;
++	goto unlock;
++
++power_off:
++	/* A partially initialized panel must not leave its power enabled. */
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	disable_ret = regulator_bulk_disable(ARRAY_SIZE(nt37280_lh568wf3_ed01_supplies),
++					     ctx->supplies);
++	if (disable_ret)
++		dev_err(dev, "failed to roll back panel supplies: %d\n", disable_ret);
++unlock:
++	mutex_unlock(&ctx->io_lock);
++	return ret;
+ }
+ 
+ static int nt37280_lh568wf3_ed01_unprepare(struct drm_panel *panel)
+@@ -205,13 +226,20 @@ static int nt37280_lh568wf3_ed01_unprepare(struct drm_panel *panel)
+ 	struct device *dev = &ctx->dsi->dev;
+ 	int ret;
+ 
++	mutex_lock(&ctx->io_lock);
++	ctx->io_ready = false;
++	ctx->brightness_valid = false;
++
+ 	ret = nt37280_lh568wf3_ed01_off(ctx);
+ 	if (ret < 0)
+ 		dev_err(dev, "Failed to un-initialize panel: %d\n", ret);
+ 
+ 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+-	regulator_bulk_disable(ARRAY_SIZE(nt37280_lh568wf3_ed01_supplies), ctx->supplies);
++	ret = regulator_bulk_disable(ARRAY_SIZE(nt37280_lh568wf3_ed01_supplies), ctx->supplies);
++	if (ret)
++		dev_err(dev, "Failed to disable regulators: %d\n", ret);
+ 
++	mutex_unlock(&ctx->io_lock);
+ 	return 0;
+ }
+ 
+@@ -283,21 +311,61 @@ static const struct drm_panel_funcs nt37280_lh568wf3_ed01_panel_funcs = {
+ 
+ static int nt37280_lh568wf3_ed01_bl_update_status(struct backlight_device *bl)
+ {
+-	struct mipi_dsi_device *dsi = bl_get_data(bl);
++	struct nt37280_lh568wf3_ed01 *ctx = bl_get_data(bl);
+ 	u16 brightness = backlight_get_brightness(bl);
++	int ret = 0;
+ 
+-	/* Use standard LPM DCS write to avoid DSI FIFO/HS collision (dsi_err_worker status=5). */
+-	return mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
++	mutex_lock(&ctx->io_lock);
++	/*
++	 * Do not send a brightness command during page-changing panel
++	 * initialization, reset, or power-off. The backlight core retains
++	 * the requested level and drm_panel_enable() applies it again.
++	 */
++	if (ctx->io_ready &&
++	    (!ctx->brightness_valid || ctx->applied_brightness != brightness)) {
++		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
++		/*
++		 * Only suppress a repeated command after a successful write;
++		 * reset, unprepare and failed I/O invalidate the cached value.
++		 */
++		ctx->brightness_valid = !ret;
++		if (!ret)
++			ctx->applied_brightness = brightness;
++	}
++	mutex_unlock(&ctx->io_lock);
++
++	return ret;
+ }
+ 
+ static int nt37280_lh568wf3_ed01_bl_get_brightness(struct backlight_device *bl)
+ {
+-	struct mipi_dsi_device *dsi = bl_get_data(bl);
+-	u16 brightness;
+-	int ret;
++	struct nt37280_lh568wf3_ed01 *ctx = bl_get_data(bl);
++	u8 brightness_be[2];
++	int ret = 0;
++
++	mutex_lock(&ctx->io_lock);
++	if (ctx->io_ready) {
++		/*
++		 * A one-byte DCS response is not a valid 16-bit brightness
++		 * value. Preserve the original big-endian wire format.
++		 */
++		ret = mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_DISPLAY_BRIGHTNESS,
++				       brightness_be, sizeof(brightness_be));
++		if (ret == (int)sizeof(brightness_be)) {
++			ret = (brightness_be[0] << 8) | brightness_be[1];
++			ctx->applied_brightness = ret;
++			ctx->brightness_valid = true;
++		} else {
++			ctx->brightness_valid = false;
++			if (ret == 0)
++				ret = -ENODATA;
++			else if (ret > 0)
++				ret = -EIO;
++		}
++	}
++	mutex_unlock(&ctx->io_lock);
+ 
+-	ret = mipi_dsi_dcs_get_display_brightness_large(dsi, &brightness);
+-	return ret < 0 ? ret : brightness;
++	return ret;
+ }
+ 
+ static const struct backlight_ops nt37280_lh568wf3_ed01_bl_ops = {
+@@ -306,16 +374,16 @@ static const struct backlight_ops nt37280_lh568wf3_ed01_bl_ops = {
+ };
+ 
+ static struct backlight_device *
+-nt37280_lh568wf3_ed01_create_backlight(struct mipi_dsi_device *dsi)
++nt37280_lh568wf3_ed01_create_backlight(struct nt37280_lh568wf3_ed01 *ctx)
+ {
+-	struct device *dev = &dsi->dev;
++	struct device *dev = &ctx->dsi->dev;
+ 	const struct backlight_properties props = {
+ 		.type = BACKLIGHT_RAW,
+ 		.brightness = 4079,
+ 		.max_brightness = 4079,
+ 	};
+ 
+-	return devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
++	return devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
+ 					      &nt37280_lh568wf3_ed01_bl_ops, &props);
+ }
+ 
+@@ -329,6 +397,10 @@ static int nt37280_lh568wf3_ed01_probe(struct mipi_dsi_device *dsi)
+ 	if (!ctx)
+ 		return -ENOMEM;
+ 
++	ret = devm_mutex_init(dev, &ctx->io_lock);
++	if (ret)
++		return ret;
++
+ 	ret = devm_regulator_bulk_get_const(dev,
+ 					    ARRAY_SIZE(nt37280_lh568wf3_ed01_supplies),
+ 					    nt37280_lh568wf3_ed01_supplies,
+@@ -353,7 +425,7 @@ static int nt37280_lh568wf3_ed01_probe(struct mipi_dsi_device *dsi)
+ 		       DRM_MODE_CONNECTOR_DSI);
+ 	ctx->panel.prepare_prev_first = true;
+ 
+-	ctx->panel.backlight = nt37280_lh568wf3_ed01_create_backlight(dsi);
++	ctx->panel.backlight = nt37280_lh568wf3_ed01_create_backlight(ctx);
+ 	if (IS_ERR(ctx->panel.backlight))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
+ 				     "Failed to create backlight\n");
+@@ -393,6 +465,12 @@ static void nt37280_lh568wf3_ed01_remove(struct mipi_dsi_device *dsi)
+ 	struct nt37280_lh568wf3_ed01 *ctx = mipi_dsi_get_drvdata(dsi);
+ 	int ret;
+ 
++	/* Stop concurrent backlight traffic before the host detaches. */
++	mutex_lock(&ctx->io_lock);
++	ctx->io_ready = false;
++	ctx->brightness_valid = false;
++	mutex_unlock(&ctx->io_lock);
++
+ 	ret = mipi_dsi_detach(dsi);
+ 	if (ret < 0)
+ 		dev_err(&dsi->dev, "Failed to detach from DSI host: %d\n", ret);
