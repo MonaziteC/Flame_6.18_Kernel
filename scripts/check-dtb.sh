@@ -23,7 +23,7 @@ for node in interconnect@18321000 cpufreq@18323000; do
   [[ $(fdtget -d okay "$1" "/soc@0/$node" status) == okay ]]
 done
 venus=/soc@0/video-codec@aa00000
-[[ $(fdtget "$1" "$venus" status) == disabled ]]
+[[ $(fdtget "$1" "$venus" status) == okay ]]
 [[ $(fdtget "$1" "$venus" compatible) == qcom,sm8150-venus ]]
 [[ $(fdtget "$1" "$venus" firmware-name) == venus.mdt ]]
 [[ $(fdtget -tx "$1" "$venus" reg) == '0 aa00000 0 100000' ]]

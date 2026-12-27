@@ -1,15 +1,23 @@
-# 只做开机对照，禁止执行模块加载步骤
+# Flame v29r8 C 包，单独验证设备枚举
 
-本分支只验证不开机枚举 Venus 时能否稳定进桌面。原实验分支的说明仅供代码审计。不要运行 venus-manual.sh 1 或 2。
+B 包 7fbd6236ecfa80334eaea402c4df71396cad956b 的实机记录显示系统已完成启动，四个 remoteproc 运行中，SELinux Enforcing，Venus 节点 disabled。A 与 B 的源码差异是 VIDEOCC MVS 回调。没有 A 的故障现场或时钟调用证据，仍需隔离验证。
 
-从卡死那次构建取出未拼接的原始 DTB，使用同一份内核、ramdisk、U-Boot、启动参数和 vendor。不要从当前 develop 重新构建，也不要刷写分区。
+从已成功启动的 B 包取出单独的 DTB。在本分支执行以下命令。脚本检查原节点、v2 SID、SMMU、时钟相关电源域和改回原状态后的完整设备树一致性。
 
-```sh
-bash scripts/venus-dtb-control.sh failed.dtb control.dtb
+```bash
+bash scripts/venus-dtb-enumerate.sh B.dtb C.dtb
 ```
 
-在现有打包流程中只用 control.dtb 替换 2-ram.img 内的 DTB。保留原始文件。核对打包后提取的 DTB 与 control.dtb 的 SHA-256，并确认 Image、ramdisk 未变化。脚本需要 dtc、fdtget、fdtput，拒绝覆盖已有输出。
+打包时只换 2-ram.img 内的 DTB。复用 B 的原始 Image、ramdisk、命令行、1-loader.img 和 vendor，不重新编译，不刷分区。核对最终包解出的 Image 和 ramdisk 哈希与 B 一致，DTB 哈希与 C.dtb 一致。不要执行 venus-manual.sh，不把任何 Venus 模块放入自动加载目录。C 仍用 ACK VIDEOCC，不启用 qcom,skip-init。
 
-从 RAM 启动前开始连续记录串口或 ADB 内核日志。观察桌面至少 5 分钟，复核 ADB、四个 remoteproc、SELinux 和原有外设。检查 /proc/device-tree/soc@0/video-codec@aa00000/status 为 disabled，且 /sys/bus/platform/devices/aa00000.video-codec 不存在。若还卡死，下一次对照仅撤掉内建 VIDEOCC 的 MVS 修改，保留同一份 control.dtb 和模块配置。若稳定，保留内建驱动对照，下一次单独验证开机后的设备枚举，不要同时触发 PAS。
+使用原 Probe.ps1 -Boot 进入系统。在 platform-tools 目录运行以下命令。把本分支的 scripts/venus-enum-check.sh 复制到该目录。使用 B 包相同的授权 ADB 环境。
 
-原实验记录见提交 6ece9ae。此对照没有实机验证，不能证明任何故障根因。
+```powershell
+.\adb.exe root
+.\adb.exe wait-for-device
+.\adb.exe push .\venus-enum-check.sh /data/local/tmp/
+.\adb.exe shell sh /data/local/tmp/venus-enum-check.sh
+.\adb.exe shell dmesg | Out-File -Encoding utf8 .\Venus-C-start.log
+```
+
+确认桌面、触控、屏幕关开、USB 与 ADB，观察至少五分钟。再次运行检查脚本并保存 dmesg。发现异常停止，不加载 PAS。检查通过仅代表枚举成功，不能证明固件或解码功能。若 C 失败，保留 B 及两份打包哈希，不恢复自定义 MVS 回调。
