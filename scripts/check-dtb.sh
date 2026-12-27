@@ -22,3 +22,17 @@ done
 for node in interconnect@18321000 cpufreq@18323000; do
   [[ $(fdtget -d okay "$1" "/soc@0/$node" status) == okay ]]
 done
+venus=/soc@0/video-codec@aa00000
+[[ $(fdtget "$1" "$venus" compatible) == qcom,sm8150-venus ]]
+[[ $(fdtget "$1" "$venus" firmware-name) == venus.mdt ]]
+[[ $(fdtget -tx "$1" "$venus" reg) == '0 aa00000 0 100000' ]]
+[[ $(fdtget "$1" "$venus" power-domain-names) == 'venus vcodec0 vcodec1 mx mmcx' ]]
+[[ $(fdtget "$1" "$venus/video-decoder" compatible) == venus-decoder ]]
+smmu=/soc@0/iommu@15000000
+ph=$(fdtget -tx "$1" "$smmu" phandle)
+[[ $(fdtget -tx "$1" "$venus" iommus) == "$ph 2300 60 $ph 2304 60 $ph 2301 4 $ph 2303 20" ]]
+if fdtget "$1" "$smmu" qcom,skip-init >/dev/null 2>&1; then exit 1; fi
+for opp in $(fdtget -l "$1" "$venus/opp-table"); do
+  votes=$(fdtget -tx "$1" "$venus/opp-table/$opp" required-opps)
+  [[ $(wc -w <<< "$votes") == 2 ]]
+done

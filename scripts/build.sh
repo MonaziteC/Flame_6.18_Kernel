@@ -38,8 +38,8 @@ cp out/.config artifacts/flame.config
 while read -r setting; do
   grep -Fxq "$setting" out/.config || echo "$setting"
 done < configs/flame.config | tee artifacts/missing-builtins.txt
-if grep -Eq '^CONFIG_VIDEO_QCOM_VENUS=[ym]$' out/.config; then
-  echo "::error::Venus must stay off during baseline validation"
+if ! grep -Fxq CONFIG_VIDEO_QCOM_VENUS=m out/.config; then
+  echo "::error::Manual Venus validation requires modules"
   exit 1
 fi
 version=$(build -s --no-print-directory kernelversion)
@@ -51,6 +51,7 @@ if grep -q 'sm8150-google-flame\.dtb' artifacts/boards.txt; then
 fi
 bash scripts/check-dtb.sh artifacts/sm8150-google-flame.dtb
 build Image Image.lz4 modules
+bash scripts/pack-venus.sh
 test -s out/drivers/gpu/drm/sysfb/simpledrm.o
 test -s out/drivers/gpu/drm/drm_format_helper.o
 grep -Fx CONFIG_DRM_SIMPLEDRM=y out/.config
