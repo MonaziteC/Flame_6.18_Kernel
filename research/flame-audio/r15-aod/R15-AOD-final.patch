@@ -1,0 +1,87 @@
+diff --git a/drivers/gpu/drm/display/drm_bridge_connector.c b/drivers/gpu/drm/display/drm_bridge_connector.c
+index 44372c1..d9a5a6c 100644
+--- a/drivers/gpu/drm/display/drm_bridge_connector.c
++++ b/drivers/gpu/drm/display/drm_bridge_connector.c
+@@ -411,6 +411,11 @@ static int flame_lp_atomic_check(struct drm_connector *conn, struct drm_atomic_s
+ 	new = drm_atomic_get_new_connector_state(state, conn);
+ 	if (!old || !new)
+ 		return -EINVAL;
++	/* Old HWC never selects LP. Keep its normal atomic validation on
++	 * the original connector path, without extra CRTC state or LP checks. */
++	if (drm_flame_lp_normal_only(to_bridge_connector_state(old)->flame_lp,
++				     to_bridge_connector_state(new)->flame_lp))
++		return 0;
+ 	if (old->crtc)
+ 		old_crtc = drm_atomic_get_old_crtc_state(state, old->crtc);
+ 	if (new->crtc) {
+@@ -464,6 +469,16 @@ void drm_bridge_connector_flame_lp_commit(struct drm_atomic_state *state)
+ 		old_req = to_bridge_connector_state(old)->flame_lp;
+ 		req = to_bridge_connector_state(new)->flame_lp;
+ 		crtc = new->crtc ? drm_atomic_get_new_crtc_state(state, new->crtc) : NULL;
++		/* Do not serialize ordinary unchanged normal scanout with
++		 * the panel brightness/DSI lock.  Initial modeset, reset/off
++		 * and any genuine LP change still observe actual panel phase. */
++		if (drm_flame_lp_skip_normal_observation(old_req, req,
++				new->crtc != NULL, crtc != NULL,
++				crtc && crtc->active,
++				crtc && drm_atomic_crtc_needs_modeset(crtc),
++				READ_ONCE(bc->flame_last_applied),
++				READ_ONCE(bc->flame_last_errno)))
++			continue;
+ 		if (crtc && crtc->active && old_req != req) {
+ 			if (!flame_lp_exact_60(&crtc->adjusted_mode) ||
+ 			    drm_atomic_crtc_needs_modeset(crtc))
+diff --git a/include/drm/drm_flame_lp.h b/include/drm/drm_flame_lp.h
+index 435cde0..f779d13 100644
+--- a/include/drm/drm_flame_lp.h
++++ b/include/drm/drm_flame_lp.h
+@@ -12,6 +12,33 @@ enum drm_flame_lp {
+ 	DRM_FLAME_LP_UNCERTAIN = 5,
+ };
+ 
++/* NORMAL-only updates retain the original DRM modeset policy.  No LP
++ * state can veto a normal full reset and ordinary flips do not need to
++ * acquire extra CRTC state for the private LP protocol. */
++static inline bool drm_flame_lp_normal_only(unsigned int old_request,
++                                           unsigned int request)
++{
++	return old_request == DRM_FLAME_LP_NORMAL && request == DRM_FLAME_LP_NORMAL;
++}
++
++/* Stable normal frames need no panel I/O lock or status read.  Observe
++ * every actual modeset, off/on change, unresolved error and LP request.
++ * An attached connector with no CRTC state did not update its CRTC. */
++static inline bool drm_flame_lp_skip_normal_observation(unsigned int old_request,
++						       unsigned int request,
++						       bool attached, bool have_crtc_state,
++						       bool active, bool modeset,
++						       unsigned int applied, unsigned int error)
++{
++	if (!drm_flame_lp_normal_only(old_request, request))
++		return false;
++	if (attached && !have_crtc_state)
++		return true;
++	if (modeset || error)
++		return false;
++	return applied == (active ? DRM_FLAME_LP_NORMAL : DRM_FLAME_LP_OFF);
++}
++
+ static inline int drm_flame_lp_validate(unsigned int old_request,
+ 					unsigned int *request,
+ 					unsigned int applied,
+@@ -28,11 +55,13 @@ static inline int drm_flame_lp_validate(unsigned int old_request,
+ 	}
+ 	if (*request > DRM_FLAME_LP1_HIGH)
+ 		return -EINVAL;
++	/* A normal full modeset is also the safe recovery after an
++	 * uncertain previous panel transaction. Do not gate normal DRM on LP. */
++	if (drm_flame_lp_normal_only(old_request, *request))
++		return 0;
+ 	if (applied == DRM_FLAME_LP_UNCERTAIN &&
+ 	    (modeset || old_request != *request))
+ 		return -EIO;
+-	if (!old_request && !*request)
+-		return 0;
+ 	if (old_request != *request && applied != old_request)
+ 		return -EIO;
+ 	/* LP entry/exit/bin change is a separate, active-60Hz commit. */

@@ -1,0 +1,5 @@
+# R15 + AOD
+
+Apply the two-file display recovery patch on the exact final R15 integrated ACK source. Keep every R15 normal audio, charger, mount, and boot ordering fix. Enable the separately configurable NT37280 AOD option; the compiled DTB is byte-for-byte identical to R15. Normal non-LP1 atomic commits short-circuit LP-specific checks, and an uncertain LP state must not block a normal full modeset/reset. Real LP1 still requires the matching previously built Android 17 QPR2 V5 HWC; no artificial success response or unsafe mode change. Original normal screen-off and refresh paths retained.
+
+The owner-only vendor delta derives from the exact previously verified R15 health/audio image. It replaces only the approved matching HWC and necessary ext4 allocation metadata. Original policy unchanged; original inode owner, mode, xattrs, timestamps and SELinux label preserved. Actual image fsck and full digest passed. The private binary delta and vendor images are not published. See VERIFICATION.txt. Real hardware audio, charging, and AOD remain to be validated by the owner.

@@ -1,0 +1,5 @@
+LP1 / NOLP stock 60Hz payload, bin, 90Hz/preflight and fail-closed tests: 85 PASS
+KMS LP policy: 119 PASS
+Actual HWC property transport and status checks: 40 PASS
+Normal display recovery policy PASS
+Normal regressions: 231 PASS

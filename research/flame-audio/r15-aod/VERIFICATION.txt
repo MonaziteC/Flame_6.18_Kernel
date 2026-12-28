@@ -1,0 +1,14 @@
+Known input R15 health-audio full-image SHA256:
+0708110ade440202e53527264525a06df4557e080af1e7b9114080ac8cc53362
+Final R15 health-audio-AOD full-image SHA256:
+466ca63560f4127ed2fc2a0f183dce435166e5ac2bfc5f25c3c18fd7b43b7585
+Original/new full-image length 941215744 bytes.
+Original HWC ELF readback SHA fa84075c507c1561169395862a8857d2324236012e5330fab4397384ee7720cb.
+Candidate HWC ELF readback SHA 4bbc4ba9a88e3cca10ecead9322f82e42bd0707b615c60780c997df2383813cf.
+Normal debugfs replacement reused original inode 156. Exact inode byte compare changed only offsets 5,6,28,29 (size and block count); root:2000, 0755, original all times/generation/project/flags, linkcount 1, exact original security.selinux (hal_graphics_composer_default_exec) xattr remain.
+Parent directory inode and physical directory block are identical. Prior R15 actual policy file readback SHA bf012a08318503fd4985ffa59def43eb4876f9adcebf4ac0c7ae302671a4c973 unchanged.
+Original and final e2fsck 1.47.2 -f -n complete all five passes, exit 0.
+Final fs 3265/3328 files, 222985/229789 blocks; added 9 data allocation blocks only.
+Whole-image byte diff against exact reconstructed R15 input: changed bytes 496130, records 27346, changed blocks 136; changed metadata blocks only 0,1,13,17263,163842. All other changed blocks belong only to replacement HWC data. No old raw bytes included in patch.
+Delta binary SHA 46c37fde43045771d83361d6cda07c50f10990180eaed18dd8a59504bdc3dfe0.
+Not flash-tested and no device actions performed.
