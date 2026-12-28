@@ -1,5 +1,10 @@
-param([string]$Serial = 'FLAME618', [string]$Adb = (Join-Path $PSScriptRoot 'adb.exe'))
+param([string]$Serial = 'FLAME618', [string]$Adb)
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($Adb)) {
+  $scriptDir = Split-Path -LiteralPath $MyInvocation.MyCommand.Path
+  if ([string]::IsNullOrWhiteSpace($scriptDir)) { throw 'Run this script using powershell.exe -File.' }
+  $Adb = Join-Path $scriptDir 'adb.exe'
+}
 if (-not (Test-Path -LiteralPath $Adb -PathType Leaf)) { throw 'Place this script beside adb.exe or pass -Adb.' }
 $state = (& $Adb -s $Serial get-state 2>$null | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $state -ne 'device') { throw 'Connect the already authorized Pixel 4. Use -Serial if its serial differs.' }

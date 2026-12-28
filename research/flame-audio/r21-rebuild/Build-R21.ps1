@@ -1,12 +1,21 @@
 [CmdletBinding()]
-param([string]$Source=(Join-Path $PSScriptRoot 'vendor_618_v29r5_R17-native-audio-AOD.img'))
+param([string]$Source)
 $ErrorActionPreference='Stop'
+# Windows PowerShell 5.1 may not populate $PSScriptRoot during param binding.
+$scriptDir = Split-Path -LiteralPath $MyInvocation.MyCommand.Path
+if ([string]::IsNullOrWhiteSpace($scriptDir)) { throw 'Run this script using powershell.exe -File.' }
+if ([string]::IsNullOrWhiteSpace($Source)) {
+ $Source = Join-Path $scriptDir 'vendor_618_v29r5_R17-native-audio-AOD.img'
+}
+if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) {
+ throw "R17 vendor image missing: $Source"
+}
 $inputHash='ce0eb118e47965b20998109c671826acc980233d9cf424fc91b12a8aea00da88'
 $newHash='3b5e56e51aa715ea3e12e3c9f70952537e763195c298cf47b7d31e369cd9e4dc'
 $deltaHash='174093ca3698bd086530e45a4abd5d20b252598060b518c014930cad2720738b'
 $size=941215744
-$delta=Join-Path $PSScriptRoot 'R21.delta.gz'
-$dest=Join-Path $PSScriptRoot 'vendor_Flame_R21-Rebuild.img'
+$delta=Join-Path $scriptDir 'R21.delta.gz'
+$dest=Join-Path $scriptDir 'vendor_Flame_R21-Rebuild.img'
 function Verify-LocalFile($file,$sha) {
  if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $sha) {throw "SHA256 mismatch: $file"}
 }
