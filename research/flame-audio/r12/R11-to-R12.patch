@@ -1,0 +1,970 @@
+diff --git a/sound/soc/qcom/qdsp6/flame-global-topology.h b/sound/soc/qcom/qdsp6/flame-global-topology.h
+index 707a39f..a6a533a 100644
+--- a/sound/soc/qcom/qdsp6/flame-global-topology.h
++++ b/sound/soc/qcom/qdsp6/flame-global-topology.h
+@@ -44,6 +44,8 @@ int flame_avcs_topology_packet(const struct flame_global_blob *blob,
+ /* Private future q6core owner only. No public user or exported endpoint. */
+ struct q6core;
+ struct firmware;
++/* Fresh, token-matched read-only AVCS state; zero iff DSP reports ready. */
++int q6core_flame_require_adsp_ready(struct q6core *core);
+ int q6core_flame_register_mapped(struct q6core *c, struct device *dev,
+ 				const struct firmware *fw, int *step);
+ 
+diff --git a/sound/soc/qcom/qdsp6/flame-media.c b/sound/soc/qcom/qdsp6/flame-media.c
+index 6baf1b2..ea435c6 100644
+--- a/sound/soc/qcom/qdsp6/flame-media.c
++++ b/sound/soc/qcom/qdsp6/flame-media.c
+@@ -1,9 +1,9 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * Pixel 4 non-XL, private stopped-port media exercise.
++ * Pixel 4 non-XL, private one-shot read-only AVCS ownership preflight.
+  * No firmware shipped. Use only exact, read-only factory inputs. Pin the
+- * selected instance format, actual service devices, and both live codecs.
+- * There is deliberately no DMA, PCM RUN, speaker start, or unmute here.
++ * fixed factory input, actual service devices, and both live codecs.
++ * No DMA allocation, MAP/UNMAP, REGISTER, PCM RUN or speaker unmute.
+  */
+ #include <dt-bindings/sound/qcom,q6asm.h>
+ #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+@@ -25,7 +25,7 @@
+ #include "q6adm.h"
+ 
+ #define FM_PATH "/vendor/etc/acdbdata/OEM/sm8150-iaxxx-flame-snd-card/"
+-#define FM_VERSION 11
++#define FM_VERSION 12
+ #define FM_PRIMARY MSM_FRONTEND_DAI_MULTIMEDIA5
+ #define FM_DEEP MSM_FRONTEND_DAI_MULTIMEDIA1
+ #define FM_RX TERTIARY_TDM_RX_0
+@@ -44,10 +44,8 @@ struct flame_media {
+ 	struct device *stream, *routing;
+ 	struct snd_soc_component *top, *bottom;
+ 	struct q6afe_instance_id_state instance;
+-	struct q6afe_instance_id_lease lease;
+ 	struct mutex lock;
+ 	int report[F_N], attempts, binding_error;
+-	u32 afe_transaction;
+ 	bool frozen;
+ };
+ 
+@@ -81,9 +79,7 @@ static int fm_files_check(struct fm_profile *p, int mode, void **global, int *st
+ 	void *data = NULL;
+ 	int i, ret;
+ 
+-	/* The approved mixer asserts Instance ID Support=1. Require both
+-	 * this identity AND a current, explicitly written control value.
+-	 */
++	/* Retain fixed source identities; do not program any mixer/AFE state. */
+ 	for (i = 0; i < ARRAY_SIZE(fm_files); i++) {
+ 		const struct fm_asset *file = &fm_files[i];
+ 
+@@ -110,148 +106,26 @@ static int fm_files_check(struct fm_profile *p, int mode, void **global, int *st
+ }
+ 
+ static int fm_transaction(struct flame_media *m, const struct flame_audio_provider_view *v,
+-			  const struct fm_profile *p, const void *global)
++			  const void *global)
+ {
+ 	const struct firmware fw = { .data = global, .size = FM_GLOBAL_SIZE };
+-	struct flame_core_global_ack ack;
+-	struct route_payload route = { .num_copps = 1, .port_id = { FM_RX } };
+-	struct audio_client *ac;
+-	struct q6copp *copp = NULL;
+ 	int *r = m->report;
+-	int ret, err;
+-	bool opened = false;
++	int ret;
+ 
+-	r[F_STEP] = 13;
+-	ret = q6core_flame_global_ack_ticket(v->core, v->afe, &ack);
+-	if (ret == -EAGAIN) {
+-		ret = q6core_flame_register_mapped(v->core, m->stream, &fw, &r[F_STEP]);
+-		if (!ret || ret == -EALREADY)
+-			ret = q6core_flame_global_ack_ticket(v->core, v->afe, &ack);
+-	}
++	/* Never acquire a global topology ACK ticket or program AFE/ASM/ADM.
++	 * Stock GET_STATE + local owner checks never establish cross-context DMA.
++	 */
++	r[F_STEP] = 39;
++	ret = q6core_flame_require_adsp_ready(v->core);
+ 	if (ret)
+ 		return ret;
+-	r[F_FLAGS] |= BIT(0);
+-	/* Global and AFE are shared. Reuse only on the same live ticket. */
+-	if (m->afe_transaction != ack.transaction) {
+-		r[F_STEP] = 14;
+-		ret = q6afe_flame_static_prepare(v->afe_dai_dev, v->core, &ack, p,
+-					      false, &r[F_STEP]);
+-		if (ret)
+-			return ret;
+-		r[F_FLAGS] |= BIT(1);
+-		r[F_STEP] = 16;
+-		ret = q6afe_flame_static_prepare(v->afe_dai_dev, v->core, &ack, p,
+-					      true, &r[F_STEP]);
+-		if (ret)
+-			return ret;
+-		r[F_FLAGS] |= BIT(2);
+-		m->afe_transaction = ack.transaction;
+-	} else {
+-		r[F_FLAGS] |= BIT(10);
+-	}
+-
+-	r[F_STEP] = 18;
+-	ac = q6asm_flame_acquire(m->stream, r[F_MODE] == 1 ? FM_PRIMARY : FM_DEEP, p);
+-	if (IS_ERR(ac))
+-		return PTR_ERR(ac);
+-	route.session_id = q6asm_get_session_id(ac);
+-	r[F_SESSION] = route.session_id;
+-	r[F_STEP] = 19;
+-	ret = q6core_flame_global_ack_check(v->core, v->afe, &ack);
+-	if (!ret)
+-		ret = q6asm_open_write(ac, 1, FORMAT_LINEAR_PCM, 0, p->bits, false);
+-	if (ret)
+-		goto out;
+-	opened = true;
+-	r[F_FLAGS] |= BIT(3);
+-
+-	r[F_STEP] = 20;
+-	ret = q6core_flame_global_ack_check(v->core, v->afe, &ack);
+-	if (!ret)
+-		ret = q6asm_media_format_block_multi_ch_pcm(ac, 1, 48000, 2, NULL, p->bits);
+-	if (ret)
+-		goto out;
+-	r[F_FLAGS] |= BIT(4);
+-
+-	r[F_STEP] = 21;
+-	ret = q6core_flame_global_ack_check(v->core, v->afe, &ack);
+-	if (!ret) {
+-		r[F_STEP] = 31;
+-		ret = flame_apr_prepare(v->afe, 572);
+-	}
+-	if (!ret) {
+-		r[F_STEP] = 21;
+-		ret = q6core_flame_global_ack_check(v->core, v->afe, &ack);
+-	}
+-	if (!ret)
+-		ret = q6asm_flame_set(ac, p);
+-	if (ret)
+-		goto out;
+-	r[F_FLAGS] |= BIT(5);
+-
+-	r[F_STEP] = 22;
+-	ret = q6core_flame_global_ack_check(v->core, v->afe, &ack);
+-	if (ret)
+-		goto out;
+-	copp = q6adm_open(m->routing, FM_RX, ADM_PATH_PLAYBACK, 48000, 2,
+-			  p->adm_top, LEGACY_PCM_MODE, p->bits, p->app, 513);
+-	if (IS_ERR(copp)) {
+-		ret = PTR_ERR(copp);
+-		copp = NULL;
+-		goto out;
+-	}
+-	r[F_FLAGS] |= BIT(6);
+-	r[F_STEP] = 23;
+-	route.copp_idx[0] = q6adm_get_copp_id(copp);
+-	ret = q6core_flame_global_ack_check(v->core, v->afe, &ack);
+-	if (!ret)
+-		ret = q6adm_matrix_map(m->routing, ADM_PATH_PLAYBACK, route, LEGACY_PCM_MODE);
+-	if (ret)
+-		goto out;
+-	r[F_FLAGS] |= BIT(7);
+-	r[F_STEP] = 24;
+-	ret = q6core_flame_global_ack_check(v->core, v->afe, &ack);
+-	if (!ret) {
+-		r[F_STEP] = 32;
+-		ret = flame_apr_prepare(v->afe, 4200);
+-	}
+-	if (!ret) {
+-		r[F_STEP] = 24;
+-		ret = q6core_flame_global_ack_check(v->core, v->afe, &ack);
+-	}
+-	if (!ret)
+-		ret = q6adm_flame_set(copp, p);
+-	if (!ret)
+-		r[F_FLAGS] |= BIT(8);
+-out:
+-	/* Preserve the original failing step and both teardown results. */
+-	if (opened) {
+-		err = q6asm_cmd(ac, 1, CMD_CLOSE);
+-		r[F_ASM_CLOSE] = abs(err);
+-		if (!ret && err) {
+-			r[F_STEP] = 25;
+-			ret = err;
+-		}
+-	}
+-	if (copp) {
+-		err = q6adm_close(m->routing, copp);
+-		r[F_ADM_CLOSE] = abs(err);
+-		if (!ret && err) {
+-			r[F_STEP] = 26;
+-			ret = err;
+-		}
+-	}
+-	q6asm_audio_client_free(ac);
+-	if (!ret) {
+-		r[F_STEP] = 27;
+-		ret = q6core_flame_global_ack_check(v->core, v->afe, &ack);
+-		if (!ret)
+-			r[F_FLAGS] |= BIT(9);
+-	}
+-	return ret;
++	r[F_STEP] = 33;
++	ret = q6core_flame_register_mapped(v->core, m->stream, &fw, &r[F_STEP]);
++	/* No successful data-plane operation is permitted in this revision. */
++	return ret ?: -EPROTO;
+ }
+ 
+-static int fm_run(struct flame_media *m, struct fm_profile *p, const void *global)
++static int fm_run(struct flame_media *m, const void *global)
+ {
+ 	struct flame_audio_provider_view v;
+ 	struct mutex *lock = flame_audio_provider_pair_lock(m->pair);
+@@ -274,17 +148,6 @@ static int fm_run(struct flame_media *m, struct fm_profile *p, const void *globa
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
+-	r[F_STEP] = 10;
+-	if (!m->lease.state) {
+-		ret = q6afe_instance_id_acquire(&m->instance, &m->lease);
+-		if (ret)
+-			goto out;
+-		if (!m->lease.requested) {
+-			q6afe_instance_id_abort_unsent(&m->lease);
+-			ret = -EOPNOTSUPP;
+-			goto out;
+-		}
+-	}
+ 	r[F_STEP] = 11;
+ 	ret = cs35l36_flame_output_preflight(m->card, m->top, m->bottom);
+ 	if (ret)
+@@ -294,12 +157,7 @@ static int fm_run(struct flame_media *m, struct fm_profile *p, const void *globa
+ 	if (ret)
+ 		goto close;
+ 	r[F_GATE] = 1;
+-	/* The stopped AFE retains its format until teardown. Keep this lease
+-	 * for this binding, including uncertain outcomes, across both modes.
+-	 */
+-	ret = q6afe_instance_id_mark_attempted(&m->lease);
+-	if (!ret)
+-		ret = fm_transaction(m, &v, p, global);
++	ret = fm_transaction(m, &v, global);
+ close:
+ 	err = cs35l36_flame_output_close(m->card, m->top, m->bottom);
+ 	r[F_GATE] = err ? 1000 + abs(err) : 2;
+@@ -307,10 +165,6 @@ close:
+ 		r[F_STEP] = 28;
+ 		ret = err;
+ 	}
+-	if (ret)
+-		m->frozen = true;
+-	else
+-		r[F_STEP] = 29;
+ out:
+ 	mutex_unlock(lock);
+ 	snd_soc_dpcm_mutex_unlock(m->card);
+@@ -322,7 +176,7 @@ static int fm_info(struct snd_kcontrol *k, struct snd_ctl_elem_info *info)
+ 	info->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+ 	info->count = k->private_value ? F_N : 1;
+ 	info->value.integer.min = 0;
+-	info->value.integer.max = k->private_value ? INT_MAX : 2;
++	info->value.integer.max = k->private_value ? INT_MAX : 1;
+ 	return 0;
+ }
+ 
+@@ -353,11 +207,11 @@ static int fm_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *value)
+ 
+ 	if (!mode)
+ 		return 0;
+-	if (mode != 1 && mode != 2)
++	if (mode != 1)
+ 		return -EINVAL;
+ 	if (!mutex_trylock(&m->lock))
+ 		return -EBUSY;
+-	if (m->frozen || m->attempts == INT_MAX) {
++	if (m->frozen || m->attempts) {
+ 		mutex_unlock(&m->lock);
+ 		return -EIO;
+ 	}
+@@ -367,6 +221,9 @@ static int fm_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *value)
+ 	r[F_MODE] = mode;
+ 	r[F_BIND] = abs(m->binding_error);
+ 	r[F_STEP] = 1;
++	/* One attempt per card binding, including local preflight failure. */
++	m->frozen = true;
++	dev_info(m->card->dev, "Flame Media R12 ISOLATE-BEGIN mode=1 attempt=%d\n", r[F_COUNT]);
+ 	ret = m->binding_error;
+ 	if (ret)
+ 		goto out;
+@@ -378,23 +235,23 @@ static int fm_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *value)
+ 	ret = fm_files_check(p, mode, &global, &r[F_STEP]);
+ 	if (!ret) {
+ 		r[F_BITS] = p->bits;
+-		ret = fm_run(m, p, global);
++		ret = fm_run(m, global);
+ 	}
+ 	vfree(global);
+ 	kfree_sensitive(p);
+ out:
+ 	r[F_ERROR] = abs(ret);
+ 	r[F_FROZEN] = m->frozen;
+-	dev_info(m->card->dev, "Flame Media R11 mode=%ld step=%d errno=%d flags=%#x close=%d/%d gate=%d\n",
++	dev_info(m->card->dev, "Flame Media R12 ISOLATE-END mode=%ld step=%d errno=%d flags=%#x close=%d/%d gate=%d\n",
+ 		 mode, r[F_STEP], r[F_ERROR], r[F_FLAGS], r[F_ASM_CLOSE], r[F_ADM_CLOSE], r[F_GATE]);
+ 	mutex_unlock(&m->lock);
+ 	return ret ?: 1;
+ }
+ 
+ static const struct snd_kcontrol_new fm_controls[] = {
+-	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "Flame Media Command",
++	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "Flame AVCS R12 Command",
+ 	  .info = fm_info, .get = fm_get, .put = fm_put },
+-	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "Flame Media Result",
++	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "Flame AVCS R12 Result",
+ 	  .access = SNDRV_CTL_ELEM_ACCESS_READ, .private_value = 1,
+ 	  .info = fm_info, .get = fm_get },
+ };
+diff --git a/sound/soc/qcom/qdsp6/q6core.c b/sound/soc/qcom/qdsp6/q6core.c
+index 8005841..0e71278 100644
+--- a/sound/soc/qcom/qdsp6/q6core.c
++++ b/sound/soc/qcom/qdsp6/q6core.c
+@@ -3,7 +3,6 @@
+ // Copyright (c) 2018, Linaro Limited
+ 
+ #include <linux/slab.h>
+-#include <linux/dma-mapping.h>
+ #include <linux/iommu.h>
+ #include <linux/kref.h>
+ #include <linux/completion.h>
+@@ -14,6 +13,7 @@
+ #include <linux/sched.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
++#include <linux/platform_device.h>
+ #include <linux/jiffies.h>
+ #include <linux/soc/qcom/apr.h>
+ #include <dt-bindings/soc/qcom,apr.h>
+@@ -75,7 +75,7 @@ struct q6core {
+ 	struct mutex lock;
+ 	bool resp_received;
+ 	bool legacy_pending, legacy_faulted;
+-	u32 legacy_cmd;
++	u32 legacy_cmd, legacy_token;
+ 	int legacy_error;
+ 	uint32_t num_services;
+ 	struct avcs_cmdrsp_get_fwk_version *fwk_version;
+@@ -171,40 +171,68 @@ static bool q6core_flame_topology_reply(struct q6core *core,
+ 				       struct apr_resp_pkt *data)
+ {
+ 	struct aprv2_ibasic_rsp_result_t result;
++	const struct apr_hdr *h = &data->hdr;
+ 	unsigned long flags;
+-	bool handled = false;
++	bool handled = h->token & BIT(31);
+ 
+-	if (data->hdr.opcode != APR_BASIC_RSP_RESULT && data->hdr.opcode != FL_MAP_REPLY)
++	/*
++	 * Private requests reserve bit 31; legacy CORE requests use token 0.
++	 * Route every private reply, including late or malformed packets, away
++	 * from the legacy callback. A MAP response without a matching private
++	 * token is never sufficient to establish ownership of a handle.
++	 */
++	if (h->opcode == FL_MAP_REPLY)
++		handled = true;
++	else if (!handled && h->opcode == APR_BASIC_RSP_RESULT &&
++		 data->payload && data->payload_size == sizeof(result)) {
++		memcpy(&result, data->payload, sizeof(result));
++		handled = result.opcode == FL_MAP || result.opcode == FL_UNMAP ||
++			  result.opcode == FLAME_AVCS_REGISTER_TOPOLOGIES;
++	}
++	if (!handled)
+ 		return false;
++
+ 	spin_lock_irqsave(&core->topology_lock, flags);
+-	if (core->topology_pending && data->hdr.token == core->topology_token) {
+-		handled = true;
+-		if (data->hdr.opcode == FL_MAP_REPLY) {
+-			if (core->topology_cmd != FL_MAP)
+-				goto out;
+-			if (!data->payload || data->payload_size != sizeof(u32))
++	if (!core->topology_live || !core->topology_pending ||
++	    h->token != core->topology_token)
++		goto out;
++	/* APR dispatch checks the destination service, not the entire peer. */
++	if (h->src_domain != APR_DOMAIN_ADSP ||
++	    h->dest_domain != APR_DOMAIN_APPS ||
++	    h->src_svc != APR_SVC_ADSP_CORE ||
++	    h->dest_svc != APR_SVC_ADSP_CORE ||
++	    h->src_port || h->dest_port)
++		goto out;
++
++	if (h->opcode == FL_MAP_REPLY) {
++		if (core->topology_cmd != FL_MAP)
++			goto out;
++		if (!data->payload || data->payload_size != sizeof(u32))
++			core->topology_error = -EPROTO;
++		else {
++			memcpy(&core->topology_handle, data->payload, sizeof(u32));
++			if (!core->topology_handle)
+ 				core->topology_error = -EPROTO;
+-			else
+-				memcpy(&core->topology_handle, data->payload, sizeof(u32));
+-		} else if (!data->payload || data->payload_size != sizeof(result)) {
++		}
++	} else if (h->opcode == APR_BASIC_RSP_RESULT) {
++		if (!data->payload || data->payload_size != sizeof(result))
+ 			core->topology_error = -EPROTO;
+-		} else {
++		else {
+ 			memcpy(&result, data->payload, sizeof(result));
+ 			if (result.opcode != core->topology_cmd ||
+ 			    (result.opcode == FL_MAP && !result.status))
+ 				goto out;
+ 			core->topology_status = result.status;
+ 		}
+-		core->topology_pending = false;
+-		complete(&core->topology_done);
+-	} else if (data->payload && data->payload_size == sizeof(result)) {
+-		memcpy(&result, data->payload, sizeof(result));
+-		/* A late topology response must not pollute normal core queries. */
+-		handled = result.opcode == FLAME_AVCS_REGISTER_TOPOLOGIES;
++	} else {
++		/* ACCEPTED, events, and unknown private opcodes are not terminal. */
++		goto out;
+ 	}
++	core->topology_pending = false;
++	complete(&core->topology_done);
+ out:
+ 	spin_unlock_irqrestore(&core->topology_lock, flags);
+-	return handled;
++	return true;
+ }
+ 
+ 
+@@ -235,9 +263,15 @@ static int q6core_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 	spin_lock_irqsave(&core->topology_lock, flags);
+ 	if (!core->topology_live || !core->legacy_pending)
+ 		goto out;
++	/* The new read-only preflight has a unique token. Never let a late
++	 * private response satisfy zero-token production legacy queries. */
++	if ((core->legacy_token || (hdr->token & (BIT(31) | BIT(30)))) &&
++	    hdr->token != core->legacy_token)
++		goto out;
+ 	switch (hdr->opcode) {
+ 	case APR_BASIC_RSP_RESULT:
+-		if (!data->payload || data->payload_size < sizeof(result))
++		if (!data->payload || data->payload_size < sizeof(result) ||
++		    (core->legacy_token && data->payload_size != sizeof(result)))
+ 			goto out;
+ 		memcpy(&result, data->payload, sizeof(result));
+ 		if (result.opcode != core->legacy_cmd || !result.status)
+@@ -291,7 +325,8 @@ static int q6core_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 	case AVCS_CMDRSP_ADSP_EVENT_GET_STATE:
+ 		if (core->legacy_cmd != AVCS_CMD_ADSP_EVENT_GET_STATE)
+ 			goto out;
+-		if (!data->payload || data->payload_size < sizeof(core->avcs_state)) {
++		if (!data->payload || data->payload_size < sizeof(core->avcs_state) ||
++		    (core->legacy_token && data->payload_size != sizeof(core->avcs_state))) {
+ 			ret = -EPROTO;
+ 			break;
+ 		}
+@@ -312,7 +347,7 @@ out:
+ 	return ret;
+ }
+ 
+-static int q6core_legacy_query(struct q6core *core, u32 cmd)
++static int q6core_legacy_query_token(struct q6core *core, u32 cmd, u32 token)
+ {
+ 	struct apr_pkt pkt = {};
+ 	unsigned long flags;
+@@ -330,6 +365,11 @@ static int q6core_legacy_query(struct q6core *core, u32 cmd)
+ 		goto out;
+ 	}
+ 	core->legacy_cmd = cmd;
++	core->legacy_token = token;
++	if (token && cmd == AVCS_CMD_ADSP_EVENT_GET_STATE) {
++		core->avcs_state = 0;
++		core->get_state_supported = false;
++	}
+ 	core->legacy_error = 0;
+ 	core->legacy_pending = true;
+ 	WRITE_ONCE(core->resp_received, false);
+@@ -339,6 +379,7 @@ static int q6core_legacy_query(struct q6core *core, u32 cmd)
+ 				      APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
+ 	pkt.hdr.pkt_size = APR_HDR_SIZE;
+ 	pkt.hdr.opcode = cmd;
++	pkt.hdr.token = token;
+ 	rc = apr_send_pkt(core->adev, &pkt);
+ 	if (rc < 0) {
+ 		spin_lock_irqsave(&core->topology_lock, flags);
+@@ -354,20 +395,31 @@ static int q6core_legacy_query(struct q6core *core, u32 cmd)
+ 	if (!core->topology_live) {
+ 		rc = -ENODEV;
+ 	} else if (!done) {
+-		core->legacy_faulted = true;
++		/* A timed-out unique-token query cannot attest any subsequent
++		 * legacy query, even if its response finally arrives. */
++		if (!token)
++			core->legacy_faulted = true;
+ 		rc = -ETIMEDOUT;
+ 	} else if (!core->resp_received) {
+-		core->legacy_faulted = true;
++		if (!token)
++			core->legacy_faulted = true;
+ 		rc = -EPROTO;
+ 	} else {
+ 		rc = core->legacy_error;
+ 	}
+ 	WRITE_ONCE(core->resp_received, false);
+ out:
++	if (!core->legacy_pending)
++		core->legacy_token = 0;
+ 	spin_unlock_irqrestore(&core->topology_lock, flags);
+ 	return rc;
+ }
+ 
++static int q6core_legacy_query(struct q6core *core, u32 cmd)
++{
++	return q6core_legacy_query_token(core, cmd, 0);
++}
++
+ static int q6core_get_fwk_versions(struct q6core *core)
+ {
+ 	return q6core_legacy_query(core, AVCS_CMD_GET_FWK_VERSION);
+@@ -519,6 +571,43 @@ static bool q6core_flame_is_service(const struct apr_device *adev, u16 svc)
+ 	       adev->dev.parent && adev->svc.pr;
+ }
+ 
++/* Stock AVCS GET_STATE, one read-only query on the genuine bound CORE.
++ * No setup, registration, mapping, route, calibration or power change.
++ * A unique APR token provides freshness; a DSP that does not echo it
++ * fails closed. Stock readiness is the nonzero 32-bit response parameter.
++ */
++int q6core_flame_require_adsp_ready(struct q6core *core)
++{
++	s64 seq;
++	int ret;
++	u32 state = 0;
++
++	if (!core || !q6core_flame_is_service(core->adev, APR_SVC_ADSP_CORE))
++		return -ENODEV;
++	seq = atomic64_inc_return(&flame_core_registration_sequence);
++	/* BIT(31) is reserved for the topology transaction dispatcher. */
++	if (seq <= 0 || seq >= BIT(30))
++		return -EOVERFLOW;
++	mutex_lock(&core->lock);
++	ret = q6core_legacy_query_token(core, AVCS_CMD_ADSP_EVENT_GET_STATE,
++				       BIT(30) | (u32)seq);
++	if (!ret) {
++		if (!READ_ONCE(core->topology_live))
++			ret = -ENODEV;
++		else if (!core->get_state_supported)
++			ret = -EPROTO;
++		else {
++			state = core->avcs_state;
++			if (!state)
++				ret = -EAGAIN;
++		}
++	}
++	mutex_unlock(&core->lock);
++	dev_info(&core->adev->dev,
++		 "Flame AVCS READY query ret=%d state=%#x\n", ret, state);
++	return ret;
++}
++
+ static bool q6core_flame_same_router(const struct q6core *core,
+ 				     const struct apr_device *afe)
+ {
+@@ -591,264 +680,168 @@ int q6core_flame_global_ack_check(struct q6core *core,
+ 	return 0;
+ }
+ 
+-struct fl_avcs_map {
+-	struct apr_hdr hdr;
+-	u16 pool, count;
+-	u32 flags, lo, hi, size;
+-} __packed;
++/*
++ * R12 isolation only. Local ASM ownership does not establish that CORE
++ * can read that playback context. No allocation or APR request here.
++ */
++struct fl_avcs_dma_check {
++	struct device *dev;
++	struct iommu_domain *domain;
++	bool found;
++};
+ 
+-static int fl_avcs_xfer(struct q6core *c, struct apr_hdr *h, u32 cmd,
+-			size_t size, u32 *handle, bool *uncertain)
++/* iommu_group_for_each_dev holds the group mutex during this callback. */
++static int fl_avcs_dma_member(struct device *member, void *data)
+ {
+-	unsigned long flags, done;
+-	s64 seq;
+-	int ret;
+-	u32 status;
++	struct fl_avcs_dma_check *check = data;
++	struct iommu_domain *domain;
+ 
+-	lockdep_assert_held(&c->lock);
+-	*uncertain = false;
+-	seq = atomic64_inc_return(&flame_core_registration_sequence);
+-	if (seq <= 0 || seq > INT_MAX)
+-		return -EOVERFLOW;
+-	h->hdr_field = APR_SEQ_CMD_HDR_FIELD;
+-	h->pkt_size = size;
+-	h->opcode = cmd;
+-	h->token = BIT(31) | (u32)seq;
+-	spin_lock_irqsave(&c->topology_lock, flags);
+-	if (!c->topology_live) {
+-		spin_unlock_irqrestore(&c->topology_lock, flags);
+-		return -ENODEV;
+-	}
+-	reinit_completion(&c->topology_done);
+-	c->topology_token = h->token;
+-	c->topology_cmd = cmd;
+-	c->topology_handle = 0;
+-	c->topology_error = 0;
+-	c->topology_status = 0;
+-	c->topology_pending = true;
+-	spin_unlock_irqrestore(&c->topology_lock, flags);
++	if (member != check->dev || check->found)
++		return -EXDEV;
++	domain = iommu_get_domain_for_dev(member);
++	if (!domain || !iommu_is_dma_domain(domain))
++		return -ENXIO;
++	check->domain = domain;
++	check->found = true;
++	return 0;
++}
+ 
+-	ret = apr_send_pkt(c->adev, (struct apr_pkt *)h);
+-	done = ret < 0 ? 0 : wait_for_completion_timeout(&c->topology_done,
+-							msecs_to_jiffies(3000));
+-	spin_lock_irqsave(&c->topology_lock, flags);
+-	c->topology_pending = false;
+-	status = c->topology_status;
+-	if (ret >= 0) {
+-		if (!c->topology_live)
+-			ret = -ENODEV;
+-		else if (!done)
+-			ret = -ETIMEDOUT;
+-		else if (c->topology_error)
+-			ret = c->topology_error;
+-		else if (status)
+-			ret = -EREMOTEIO;
+-		else if (handle && !c->topology_handle)
+-			ret = -EPROTO;
+-		else {
+-			if (handle)
+-				*handle = c->topology_handle;
+-			ret = 0;
+-		}
+-		*uncertain = ret && ret != -EREMOTEIO;
++static int fl_avcs_dma_group_check(struct device *dev, struct iommu_group *group,
++				      struct iommu_domain **domain)
++{
++	struct fl_avcs_dma_check check = { .dev = dev };
++	struct iommu_group *actual;
++	int ret;
++
++	/* The real machine consumer holds its managed DAI/supplier bindings.
++	 * Keep a group reference as well, but do not change attachment or use
++	 * private IOMMU data. This establishes local DMA ownership only.
++	 */
++	actual = iommu_group_get(dev);
++	if (!actual)
++		return -ENXIO;
++	if (actual != group) {
++		ret = -ESTALE;
++		goto out;
+ 	}
+-	spin_unlock_irqrestore(&c->topology_lock, flags);
+-	dev_info(&c->adev->dev, "Flame AVCS cmd=%#x bytes=%zu dsp=%#x ret=%d uncertain=%d\n",
+-		 cmd, size, status, ret, *uncertain);
++	ret = iommu_group_for_each_dev(actual, &check, fl_avcs_dma_member);
++	if (!ret && !check.found)
++		ret = -ENXIO;
++	if (!ret && *domain && *domain != check.domain)
++		ret = -ESTALE;
++	if (!ret)
++		*domain = check.domain;
++out:
++	iommu_group_put(actual);
+ 	return ret;
+ }
+ 
++static bool fl_avcs_asm_owner(struct q6core *c, struct device *dev)
++{
++	struct apr_device *asm_apr;
++	struct device *parent = dev->parent;
++	const char *core_pd, *asm_pd;
++	int i;
++
++	if (!parent || !device_is_bound(dev) || !device_is_bound(parent) ||
++	    !dev_is_platform(dev) ||
++	    strcmp(dev_driver_string(dev), "q6asm-dai") ||
++	    parent->parent != c->adev->dev.parent ||
++	    parent->bus != c->adev->dev.bus ||
++	    !of_device_is_compatible(dev->of_node, "qcom,q6asm-dais") ||
++	    !of_device_is_compatible(parent->of_node, "qcom,q6asm"))
++		return false;
++	asm_apr = to_apr_device(parent);
++	if (!q6core_flame_is_service(asm_apr, APR_SVC_ASM) ||
++	    asm_apr->svc.pr != c->adev->svc.pr ||
++	    of_property_count_strings(parent->of_node, "qcom,protection-domain") != 2 ||
++	    of_property_count_strings(c->adev->dev.of_node, "qcom,protection-domain") != 2)
++		return false;
++	for (i = 0; i < 2; i++)
++		if (of_property_read_string_index(parent->of_node,
++						"qcom,protection-domain", i, &asm_pd) ||
++		    of_property_read_string_index(c->adev->dev.of_node,
++						"qcom,protection-domain", i, &core_pd) ||
++		    strcmp(asm_pd, core_pd))
++			return false;
++	return true;
++}
++
++/*
++ * R12 is a read-only preflight. The stock calibration path owns a
++ * dedicated msm_audio_ion context-bank DMA attachment, not merely the
++ * q6asm-dai playback device. An ASM IOVA or a successful MAP ACK cannot
++ * prove those two owners equivalent. Do not allocate or transmit until
++ * the normal CORE calibration owner has been established.
++ */
+ int q6core_flame_register_mapped(struct q6core *c, struct device *dev,
+ 				const struct firmware *fw, int *step)
+ {
+-	struct fl_avcs_map map = {};
+-	struct flame_avcs_topology_header reg = {};
+-	struct { struct apr_hdr hdr; u32 handle; } __packed unmap = {};
+ 	struct of_phandle_args args;
+ 	struct flame_global_blob blob;
++	struct iommu_domain *domain = NULL;
++	struct iommu_group *group;
+ 	unsigned long flags;
+-	dma_addr_t addr;
+-	u32 handle = 0;
+-	bool uncertain, keep = false;
+-	void *buf;
+-	int ret, end;
+-
+-	static_assert(sizeof(map) == 40 && sizeof(reg) == 36 && sizeof(unmap) == 24);
+-	if (!fw || !c || !dev || !step || !dev->parent ||
+-	    dev->parent->parent != c->adev->dev.parent ||
+-	    !of_device_is_compatible(dev->of_node, "qcom,q6asm-dais") ||
+-	    !q6core_flame_is_service(c->adev, APR_SVC_ADSP_CORE) ||
+-	    !of_machine_is_compatible("google,floral-sm8150"))
+-		return -ENODEV;
++	bool valid;
++	u32 tag;
++	int ret;
++
++	if (!fw || !c || !dev || !step)
++		return -EINVAL;
+ 	*step = 33;
+ 	ret = flame_global_topology_verify(fw->data, fw->size, &blob);
+ 	if (ret)
+ 		return ret;
+ 	*step = 34;
++	if (!q6core_flame_is_service(c->adev, APR_SVC_ADSP_CORE) ||
++	    !of_machine_is_compatible("google,floral-sm8150") ||
++	    !fl_avcs_asm_owner(c, dev))
++		return -ENODEV;
++	spin_lock_irqsave(&c->topology_lock, flags);
++	valid = c->topology_live &&
++		c->topology_state == FLAME_CORE_TOPOLOGY_UNREGISTERED;
++	spin_unlock_irqrestore(&c->topology_lock, flags);
++	if (!valid)
++		return -ENODEV;
+ 	if (PAGE_SIZE != 4096 || !device_iommu_mapped(dev) ||
++	    of_count_phandle_with_args(dev->of_node, "iommus", "#iommu-cells") != 1 ||
+ 	    of_parse_phandle_with_args(dev->of_node, "iommus", "#iommu-cells", 0, &args))
+ 		return -ENXIO;
++	valid = args.args_count == 2 && args.args[0] == 0x1801 && !args.args[1] &&
++		of_device_is_compatible(args.np, "qcom,sm8150-smmu-500");
++	tag = valid ? args.args[0] & 0xf : 0;
+ 	of_node_put(args.np);
+-	if (args.args_count != 2 || args.args[0] != 0x1801 || args.args[1])
++	if (!valid)
+ 		return -EXDEV;
+-	mutex_lock(&c->lock);
+-	spin_lock_irqsave(&c->topology_lock, flags);
+-	if (!c->topology_live || c->topology_state != FLAME_CORE_TOPOLOGY_UNREGISTERED) {
+-		ret = c->topology_live && c->topology_state == FLAME_CORE_TOPOLOGY_REGISTERED ?
+-		      -EALREADY : -ENODEV;
+-		spin_unlock_irqrestore(&c->topology_lock, flags);
+-		goto out;
+-	}
+-	c->topology_state = FLAME_CORE_TOPOLOGY_PENDING;
+-	spin_unlock_irqrestore(&c->topology_lock, flags);
+-	buf = dma_alloc_coherent(dev, PAGE_SIZE, &addr, GFP_KERNEL);
+-	if (!buf) {
+-		ret = -ENOMEM;
+-		goto finish;
+-	}
+-	if (upper_32_bits(addr) || !IS_ALIGNED(addr, PAGE_SIZE)) {
+-		ret = -ERANGE;
+-		goto free;
+-	}
+-	memset(buf, 0, PAGE_SIZE);
+-	memcpy(buf, blob.data, blob.size);
+-	dma_wmb();
+-	map.pool = 3;
+-	map.count = 1;
+-	map.lo = lower_32_bits(addr);
+-	map.hi = args.args[0] & 0xf;
+-	map.size = PAGE_SIZE;
+-	*step = 35;
+-	ret = fl_avcs_xfer(c, &map.hdr, FL_MAP, sizeof(map), &handle, &uncertain);
++	group = iommu_group_get(dev);
++	if (!group)
++		return -ENXIO;
++	get_device(dev);
++	ret = fl_avcs_dma_group_check(dev, group, &domain);
+ 	if (ret) {
+-		keep = uncertain;
+-		goto free;
+-	}
+-	*step = 36;
+-	reg.payload_addr_lsw = map.lo;
+-	reg.payload_addr_msw = map.hi;
+-	reg.mem_map_handle = handle;
+-	reg.payload_size = blob.size;
+-	ret = fl_avcs_xfer(c, &reg.hdr, FLAME_AVCS_REGISTER_TOPOLOGIES,
+-			   sizeof(reg), NULL, &uncertain);
+-	if (uncertain) {
+-		keep = true;
+-		goto free;
+-	}
+-	unmap.handle = handle;
+-	end = fl_avcs_xfer(c, &unmap.hdr, FL_UNMAP, sizeof(unmap), NULL, &uncertain);
+-	if (end) {
+-		keep = true;
+-		*step = 37;
+-		ret = end;
++		dev_warn(dev, "Flame AVCS local ASM group=%d check ret=%d; no DMA or MAP\n",
++			 iommu_group_id(group), ret);
++		goto out;
+ 	}
+-free:
+-	/* No reuse of a potentially live mapping. Freeze until reboot. */
+-	if (keep)
+-		dev_err(dev, "Flame AVCS retaining DMA page until reboot\n");
+-	else
+-		dma_free_coherent(dev, PAGE_SIZE, buf, addr);
+-finish:
+-	spin_lock_irqsave(&c->topology_lock, flags);
+-	if (!c->topology_live)
+-		ret = -ENODEV;
+-	c->topology_state = ret ? FLAME_CORE_TOPOLOGY_UNKNOWN :
+-				   FLAME_CORE_TOPOLOGY_REGISTERED;
+-	spin_unlock_irqrestore(&c->topology_lock, flags);
++	dev_info(dev, "Flame AVCS local ASM owner group=%d tag=%u DMA-domain=1 exclusive=1\n",
++		 iommu_group_id(group), tag);
++	*step = 40;
++	dev_warn(dev, "Flame AVCS CORE calibration owner unproven; no DMA or MAP\n");
++	ret = -EOPNOTSUPP;
+ out:
+-	mutex_unlock(&c->lock);
++	put_device(dev);
++	iommu_group_put(group);
+ 	return ret;
+ }
+ 
+ static int q6core_flame_register_verified_blob(struct q6core *core,
+ 					      const struct flame_global_blob *blob)
+ {
+-	struct apr_pkt *pkt;
+-	unsigned long flags, done;
+-	s64 seq;
+-	size_t pkt_size;
+-	int ret;
+-
+-	if (!core || !blob || !blob->data ||
+-	    blob->size != FLAME_ACDB_TOPOLOGY_BLOB_BYTES ||
+-	    !q6core_flame_is_service(core->adev, APR_SVC_ADSP_CORE) ||
+-	    (!of_machine_is_compatible("google,flame") &&
+-	     !of_machine_is_compatible("google,floral-sm8150")))
+-		return -EINVAL;
+-	pkt_size = sizeof(struct flame_avcs_topology_header) + blob->size;
+-	pkt = kzalloc(pkt_size, GFP_KERNEL);
+-	if (!pkt)
+-		return -ENOMEM;
+-	ret = flame_avcs_topology_packet(blob, pkt, pkt_size);
+-	if (ret < 0)
+-		goto free;
+-
+-	mutex_lock(&core->lock);
+-	spin_lock_irqsave(&core->topology_lock, flags);
+-	if (!core->topology_live) {
+-		ret = -ENODEV;
+-		goto unlock_state;
+-	}
+-	if (core->topology_state != FLAME_CORE_TOPOLOGY_UNREGISTERED) {
+-		ret = core->topology_state == FLAME_CORE_TOPOLOGY_REGISTERED ?
+-		      -EALREADY : -EIO;
+-		goto unlock_state;
+-	}
+-	seq = atomic64_inc_return(&flame_core_registration_sequence);
+-	if (seq <= 0 || seq > 0x7fffffffLL) {
+-		ret = -EOVERFLOW;
+-		goto unlock_state;
+-	}
+-	pkt->hdr.token = 0x80000000U | (u32)seq;
+-	reinit_completion(&core->topology_done);
+-	core->topology_token = pkt->hdr.token;
+-	core->topology_cmd = FLAME_AVCS_REGISTER_TOPOLOGIES;
+-	core->topology_error = 0;
+-	core->topology_status = 0;
+-	core->topology_pending = true;
+-	core->topology_state = FLAME_CORE_TOPOLOGY_PENDING;
+-	spin_unlock_irqrestore(&core->topology_lock, flags);
+-
+-	/*
+-	 * Existing APR's real non-blocking GLINK transport owns intent/MTU
+-	 * admission. Never resize, reframe or force a packet that it refuses.
++	/* R12 intentionally disables all private topology registration.
++	 * Keep the internal API for its existing callers, but never send
++	 * a REGISTER command on this diagnostic image.
+ 	 */
+-	ret = apr_send_pkt(core->adev, pkt);
+-	if (ret < 0) {
+-		spin_lock_irqsave(&core->topology_lock, flags);
+-		core->topology_pending = false;
+-		/* Single trysend rejected before transfer; no automatic retry. */
+-		core->topology_state = (core->topology_live &&
+-					(ret == -EBUSY || ret == -EAGAIN || ret == -EINVAL)) ?
+-				      FLAME_CORE_TOPOLOGY_UNREGISTERED :
+-				      FLAME_CORE_TOPOLOGY_UNKNOWN;
+-		goto unlock_state;
+-	}
+-
+-	done = wait_for_completion_timeout(&core->topology_done,
+-					    msecs_to_jiffies(3000));
+-	spin_lock_irqsave(&core->topology_lock, flags);
+-	core->topology_pending = false;
+-	core->topology_state = FLAME_CORE_TOPOLOGY_UNKNOWN;
+-	if (!core->topology_live) {
+-		ret = -ENODEV;
+-	} else if (!done) {
+-		ret = -ETIMEDOUT;
+-	} else if (core->topology_error) {
+-		ret = core->topology_error;
+-	} else if (core->topology_status) {
+-		/* No assumption that an error implies an atomic DSP rollback. */
+-		ret = -EINVAL;
+-	} else {
+-		core->topology_state = FLAME_CORE_TOPOLOGY_REGISTERED;
+-		ret = 0;
+-	}
+-unlock_state:
+-	spin_unlock_irqrestore(&core->topology_lock, flags);
+-	mutex_unlock(&core->lock);
+-free:
+-	kfree(pkt);
+-	return ret;
++	return -EOPNOTSUPP;
+ }
+ 
+ int q6core_flame_register_global_topology(struct q6core *core,
