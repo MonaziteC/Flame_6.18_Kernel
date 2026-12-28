@@ -1,0 +1,49 @@
+--- a/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c
++++ b/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c
+@@ -70,7 +70,7 @@
+  */
+ static int flame_cal_storage_abi_get(char *buf, const struct kernel_param *kp)
+ {
+-    return scnprintf(buf, PAGE_SIZE, "storage=%zu,%u read=%zu\n",
++    return scnprintf(buf, PAGE_SIZE, "storage=%zu,%u read=%zu flame=9930x21,9511x22\n",
+         sizeof(struct flame_cal_original), FLAME_CAL_OBSERVED_STORAGE32,
+         sizeof(struct flame_cal_original));
+ }
+@@ -437,15 +437,15 @@
+     return 0;
+ }
+ 
+-/* OEM non-XL Flame DT: top/bottom speaker impedance 8671, tolerance 10%;
+- * factory data is never defaulted/clamped or channel-swapped. This is the
+- * stock normal Playback protocol's computation from an actual accepted file,
+- * not a new speaker calibration algorithm. Do not equate this with a live
+- * physical feedback or DSP acknowledgement. */
++/* Google android-msm-coral-4.14-android13 sm8150-flame-audio.dtsi.
++ * msm_crus_check_calibration_value uses top for L, bottom for R.
++ * Keep genuine per-device values only. Never substitute a mean.
++ */
+ static int flame_cal_case(const struct flame_cal_original *c,
+               struct flame_cirrus_rx_case *out)
+ {
+-    const u32 nominal = 8671, tol = 8671 * 10 / 100;
++    const u32 top = 9930, bottom = 9511;
++    const u32 lt = top * 21 / 100, rt = bottom * 22 / 100;
+     u32 l, r;
+     if (!out)
+         return -EINVAL;
+@@ -455,9 +455,13 @@
+     l = le32_to_cpu(c->z_l);
+     r = le32_to_cpu(c->z_r);
+     if (le32_to_cpu(c->status_l) != 1 || le32_to_cpu(c->status_r) != 1 ||
+-        l < nominal - tol || l > nominal + tol ||
+-        r < nominal - tol || r > nominal + tol)
++        l < top - lt || l > top + lt ||
++        r < bottom - rt || r > bottom + rt) {
++        pr_info_ratelimited("Flame normal Cirrus reject status_ok=%d top_ok=%d bottom_ok=%d\n",
++            le32_to_cpu(c->status_l) == 1 && le32_to_cpu(c->status_r) == 1,
++            l >= top - lt && l <= top + lt, r >= bottom - rt && r <= bottom + rt);
+         return -EKEYREJECTED;
++    }
+     /* Full original source bytes, including original checksum fields,
+      * already matched. Do not substitute an unknown file checksum rule
+      * for the owner's source verification. Stock output checksum is z+1. */
