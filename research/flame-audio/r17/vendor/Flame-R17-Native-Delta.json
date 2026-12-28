@@ -1,0 +1,19 @@
+{
+  "base_size": 941215744,
+  "base_sha256": "466ca63560f4127ed2fc2a0f183dce435166e5ac2bfc5f25c3c18fd7b43b7585",
+  "candidate_sha256": "ce0eb118e47965b20998109c671826acc980233d9cf424fc91b12a8aea00da88",
+  "changed_bytes": 717057,
+  "records": 44648,
+  "patch_size": 1252861,
+  "patch_sha256": "775def61577bfe0e4424382932e4dcc4497db484ee48926d07a190c7d241d6c2",
+  "preserved_policy_sha256": "bf012a08318503fd4985ffa59def43eb4876f9adcebf4ac0c7ae302671a4c973",
+  "preserved_hwc_sha256": "4bbc4ba9a88e3cca10ecead9322f82e42bd0707b615c60780c997df2383813cf",
+  "native_build_sha256": {
+    "primary": "87a8cf2b1b599e8cfd059f6fc3cba62aed7523e9f291458d6d03183535b7a19d",
+    "companion": "e434397f3dc9a6a052477147861f49e192491abf20adac82557bac850750848f",
+    "platform": "dd4cf463b3d666cacf40667f03ac5550ec70a4fd9149dee021f2c561d28ec565",
+    "mixer": "7a10d9de871a87f923a802b382ec890f65cf23f926bdb35eae71f0774a2cd7ef",
+    "audio_policy": "e15fb1fb3714721c7e568f48bec6ddace27f4681cab598ff17607f76eda7bb2c"
+  },
+  "changed_blocks": 212
+}

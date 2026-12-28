@@ -1,0 +1,38 @@
+{
+  "Bluetooth_cal.acdb": [
+    101816,
+    "9399393f069bc5d46017533c83a8d6783d11ea428ff5fbe50e6384606ee650b3"
+  ],
+  "Codec_cal.acdb": [
+    4670,
+    "44c22fec6317846e69a8961c428d5fd5eb97330f80f9049f4c3b1a67bfdd9d98"
+  ],
+  "General_cal.acdb": [
+    25855,
+    "bf2d76eb5d2fb4d1133c2bbcd72d4ea13aea84b3121e570dbc5dfc2b353ec555"
+  ],
+  "Global_cal.acdb": [
+    39588,
+    "7ecf68c09283be49e294e7a6f983329a6416b2250e4beac3d37c8d31f0f0adc9"
+  ],
+  "Handset_cal.acdb": [
+    351078,
+    "320ab173207435619112bbab5d50154b07c71e25955d3c5f80878636bbeedf0f"
+  ],
+  "Hdmi_cal.acdb": [
+    6156,
+    "7e41418d15be7a7465ef7335c42d5ec824c7a716b22794186abef92025f41f27"
+  ],
+  "Headset_cal.acdb": [
+    177814,
+    "295ef760d15b429d57ec861e03fb6a2ec69593aaf5dc57a9d2f8a8674f191b15"
+  ],
+  "Speaker_cal.acdb": [
+    209067,
+    "cd97814f12d10ed92d4b571c74f8dedf19820fa376e906f25c40e11891780fec"
+  ],
+  "adsp_avs_config.acdb": [
+    384,
+    "f00169cfe0332e7033ef18cb4d2c68b35e9f3050e61519b76987ad5a459b045f"
+  ]
+}

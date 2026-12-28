@@ -1,0 +1,688 @@
+diff --git a/hal/acdb.c b/hal/acdb.c
+--- a/hal/acdb.c
++++ b/hal/acdb.c
+@@ -49,6 +49,9 @@
+         return -EINVAL;
+     }
+ 
++    if (flame_native_name(mixer_get_name(mixer)) &&
++        (mixer_ctl_get_type(ctl)!=MIXER_CTL_TYPE_BOOL ||
++         mixer_ctl_get_num_values(ctl)!=1 || !acdb_support)) return -EPROTO;
+     ALOGD("%s: Final Instance ID support:%d\n", __func__, acdb_support);
+     if (mixer_ctl_set_value(ctl, 0, acdb_support) < 0) {
+         ALOGE("%s: Could not set Instance ID support %d", __func__,
+@@ -132,6 +135,7 @@
+         if(result){ALOGE("Flame stock speaker asset selection rejected: %d",result);goto cleanup;}
+         result=flame_native_mixer_abi(mixer);
+         if(result){ALOGE("Flame native mixer ABI rejected: %d",result);goto cleanup;}
++        ALOGI("Flame Native init real mixer ABI verified");
+         result = audio_extn_utils_get_platform_info(mixer_get_name(mixer), platform_info_file);
+         if (result) goto cleanup;
+         result = platform_info_init(platform_info_file, my_data, ACDB_EXTN);
+@@ -208,6 +212,7 @@
+ 
+     if (native && (result = flame_native_cvd_validate(cvd_version, FLAME_NATIVE_CVD_BYTES)))
+         goto cleanup;
++    if (native) ALOGI("Flame Native init real CVD 31-byte ABI verified");
+     /* Get Sound card name */
+     snd_card_name = mixer_get_name(mixer);
+     snd_card_name = platform_get_snd_card_name_for_acdb_loader(snd_card_name);
+@@ -248,7 +253,9 @@
+         }
+     }
+     if (my_data->acdb_init_v4) {
++        if (native) ALOGI("Flame Native init stock loader v4 enter");
+         result = my_data->acdb_init_v4(&my_data->acdb_init_data, ACDB_LOADER_INIT_V4);
++        if (native) ALOGI("Flame Native init stock loader v4 ret=%d",result);
+     } else if (my_data->acdb_init_v3) {
+         result = my_data->acdb_init_v3(snd_card_name, cvd_version,
+                                        &my_data->acdb_meta_key_list);
+@@ -265,14 +272,20 @@
+     if (native) {
+         native_acquired=!result && is_init();
+         if (!result && (!native_acquired || !*id_support)) result=-EPROTO;
++        /* The proprietary loader's own initialized bit is not an ACK. */
++        if (!result) result=flame_native_core_v3_ready(mixer);
++        if (result) ALOGE("Flame Native init genuine CORE V3 proof rejected ret=%d",result);
++        else ALOGI("Flame Native init genuine CORE V3 proof verified");
+         if (!result)
+             result = check_and_set_instance_id_support(mixer, *id_support);
++        if (!result) ALOGI("Flame Native init Instance ID readback verified");
+         if (result && native_acquired) native_dealloc();
+     } else {
+         check_and_set_instance_id_support(mixer, *id_support);
+     }
+ 
+ cleanup:
++    if (native) ALOGI("Flame Native init ACDB terminal ret=%d",result);
+     if (NULL != my_data) {
+         if (my_data->acdb_handle)
+             dlclose(my_data->acdb_handle);
+diff --git a/hal/audio_extn/audio_extn.c b/hal/audio_extn/audio_extn.c
+--- a/hal/audio_extn/audio_extn.c
++++ b/hal/audio_extn/audio_extn.c
+@@ -1891,6 +1891,7 @@
+             ALOGW("%s: dlsym failed for fbsp_get_parameters", __func__);
+         }
+ 
++        if (native) ALOGI("Flame Native protected Cirrus companion symbols loaded");
+         ALOGD("%s:: ---- Feature SPKR_PROT is Enabled ----", __func__);
+         return;
+     }
+diff --git a/hal/audio_extn/audio_extn.h b/hal/audio_extn/audio_extn.h
+--- a/hal/audio_extn/audio_extn.h
++++ b/hal/audio_extn/audio_extn.h
+@@ -820,6 +820,7 @@
+                                        struct audio_usecase *usecase);
+ int audio_extn_utils_send_audio_calibration(struct audio_device *adev,
+                                              struct audio_usecase *usecase);
++int flame_native_output_profile(struct audio_device *adev, struct stream_out *out);
+ void audio_extn_utils_update_stream_app_type_cfg_for_usecase(
+                                   struct audio_device *adev,
+                                   struct audio_usecase *usecase);
+diff --git a/hal/audio_extn/flame_native_cirrus_playback.c b/hal/audio_extn/flame_native_cirrus_playback.c
+--- a/hal/audio_extn/flame_native_cirrus_playback.c
++++ b/hal/audio_extn/flame_native_cirrus_playback.c
+@@ -25,6 +25,7 @@
+ #include "platform.h"
+ #include "platform_api.h"
+ #include <sys/stat.h>
++#include <sys/statvfs.h>
+ #include <linux/types.h>
+ #include <linux/ioctl.h>
+ #include <stdlib.h>
+@@ -621,12 +622,73 @@
+     int r=mixer_ctl_set_enum_by_string(c,v);
+     return r>0?-EIO:r;
+ }
++/* The actual OEM reader consumes one 24-byte item at offset zero; the
++ * original Pixel 4 factory file on this device has a 32-byte container.
++ * Accept only those two exact observed native storage forms. The tail is
++ * not part of the stock ioctl222 ABI and is never read or interpreted.
++ * Actual kernel provenance and accepted per-unit/guard checks are still
++ * mandatory: no default, fallback, relabel, source copy, or output grant.
++ */
++#define FLAME_NATIVE_CAL_CANONICAL "/mnt/vendor/persist/audio/audio.cal"
++#define FLAME_NATIVE_CAL_CONTAINER32 32
++_Static_assert(sizeof(struct cirrus_cal_result_t)==24,"stock production calibration ABI");
++
++static bool flame_native_cal_meta_equal(const struct stat *a,const struct stat *b)
++{
++    return S_ISREG(a->st_mode) && S_ISREG(b->st_mode) &&
++        a->st_nlink==1 && b->st_nlink==1 &&
++        a->st_dev==b->st_dev && a->st_ino==b->st_ino &&
++        a->st_size==b->st_size && a->st_mode==b->st_mode;
++}
++
++static int flame_native_cal_metadata(int fd,struct stat *out)
++{
++    struct stat st,canonical;
++    struct statvfs fs;
++
++    if(fstat(fd,&st) || lstat(FLAME_NATIVE_CAL_CANONICAL,&canonical) ||
++       fstatvfs(fd,&fs)) return -errno;
++    if(!(fs.f_flag&ST_RDONLY) || !flame_native_cal_meta_equal(&st,&canonical))
++        return -ESTALE;
++    if(st.st_size!=sizeof(struct cirrus_cal_result_t) &&
++       st.st_size!=FLAME_NATIVE_CAL_CONTAINER32) return -EINVAL;
++    *out=st;
++    return 0;
++}
++
++static int flame_native_cal_read_prefix(struct cirrus_cal_result_t *out)
++{
++    struct stat before,after;
++    ssize_t count;
++    int fd,ret;
++
++    if(!out) return -EINVAL;
++    /* Keep the actual stock pathname (including its established /persist
++     * alias); only the regular final file is opened read-only, and its
++     * inode/size must match the real canonical original audio path.
++     */
++    fd=open(CRUS_CAL_FILE,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
++    if(fd<0) return -errno;
++    ret=flame_native_cal_metadata(fd,&before);
++    if(ret) goto out;
++    do {
++        count=pread(fd,out,sizeof(*out),0);
++    } while(count<0 && errno==EINTR);
++    if(count!=sizeof(*out)) {
++        ret=count<0?-errno:-EIO;
++        goto out;
++    }
++    ret=flame_native_cal_metadata(fd,&after);
++    if(!ret && !flame_native_cal_meta_equal(&before,&after)) ret=-ESTALE;
++out:
++    close(fd);
++    return ret;
++}
++
+ static int flame_cirrus_config_for_session(void) {
+     struct audio_device *adev = handle.adev_handle;
+     struct crus_sp_ioctl_header header;
+     struct cirrus_cal_result_t result;
+-    _Static_assert(sizeof(struct cirrus_cal_result_t)==24,"stock production calibration ABI");
+-    FILE *cal_file = NULL;
+     int ret = 0, dev_file = -1;
+ 
+     ALOGI("%s: ++", __func__);
+@@ -647,16 +709,13 @@
+         goto exit;
+     }
+ 
+-    /* Read-only original per-device calibration. No zero/default substitute. */
+-    cal_file = fopen(CRUS_CAL_FILE, "r");
+-    if (!cal_file) {
+-        ret = -errno;
+-        ALOGE("%s: original Cirrus calibration unavailable: %d", __func__, ret);
+-        goto exit;
+-    }
+-    if (fread(&result, sizeof(result), 1, cal_file) != 1 || fgetc(cal_file)!=EOF || ferror(cal_file)) {
+-        ALOGE("%s: original Cirrus calibration incomplete", __func__);
+-        ret = -EINVAL;
++    /* Read-only original native prefix, with pinned actual file identity.
++     * A metadata check is not calibration success; the normal ioctl222
++     * below must still accept the real same-session prefix.
++     */
++    ret=flame_native_cal_read_prefix(&result);
++    if(ret) {
++        ALOGE("%s: original Cirrus native prefix rejected: %d", __func__, ret);
+         goto exit;
+     }
+ 
+@@ -681,8 +740,6 @@
+ exit:
+     if (dev_file >= 0)
+         close(dev_file);
+-    if (cal_file)
+-        fclose(cal_file);
+ 
+     volatile unsigned char *clear=(volatile unsigned char *)&result;
+     for (size_t j=0;j<sizeof(result);j++)clear[j]=0;
+diff --git a/hal/audio_extn/utils.c b/hal/audio_extn/utils.c
+--- a/hal/audio_extn/utils.c
++++ b/hal/audio_extn/utils.c
+@@ -558,9 +558,11 @@
+         return;
+     }
+ 
+-    /* Get path for audio configuration files in vendor */
+-    audio_get_vendor_config_path(vendor_config_path,
+-        sizeof(vendor_config_path));
++    /* The native card is pinned to the verified original Flame IO policy,
++     * not a property-selected SKU/default directory or fallback profile. */
++    const bool native=mixer && flame_native_name(mixer_get_name(mixer));
++    if (native) strlcpy(vendor_config_path,"/vendor/etc",sizeof(vendor_config_path));
++    else audio_get_vendor_config_path(vendor_config_path,sizeof(vendor_config_path));
+ 
+     /* Get path for audio_io_policy_file in vendor */
+     snprintf(audio_io_policy_file, sizeof(audio_io_policy_file),
+@@ -569,6 +571,11 @@
+     /* Load audio_io_policy_file from vendor */
+     data = (char *)load_file(audio_io_policy_file, NULL);
+ 
++    if (data == NULL && native) {
++        ALOGE("Flame Native exact OEM IO policy missing; no fallback");
++        free(root);
++        return;
++    }
+     if (data == NULL) {
+         ALOGD("%s: failed to open io config file(%s), trying older config file",
+               __func__, audio_io_policy_file);
+@@ -595,7 +602,9 @@
+     load_cfg_list(root, platform, streams_output_cfg_list,
+                                   streams_input_cfg_list);
+ 
+-    send_app_type_cfg(platform, mixer, streams_output_cfg_list,
++    /* Native stream types are captured from the normal typed ACDB owner.
++     * The old generic App Type Config mixer is not its real provider. */
++    if (!native) send_app_type_cfg(platform, mixer, streams_output_cfg_list,
+                                        streams_input_cfg_list);
+ 
+     config_free(root);
+@@ -898,6 +907,39 @@
+     }
+ }
+ 
++/* Match the original device's exact primary/deep profiles. The framework
++ * sends PRIMARY|FAST for MM5 but the OEM audio_io_policy profile is PRIMARY.
++ * For deep MM1, packed 24 is the policy format even though ALSA uses S24_LE.
++ * Never manufacture an app ID if the real list is absent or mismatched. */
++int flame_native_output_profile(struct audio_device *adev, struct stream_out *out)
++{
++    if (!adev || !out || !adev->mixer || !flame_native_name(mixer_get_name(adev->mixer)) ||
++        out->sample_rate!=48000 || out->channel_mask!=AUDIO_CHANNEL_OUT_STEREO || out->profile[0])
++        return -EINVAL;
++    bool deep=out->usecase==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER;
++    if (!deep && out->usecase!=USECASE_AUDIO_PLAYBACK_LOW_LATENCY) return -EINVAL;
++    const audio_format_t fmt=deep?AUDIO_FORMAT_PCM_24_BIT_PACKED:AUDIO_FORMAT_PCM_16_BIT;
++    const audio_output_flags_t flags=deep?AUDIO_OUTPUT_FLAG_DEEP_BUFFER:AUDIO_OUTPUT_FLAG_PRIMARY;
++    struct listnode *node_i,*node_j;
++    if (out->hal_ip_format!=fmt || out->bit_width!=(deep?24:16)) return -EPROTO;
++    list_for_each(node_i,&adev->streams_output_cfg_list) {
++        struct streams_io_cfg *cfg=node_to_item(node_i,struct streams_io_cfg,list);
++        if (cfg->flags.out_flags!=flags || cfg->profile[0]) continue;
++        list_for_each(node_j,&cfg->format_list) {
++            struct stream_format *f=node_to_item(node_j,struct stream_format,list);
++            if (f->format!=fmt) continue;
++            struct stream_app_type_cfg actual={0};
++            if (!set_app_type_cfg(cfg,&actual,48000,deep?24:16)) continue;
++            if (actual.app_type!=(deep?69940:69936) || actual.sample_rate!=48000 || actual.bit_width!=(deep?24:16))
++                return -EPROTO;
++            out->app_type_cfg=actual;
++            ALOGI("Flame Native media real OEM app profile verified: %s",deep?"MM1":"MM5");
++            return 0;
++        }
++    }
++    return -ENOENT;
++}
++
+ void audio_extn_utils_update_stream_app_type_cfg_for_usecase(
+                                     struct audio_device *adev,
+                                     struct audio_usecase *usecase)
+@@ -906,6 +948,14 @@
+ 
+     switch(usecase->type) {
+     case PCM_PLAYBACK:
++        if (adev->mixer && flame_native_name(mixer_get_name(adev->mixer))) {
++            int ret=flame_native_output_profile(adev,usecase->stream.out);
++            if (ret) {
++                if (usecase->stream.out) memset(&usecase->stream.out->app_type_cfg,0,sizeof(usecase->stream.out->app_type_cfg));
++                ALOGE("Flame Native real media profile rejected ret=%d",ret);
++            }
++            break;
++        }
+         audio_extn_utils_update_stream_output_app_type_cfg(adev->platform,
+                                                 &adev->streams_output_cfg_list,
+                                                 &usecase->stream.out->device_list,
+diff --git a/hal/audio_hw.c b/hal/audio_hw.c
+--- a/hal/audio_hw.c
++++ b/hal/audio_hw.c
+@@ -4674,7 +4674,8 @@
+ 
+         pthread_mutex_lock(&adev->lock);
+ 
+-        amplifier_output_stream_standby((struct audio_stream_out *) stream);
++        if (!adev->mixer || !flame_native_name(mixer_get_name(adev->mixer)))
++            amplifier_output_stream_standby((struct audio_stream_out *) stream);
+ 
+         out->standby = true;
+         if (out->usecase == USECASE_COMPRESS_VOIP_CALL) {
+@@ -5217,7 +5218,10 @@
+         strlcpy(out->profile, value, sizeof(out->profile));
+         ALOGV("updating stream profile with value '%s'", out->profile);
+         lock_output_stream(out);
+-        audio_extn_utils_update_stream_output_app_type_cfg(adev->platform,
++        if (adev->mixer && flame_native_name(mixer_get_name(adev->mixer))) {
++            int profile_ret=flame_native_output_profile(adev,out);
++            if (profile_ret) memset(&out->app_type_cfg,0,sizeof(out->app_type_cfg));
++        } else audio_extn_utils_update_stream_output_app_type_cfg(adev->platform,
+                                                           &adev->streams_output_cfg_list,
+                                                           &out->device_list, out->flags,
+                                                           out->hal_op_format,
+@@ -5930,6 +5934,12 @@
+ 
+     ATRACE_BEGIN("out_write");
+     lock_output_stream(out);
++    const bool native_output=adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
++    if (native_output && (!bytes || !buffer || !frame_size || bytes%frame_size)) {
++        pthread_mutex_unlock(&out->lock);
++        ATRACE_END();
++        return !bytes?0:-EINVAL;
++    }
+ 
+     if (CARD_STATUS_OFFLINE == out->card_status) {
+ 
+@@ -6032,7 +6042,7 @@
+         else
+             ret = start_output_stream(out);
+ 
+-        if (ret == 0)
++        if (ret == 0 && !native_output)
+             amplifier_output_stream_start(stream,
+                     is_offload_usecase(out->usecase));
+ 
+@@ -6259,7 +6269,25 @@
+ 
+             if (use_mmap)
+                 ret = pcm_mmap_write(out->pcm, (void *)buffer, bytes_to_write);
+-            else if (out->hal_op_format != out->hal_ip_format &&
++            else if (native_output && out->usecase==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER) {
++                /* Original AF buffer may cover >1 period (period multiplier).
++                 * Expand only actual complete stereo frames, chunking into
++                 * the allocated one-period ALSA buffer. */
++                const size_t cap=(size_t)out->config.period_size*2*4;
++                const size_t max_in=(size_t)out->config.period_size*2*3;
++                size_t done=0;
++                if (!out->convert_buffer || !max_in || out->config.channels!=2 ||
++                    out->hal_ip_format!=AUDIO_FORMAT_PCM_24_BIT_PACKED ||
++                    out->hal_op_format!=AUDIO_FORMAT_PCM_8_24_BIT) ret=-EINVAL;
++                else while (done<bytes) {
++                    size_t n=bytes-done<max_in?bytes-done:max_in;
++                    ret=flame_native_expand_s24((const uint8_t*)buffer+done,n,out->convert_buffer,cap);
++                    if (ret) break;
++                    ret=pcm_write(out->pcm,out->convert_buffer,n/3*4);
++                    if (ret) { ret=ret==-1?(errno?-errno:-EIO):(ret>0?-EIO:ret); break; }
++                    done+=n;
++                }
++            } else if (out->hal_op_format != out->hal_ip_format &&
+                        out->convert_buffer != NULL) {
+ 
+                 memcpy_by_audio_format(out->convert_buffer,
+@@ -6301,15 +6329,17 @@
+ 
+             release_out_focus(out);
+ 
+-            if (ret < 0)
++            if (ret < 0 && !native_output)
+                 ret = -errno;
++            else if (ret < 0 && native_output && ret==-1)
++                ret = errno?-errno:-EIO;
+             else if (ret > 0)
+                 ret = -EINVAL;
+-        }
++        } else if (native_output) ret=-ENODEV;
+     }
+ 
+ exit:
+-    update_frames_written(out, bytes);
++    if (!native_output || !ret) update_frames_written(out, bytes);
+     if (-ENETRESET == ret) {
+         out->card_status = CARD_STATUS_OFFLINE;
+     }
+@@ -6326,6 +6356,11 @@
+             out->standby = true;
+         }
+         out_on_error(&out->stream.common);
++        if (native_output) {
++            ALOGE("Flame Native real playback write refused ret=%zd",ret);
++            ATRACE_END();
++            return ret<0?ret:-EIO;
++        }
+         if (!(out->flags & AUDIO_OUTPUT_FLAG_COMPRESS_OFFLOAD)) {
+             /* prevent division-by-zero */
+             uint32_t stream_size = audio_stream_out_frame_size(stream);
+@@ -7889,12 +7924,27 @@
+     __s32 *generic_dec;
+ #endif
+ 
+-    if (adev->mixer && flame_native_name(mixer_get_name(adev->mixer)) &&
+-        (devices!=AUDIO_DEVICE_OUT_SPEAKER ||
+-         (flags & ~(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST|AUDIO_OUTPUT_FLAG_DEEP_BUFFER)) ||
+-         (config->channel_mask & AUDIO_CHANNEL_HAPTIC_ALL))) {
++    const bool native_output=adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
++    if (native_output) {
+         *stream_out=NULL;
+-        return -EOPNOTSUPP;
++        const bool deep=(flags&AUDIO_OUTPUT_FLAG_DEEP_BUFFER)!=0;
++        if (devices!=AUDIO_DEVICE_OUT_SPEAKER ||
++            (flags & ~(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST|AUDIO_OUTPUT_FLAG_DEEP_BUFFER)) ||
++            (deep && (flags&(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST))) ||
++            (config->channel_mask & AUDIO_CHANNEL_HAPTIC_ALL)) return -EOPNOTSUPP;
++        const audio_format_t fmt=deep?AUDIO_FORMAT_PCM_24_BIT_PACKED:AUDIO_FORMAT_PCM_16_BIT;
++        if (!config->sample_rate) config->sample_rate=48000;
++        if (!config->channel_mask) config->channel_mask=AUDIO_CHANNEL_OUT_STEREO;
++        if (config->format==AUDIO_FORMAT_DEFAULT) config->format=fmt;
++        if (config->sample_rate!=48000 || config->channel_mask!=AUDIO_CHANNEL_OUT_STEREO || config->format!=fmt) {
++            /* Standard HAL negotiation: disclose the actual supported FE
++             * so AudioFlinger may resample/convert, never silently change data. */
++            config->sample_rate=48000;
++            config->channel_mask=AUDIO_CHANNEL_OUT_STEREO;
++            config->format=fmt;
++            return -EINVAL;
++        }
++        use_db_as_primary=false; /* MM5 is the actual primary path. */
+     }
+ 
+     if (is_usb_dev && (!audio_extn_usb_connected(NULL))) {
+@@ -8600,9 +8650,15 @@
+             out->config = GET_PCM_CONFIG_AUDIO_PLAYBACK_PRIMARY(use_db_as_primary);
+         }
+         out->hal_ip_format = format = out->format;
+-        out->config.format = hal_format_to_pcm(out->hal_ip_format);
+-        out->hal_op_format = pcm_format_to_hal(out->config.format);
+-        out->bit_width = format_to_bitwidth_table[out->hal_op_format] << 3;
++        if (native_output && out->usecase==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER) {
++            out->config.format=PCM_FORMAT_S24_LE;
++            out->hal_op_format=AUDIO_FORMAT_PCM_8_24_BIT;
++            out->bit_width=24; /* valid bits, not the 32-bit container size */
++        } else {
++            out->config.format = hal_format_to_pcm(out->hal_ip_format);
++            out->hal_op_format = pcm_format_to_hal(out->config.format);
++            out->bit_width = format_to_bitwidth_table[out->hal_op_format] << 3;
++        }
+         out->config.rate = config->sample_rate;
+         out->sample_rate = out->config.rate;
+         out->config.channels = channels;
+@@ -8627,7 +8683,10 @@
+     /* TODO remove this hardcoding and check why width is zero*/
+     if (out->bit_width == 0)
+         out->bit_width = 16;
+-    audio_extn_utils_update_stream_output_app_type_cfg(adev->platform,
++    if (native_output) {
++        ret=flame_native_output_profile(adev,out);
++        if (ret) goto error_open;
++    } else audio_extn_utils_update_stream_output_app_type_cfg(adev->platform,
+                                                 &adev->streams_output_cfg_list,
+                                                 &out->device_list, out->flags,
+                                                 out->hal_op_format, out->sample_rate,
+@@ -10902,7 +10961,7 @@
+ 
+     audio_extn_ds2_enable(adev);
+ 
+-    if (amplifier_open(adev) != 0)
++    if ((!adev->mixer || !flame_native_name(mixer_get_name(adev->mixer))) && amplifier_open(adev) != 0)
+         ALOGE("Amplifier initialization failed");
+ 
+     *device = &adev->device.common;
+diff --git a/hal/flame_native_contract.h b/hal/flame_native_contract.h
+--- a/hal/flame_native_contract.h
++++ b/hal/flame_native_contract.h
+@@ -4,6 +4,8 @@
+ #include <stdbool.h>
+ #include <string.h>
+ #include <errno.h>
++#include <stdint.h>
++#include <stddef.h>
+ #define FLAME_NATIVE_CARD "Google-Pixel-4"
+ #define FLAME_NATIVE_PLATFORM "audio_platform_info_flame_native.xml"
+ #define FLAME_NATIVE_MIXER "mixer_paths_flame_native.xml"
+@@ -25,4 +27,22 @@
+             return -EPROTO;
+     return 0;
+ }
++/* Packed stereo signed 24-bit little-endian to the actual ALSA S24_LE
++ * (24 significant bits in a 32-bit little-endian slot). No scaling. */
++static inline int flame_native_expand_s24(const void *packed, size_t bytes,
++                                          void *padded, size_t capacity)
++{
++    const uint8_t *src = packed;
++    uint8_t *dst = padded;
++    if (!packed || !padded || packed == padded || bytes % 6 ||
++        bytes / 3 > capacity / 4)
++        return -EINVAL;
++    for (size_t i = 0, n = bytes / 3; i < n; ++i) {
++        dst[4*i] = src[3*i];
++        dst[4*i+1] = src[3*i+1];
++        dst[4*i+2] = src[3*i+2];
++        dst[4*i+3] = (src[3*i+2] & 0x80) ? 0xff : 0;
++    }
++    return 0;
++}
+ #endif
+diff --git a/hal/flame_native_profile.c b/hal/flame_native_profile.c
+--- a/hal/flame_native_profile.c
++++ b/hal/flame_native_profile.c
+@@ -4,6 +4,8 @@
+ #include "flame_native_profile.h"
+ #include "flame_native_sha256.h"
+ #include <cutils/properties.h>
++#define LOG_TAG "FlameNative"
++#include <log/log.h>
+ #include <tinyalsa/asoundlib.h>
+ #include <dirent.h>
+ #include <fcntl.h>
+@@ -75,6 +77,7 @@
+     static const struct board_asset cfg[]={
+         {"/vendor/etc/audio_platform_info_flame_native.xml",920,"dd4cf463b3d666cacf40667f03ac5550ec70a4fd9149dee021f2c561d28ec565"},
+         {"/vendor/etc/mixer_paths_flame_native.xml",1861,"7a10d9de871a87f923a802b382ec890f65cf23f926bdb35eae71f0774a2cd7ef"},
++        {"/vendor/etc/audio_io_policy.conf",4425,"b90e2df9fcb28a3c980265963417242075f7ee4b3e8c6f2575a2d962bc8473db"},
+     };
+     for(unsigned i=0;i<sizeof(cfg)/sizeof(cfg[0]);i++){
+         int ret=digest_file(&cfg[i],cfg[i].name,NULL); if(ret)return ret;
+@@ -85,19 +88,25 @@
+ int flame_native_profile_files(void)
+ {
+     char prop[PROPERTY_VALUE_MAX], board[64];
+-    /* init_v4 first honors persist.vendor.audio.calfile0; never override it.
+-     * Hashed read-only same-inode native directory avoids all generic fallback. */
+-    if(property_get("persist.vendor.audio.calfile0",prop,"")>0) return -EPROTO;
++    /* The exact OEM init_v4 enumerates up to 20 persistent overrides.
++     * Never accept an override in place of the verified real dataset. */
++    for (unsigned i=0;i<20;i++) {
++        char key[64];
++        snprintf(key,sizeof(key),"persist.vendor.audio.calfile%u",i);
++        if (property_get(key,prop,"")>0) return -EPROTO;
++    }
+     FILE *f=fopen("/sys/devices/soc0/hw_platform","re");
+     if(!f)f=fopen("/sys/devices/system/soc/soc0/hw_platform","re");
+     if(!f)return -ENODEV;
+     bool ok=fgets(board,sizeof(board),f) && (!strcmp(board,"OEM\n") || !strcmp(board,"OEM"));
+     fclose(f); if(!ok) return -ENODEV;
++    ALOGI("Flame Native init OEM SMEM platform verified");
+     int ret=check_list(ACDBROOT,1); if(ret)return ret;
+     /* Preserve the complete eight-file Flame stock loader input. This is not
+      * permission to route calls to Bluetooth/headset/other devices. */
+     ret=check_list(NATIVE,((1U<<(sizeof(files)/sizeof(files[0])))-1U)&~1U); if(ret)return ret;
+     for(unsigned i=0;i<sizeof(files)/sizeof(files[0]);i++){ret=check_file(i); if(ret)return ret;}
++    ALOGI("Flame Native init exact readonly board dataset verified");
+     return 0;
+ }
+ static int has_ctl(struct mixer *m,const char *name,int kind,const char *v)
+@@ -133,3 +142,14 @@
+     }
+     return 0;
+ }
++
++int flame_native_core_v3_ready(struct mixer *m)
++{
++    if (!m || !flame_native_name(mixer_get_name(m))) return -ENODEV;
++    struct mixer_ctl *ctl=mixer_get_ctl_by_name(m,"Flame Native CORE V3 Ready");
++    if (!ctl || mixer_ctl_get_type(ctl)!=MIXER_CTL_TYPE_BOOL ||
++        mixer_ctl_get_num_values(ctl)!=1) return -EPROTO;
++    int value=mixer_ctl_get_value(ctl,0);
++    if (value<0) return value;
++    return value==1 ? 0 : -EAGAIN;
++}
+diff --git a/hal/flame_native_profile.h b/hal/flame_native_profile.h
+--- a/hal/flame_native_profile.h
++++ b/hal/flame_native_profile.h
+@@ -4,3 +4,4 @@
+ int flame_native_profile_files(void);
+ int flame_native_mixer_abi(struct mixer *mixer);
+ int flame_native_config_files(void);
++int flame_native_core_v3_ready(struct mixer *mixer);
+diff --git a/hal/msm8974/platform.c b/hal/msm8974/platform.c
+--- a/hal/msm8974/platform.c
++++ b/hal/msm8974/platform.c
+@@ -322,6 +322,7 @@
+     bool is_i2s_ext_modem;
+     bool is_acdb_initialized;
+     bool native_physical_card;
++    bool native_acdb_acquired;
+     bool ec_car_state;
+     /* Vbat monitor related flags */
+     bool is_vbat_speaker;
+@@ -3174,9 +3175,14 @@
+     const bool native = flame_native_name(snd_card_name);
+     if (native) {
+         strlcpy(mixer_xml_file, "/vendor/etc/" FLAME_NATIVE_MIXER, sizeof(mixer_xml_file));
+-        if (flame_native_config_files() || flame_native_mixer_abi(adev->mixer) ||
+-            audio_extn_utils_get_platform_info(snd_card_name, platform_info_file)) {
+-            ALOGE("Flame native XML missing: refusing generic/stock route fallback");
++        ALOGI("Flame Native init actual Google-Pixel-4 card matched");
++        int native_ret=flame_native_config_files();
++        if (!native_ret) ALOGI("Flame Native init exact route XML hashes verified");
++        if (!native_ret) native_ret=flame_native_mixer_abi(adev->mixer);
++        if (!native_ret) ALOGI("Flame Native init current mixer ABI verified");
++        if (!native_ret) native_ret=audio_extn_utils_get_platform_info(snd_card_name, platform_info_file);
++        if (native_ret) {
++            ALOGE("Flame Native init route/config refusal ret=%d",native_ret);
+             free(snd_card_name);
+             audio_extn_utils_close_snd_mixer(adev->mixer);
+             return NULL;
+@@ -3671,6 +3677,7 @@
+         int result = acdb_init_v2(adev->mixer);
+         if (!result) {
+             my_data->is_acdb_initialized = true;
++            if (native) my_data->native_acdb_acquired=true;
+             ALOGD("ACDB initialized");
+             if (!native) audio_hwdep_send_cal(my_data); /* no unrelated WCD/ANC stream */
+         } else {
+@@ -3700,7 +3707,7 @@
+      */
+     init_be_dai_name_table(adev);
+ 
+-    if (audio_extn_can_use_ras()) {
++    if (!native && audio_extn_can_use_ras()) {
+         if (property_get_bool("persist.vendor.audio.speaker.prot.enable", false)) {
+             platform_set_snd_device_acdb_id(SND_DEVICE_OUT_SPEAKER_PROTECTED,
+                            acdb_device_table[SND_DEVICE_OUT_SPEAKER_PROTECTED_RAS]);
+@@ -3751,7 +3758,7 @@
+     audio_extn_ssr_update_enabled();
+     audio_extn_spkr_prot_init(adev);
+ 
+-    audio_extn_hwdep_cal_send(adev->snd_card, my_data->acdb_handle);
++    if (!native) audio_extn_hwdep_cal_send(adev->snd_card, my_data->acdb_handle);
+ 
+     /* init audio device arbitration */
+     audio_extn_dev_arbi_init();
+@@ -4382,7 +4389,7 @@
+     platform_release_custom_mtmx_in_params(platform);
+ 
+     if (my_data->acdb_deallocate &&
+-        (!my_data->native_physical_card || my_data->is_acdb_initialized))
++        (!my_data->native_physical_card || my_data->native_acdb_acquired))
+         my_data->acdb_deallocate();
+ 
+     free(platform);
+@@ -4406,11 +4413,14 @@
+     struct platform_data *my_data = (struct platform_data *)platform;
+ 
+     if (my_data->adev->mixer && flame_native_name(mixer_get_name(my_data->adev->mixer))) {
+-        /* Same checked CVD/profile/instance-ID path on both cold and SSR init. */
+-        if (card_status != CARD_STATUS_ONLINE)
++        /* The normal owner has one real registration attempt per boot.
++         * Never reopen/re-register automatically after lost or unknown DSP
++         * state; the controlled service lifecycle owns initialization. */
++        if (card_status != CARD_STATUS_ONLINE || (my_data->is_acdb_initialized &&
++            flame_native_core_v3_ready(my_data->adev->mixer))) {
+             my_data->is_acdb_initialized = false;
+-        else if (!my_data->is_acdb_initialized)
+-            my_data->is_acdb_initialized = acdb_init_v2(my_data->adev->mixer) == 0;
++            ALOGW("Flame Native current CORE proof lost; no automatic retry");
++        }
+         return;
+     }
+     if (card_status == CARD_STATUS_ONLINE) {
+@@ -5400,6 +5410,10 @@
+             usecase->in_snd_device==SND_DEVICE_IN_CAPTURE_VI_FEEDBACK;
+         if (!media&&!vi) return -EOPNOTSUPP;
+         if (!my_data->is_acdb_initialized) return -EAGAIN;
++        int native_ret=flame_native_core_v3_ready(my_data->adev->mixer);
++        if (native_ret) return native_ret;
++        if (media && app_type != (usecase->id==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER?69940:69936))
++            return -EPROTO;
+         if (!my_data->acdb_send_audio_cal_v4) return -ENOSYS;
+         /* v4 send is void. Only the kernel's per-transaction DSP result
+          * can authorize protected output, never this dispatch return. */
+@@ -10285,6 +10299,8 @@
+     struct platform_data *my_data = (struct platform_data *)adev->platform;
+     struct audio_backend_cfg backend_cfg;
+ 
++    if (my_data->native_physical_card && snd_device==SND_DEVICE_OUT_SPEAKER)
++        return false; /* fixed 48 kHz physical BE belongs to the native guarded machine */
+     backend_idx = platform_get_backend_index(snd_device);
+     device_be_idx = platform_get_snd_device_backend_index(snd_device);
+ 

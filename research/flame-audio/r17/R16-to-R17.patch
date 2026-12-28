@@ -1,0 +1,989 @@
+--- a/Documentation/devicetree/bindings/soc/qcom/qcom,apr.yaml
++++ b/Documentation/devicetree/bindings/soc/qcom/qcom,apr.yaml
+@@ -103,6 +103,7 @@
+           - qcom,q6asm
+           - qcom,q6afe
+           - qcom,q6adm
++          - qcom,q6mvm-version
+           - qcom,q6apm
+           - qcom,q6prm
+ 
+@@ -111,6 +112,25 @@
+   - qcom,domain
+ 
+ allOf:
++  - if:
++      required:
++        - service@9
++      properties:
++        service@9:
++          required:
++            - compatible
++          properties:
++            compatible:
++              const: qcom,q6mvm-version
++    then:
++      properties:
++        compatible:
++          const: qcom,apr-v2
++        qcom,domain:
++          const: 4
++      required:
++        - qcom,glink-channels
++
+   - if:
+       properties:
+         compatible:
+--- /dev/null
++++ b/Documentation/devicetree/bindings/sound/qcom,q6mvm-version.yaml
+@@ -0,0 +1,37 @@
++# SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/sound/qcom,q6mvm-version.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Qualcomm Multimode Voice Manager read-only version query
++
++maintainers:
++  - Srinivas Kandagatla <srinivas.kandagatla@linaro.org>
++
++description:
++  The ADSP MVM static service on the ordinary audio APR router, providing
++  the read-only VSS_IVERSION version query. This binding does not describe
++  or enable voice sessions, audio buffers or calibration memory.
++
++allOf:
++  - $ref: /schemas/soc/qcom/qcom,apr-services.yaml#
++
++properties:
++  compatible:
++    const: qcom,q6mvm-version
++
++  reg:
++    const: 9
++
++  qcom,protection-domain:
++    items:
++      - const: avs/audio
++      - const: msm/adsp/audio_pd
++
++required:
++  - compatible
++  - reg
++  - qcom,protection-domain
++
++additionalProperties: false
+--- a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
++++ b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+@@ -1906,6 +1906,13 @@
+ 					#sound-dai-cells = <0>;
+ 				};
+ 			};
++
++			/* Normal stock MVM service; read-only VSS_IVERSION GET. */
++			service@9 {
++				reg = <APR_SVC_ADSP_MVM>;
++				compatible = "qcom,q6mvm-version";
++				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
++			};
+ 		};
+ 	};
+ };
+--- a/drivers/soc/qcom/socinfo.c
++++ b/drivers/soc/qcom/socinfo.c
+@@ -174,6 +174,10 @@
+ struct qcom_socinfo {
+ 	struct soc_device *soc_dev;
+ 	struct soc_device_attribute attr;
++	struct device_attribute hw_platform_attr;
++	struct attribute *hw_platform_attrs[2];
++	struct attribute_group hw_platform_group;
++	const char *hw_platform_name;
+ #ifdef CONFIG_DEBUG_FS
+ 	struct dentry *dbg_root;
+ 	struct socinfo_params info;
+@@ -783,6 +787,82 @@
+ static void socinfo_debugfs_exit(struct qcom_socinfo *qcom_socinfo) {  }
+ #endif /* CONFIG_DEBUG_FS */
+ 
++/* The downstream Qualcomm hw_platform ABI exposes the original SMEM board
++ * class, not the DT model or the audio card name.  Keep unknown values absent.
++ * IDs and spelling match the Google/Qualcomm socinfo ABI (SM8xxx era).
++ */
++static const char *const socinfo_hw_platform_names[] = {
++	[0] = "Unknown",
++	[1] = "Surf",
++	[2] = "FFA",
++	[3] = "Fluid",
++	[4] = "SVLTE_FFA",
++	[5] = "OEM",
++	[7] = "MDM_MTP_NO_DISPLAY",
++	[8] = "MTP",
++	[9] = "Liquid",
++	[10] = "Dragon",
++	[11] = "QRD",
++	[13] = "HRD",
++	[14] = "DTV",
++	[21] = "RCM",
++	[23] = "STP",
++	[24] = "SBC",
++	[25] = "ADP",
++	[31] = "HDK",
++	[32] = "IOT",
++	[34] = "IDP",
++};
++
++static const char *socinfo_hw_platform_name(const struct socinfo *info,
++					    size_t item_size)
++{
++	u32 fmt, platform;
++
++	/* The hardware_platform field first appears in SMEM format 0.3. */
++	if (item_size < offsetofend(struct socinfo, hw_plat))
++		return NULL;
++	fmt = le32_to_cpu(info->fmt);
++	if (SOCINFO_MAJOR(fmt) || SOCINFO_MINOR(fmt) < 3)
++		return NULL;
++
++	platform = le32_to_cpu(info->hw_plat);
++	if (platform >= ARRAY_SIZE(socinfo_hw_platform_names))
++		return NULL;
++	return socinfo_hw_platform_names[platform];
++}
++
++static ssize_t socinfo_hw_platform_show(struct device *dev,
++					struct device_attribute *attr, char *buf)
++{
++	struct qcom_socinfo *qs = container_of(attr, struct qcom_socinfo,
++					      hw_platform_attr);
++
++	/* Immutable per-probe snapshot; no fallback or writable override. */
++	if (!qs->hw_platform_name)
++		return -ENODATA;
++	return sysfs_emit(buf, "%s\n", qs->hw_platform_name);
++}
++
++static void socinfo_hw_platform_init(struct qcom_socinfo *qs,
++				     const struct socinfo *info, size_t item_size)
++{
++	qs->hw_platform_name = socinfo_hw_platform_name(info, item_size);
++	if (!qs->hw_platform_name)
++		return;
++
++	/* The per-instance group exists before soc_device_register() and is
++	 * removed by soc_device_unregister() before qs's devm lifetime ends.
++	 */
++	sysfs_attr_init(&qs->hw_platform_attr.attr);
++	qs->hw_platform_attr.attr.name = "hw_platform";
++	qs->hw_platform_attr.attr.mode = 0444;
++	qs->hw_platform_attr.show = socinfo_hw_platform_show;
++	qs->hw_platform_attrs[0] = &qs->hw_platform_attr.attr;
++	qs->hw_platform_group.attrs = qs->hw_platform_attrs;
++	qs->attr.custom_attr_group = &qs->hw_platform_group;
++}
++
+ static int qcom_socinfo_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_socinfo *qs;
+@@ -819,6 +899,8 @@
+ 			return -ENOMEM;
+ 	}
+ 
++	socinfo_hw_platform_init(qs, info, item_size);
++
+ 	qs->soc_dev = soc_device_register(&qs->attr);
+ 	if (IS_ERR(qs->soc_dev))
+ 		return PTR_ERR(qs->soc_dev);
+--- a/sound/soc/qcom/Kconfig
++++ b/sound/soc/qcom/Kconfig
+@@ -193,6 +193,16 @@
+ 	  explicit factory-only control is retained for non-publishing fallback.
+ 	  Speaker output additionally requires current physical protection proof.
+ 
++config SND_SOC_QDSP6_FLAME_CVD_RESEARCH
++	bool "Flame native HAL read-only CVD version control"
++	depends on SND_SOC_QDSP6_FLAME_RESEARCH && OF
++	default n
++	help
++	  Build the real MVM VSS_IVERSION GET and the read-only 31-byte CVD
++	  Version ALSA control for the explicitly declared Flame audio router.
++	  No voice session, memory mapping, fallback version, calibration
++	  authorization or playback gate is supplied by this version query.
++
+ config SND_SOC_MSM8996
+ 	tristate "SoC Machine driver for MSM8996 and APQ8096 boards"
+ 	depends on QCOM_APR
+--- a/sound/soc/qcom/qdsp6/Makefile
++++ b/sound/soc/qcom/qdsp6/Makefile
+@@ -34,3 +34,6 @@
+ obj-$(CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY) += flame-avcs-v3-transaction.o
+ 
+ obj-$(CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY) += flame-cirrus-persist-source.o flame-cirrus-provider.o
++
++# Explicit opt-in native HAL read-only MVM query.
++obj-$(CONFIG_SND_SOC_QDSP6_FLAME_CVD_RESEARCH) += flame-q6mvm-version.o flame-cvd-card.o
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -1627,6 +1627,64 @@
+ 	mutex_unlock(o->lock);
+ 	return ret;
+ }
++/* The original ACDB loader's local 'initialized' result cannot attest
++ * that its ordinary global topology SET got the actual remote responses.
++ * Native userspace checks this read-only, same-producer control instead.
++ * No DSP command, no new owner/lease, no synthetic result, no factory
++ * proof, and no authorization to start a PCM or unmute the speakers.
++ */
++static int flame_native_core_ready_get(struct snd_kcontrol *k,
++                                       struct snd_ctl_elem_value *u)
++{
++	struct flame_audio_owner *o = snd_kcontrol_chip(k);
++	struct flame_audio_owner_session *s;
++	struct flame_audio_provider_view view;
++	struct flame_core_global_ack ticket;
++	int ret;
++
++	u->value.integer.value[0] = 0;
++	if (!o || !o->lock)
++		return -ENODEV;
++	ret = flame_audio_cal_normal_cred(current_cred());
++	if (ret)
++		return ret;
++	mutex_lock(o->lock);
++	s = o->session;
++	if (!flame_owner_same_hal_locked(o, s)) {
++		ret = -EACCES;
++		goto out;
++	}
++	ret = flame_owner_view_locked(o, s, &view);
++	if (!ret && !o->cal_dma)
++		ret = -ENODEV;
++	if (!ret)
++		ret = flame_fixed_global_ticket(&s->global, o, s->session_epoch,
++					       view.core, view.afe, &ticket);
++	/* Require the exact live normal-HAL authority, never a factory route
++	 * or a stale/foreign binding merely claiming registration succeeded.
++	 * flame_fixed_global_ticket() already checks the actual peer's
++	 * completed MAP/REGISTER/UNMAP and same live transaction generation.
++	 */
++	if (!ret && (ticket.kind != FLAME_CORE_ACK_HAL_V3 ||
++		     ticket.core != view.core || ticket.afe != view.afe ||
++		     ticket.v3.id.authority != FL_V3_AUTH_HAL_TYPE39 ||
++		     ticket.v3.id.core != view.core || ticket.v3.id.afe != view.afe ||
++		     ticket.v3.id.source_owner != &s->global ||
++		     ticket.v3.id.dma_owner != o->cal_dma ||
++		     ticket.v3.id.owner_epoch != s->session_epoch ||
++		     ticket.v3.id.binding_epoch != view.binding_epoch ||
++		     ticket.v3.variant != FLAME_TOPOLOGY_INSTANCE_V3 ||
++		     ticket.v3.bytes != FLAME_GLOBAL_V3_FIXED_BYTES ||
++		     ticket.v3.coverage != FL_V3_COVERAGE))
++		ret = -ESTALE;
++	if (!ret)
++		u->value.integer.value[0] = 1;
++out:
++	pr_info_ratelimited("Flame normal native CORE V3 Ready ret=%d\n", ret);
++	mutex_unlock(o->lock);
++	return ret;
++}
++
+ static void flame_sp_ctl_free(struct snd_kcontrol *k)
+ {
+ 	flame_audio_owner_put(snd_kcontrol_chip(k));
+@@ -1638,6 +1696,11 @@
+ 	FLAME_SP_CONTROL("Cirrus SP", FLAME_SP_ENABLE),
+ 	FLAME_SP_CONTROL("Cirrus SP Load Config", FLAME_SP_LOAD),
+ 	FLAME_SP_CONTROL("Cirrus SP Usecase", FLAME_SP_USECASE),
++	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++	  .name = "Flame Native CORE V3 Ready",
++	  .access = SNDRV_CTL_ELEM_ACCESS_READ,
++	  .info = snd_ctl_boolean_mono_info,
++	  .get = flame_native_core_ready_get },
+ };
+ int flame_audio_owner_add_spk_controls(struct flame_audio_owner *o)
+ {
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-cvd-card.c
+@@ -0,0 +1,207 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Private opt-in CVD version control, only for the real Flame audio router.
++ * No voice handle, session, default version, audio or output permission.
++ */
++#include <linux/device.h>
++#include <linux/device/bus.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++#include <linux/soc/qcom/apr.h>
++#include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
++#include <sound/control.h>
++#include <sound/soc.h>
++#include "flame-q6mvm-version.h"
++
++struct flame_cvd_ctl {
++	struct device *router;
++	struct device_node *mvm_node;
++};
++
++static int flame_cvd_info(struct snd_kcontrol *ctl, struct snd_ctl_elem_info *info)
++{
++	info->type = SNDRV_CTL_ELEM_TYPE_BYTES;
++	info->count = FLAME_CVD_VERSION_BYTES;
++	return 0;
++}
++
++static int flame_cvd_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *v)
++{
++	struct flame_cvd_ctl *ctx = snd_kcontrol_chip(ctl);
++	struct flame_cvd_version version;
++	struct apr_device *mvm;
++	struct device *child;
++	int ret;
++
++	memset(v->value.bytes.data, 0, FLAME_CVD_VERSION_BYTES);
++	/* Card control owns the router and immutable DT node refs. Never
++	 * retain AFE/CORE drvdata, a machine pointer, DSP packet, or version
++	 * across reads or a PDR transition. */
++	child = device_find_child(ctx->router, ctx->mvm_node, device_match_of_node);
++	if (!child) {
++		dev_warn_ratelimited(ctx->router, "Flame CVD MVM GET unavailable err=%d\n",
++				     -ENODEV);
++		return -ENODEV;
++	}
++	if (child->bus != &aprbus) {
++		ret = -ENODEV;
++		goto out;
++	}
++	mvm = to_apr_device(child);
++	ret = flame_q6mvm_version_read(mvm, ctx->router, &version);
++	if (!ret)
++		ret = flame_q6mvm_version_current(mvm, &version);
++	if (!ret) {
++		memcpy(v->value.bytes.data, version.version, FLAME_CVD_VERSION_BYTES);
++		dev_info_ratelimited(ctx->router,
++				     "Flame CVD MVM GET ACK bytes=%u\n",
++				     FLAME_CVD_VERSION_BYTES);
++	}
++out:
++	if (ret)
++		dev_warn_ratelimited(ctx->router, "Flame CVD MVM GET failed err=%d\n",
++				     ret);
++	put_device(child);
++	return ret;
++}
++
++static void flame_cvd_free(struct snd_kcontrol *ctl)
++{
++	struct flame_cvd_ctl *ctx = snd_kcontrol_chip(ctl);
++
++	of_node_put(ctx->mvm_node);
++	put_device(ctx->router);
++	kfree(ctx);
++}
++
++static const struct snd_kcontrol_new flame_cvd_control = {
++	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++	.name = "CVD Version",
++	.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++	.info = flame_cvd_info,
++	.get = flame_cvd_get,
++};
++
++/* DT declaration is required explicitly; no global MVM compatible scan. */
++static struct device_node *flame_mvm_child(struct device_node *router,
++					  struct device_node *afe)
++{
++	struct device_node *node, *found = NULL;
++	const char *a, *b;
++	u32 id;
++	int i;
++
++	for_each_available_child_of_node(router, node) {
++		if (!of_device_is_compatible(node, "qcom,q6mvm-version"))
++			continue;
++		if (found || of_property_read_u32(node, "reg", &id) ||
++		    id != APR_SVC_ADSP_MVM ||
++		    of_property_count_strings(node, "qcom,protection-domain") != 2 ||
++		    of_property_count_strings(afe, "qcom,protection-domain") != 2)
++			goto invalid;
++		for (i = 0; i < 2; i++)
++			if (of_property_read_string_index(node, "qcom,protection-domain", i, &a) ||
++			    of_property_read_string_index(afe, "qcom,protection-domain", i, &b) ||
++			    strcmp(a, b))
++				goto invalid;
++		found = of_node_get(node);
++	}
++	return found;
++invalid:
++	of_node_put(node);
++	of_node_put(found);
++	return ERR_PTR(-ENODEV);
++}
++
++int flame_q6mvm_add_card_control(struct snd_soc_card *card)
++{
++	struct snd_soc_pcm_runtime *rtd, *rx = NULL;
++	struct snd_soc_dai *cpu;
++	struct device *afe, *router;
++	struct device_node *node;
++	struct flame_cvd_ctl *ctx;
++	struct snd_kcontrol *ctl;
++	unsigned int i, top = 0, bottom = 0;
++	u32 id;
++	const char *model;
++
++	if (!card || !card->snd_card || snd_soc_card_is_instantiated(card))
++		return -EINVAL;
++	if (!of_machine_is_compatible("google,floral-sm8150") &&
++	    !of_machine_is_compatible("google,flame"))
++		return 0;
++	if (!of_root || of_property_read_string(of_root, "model", &model) ||
++	    strcmp(model, "Google Pixel 4"))
++		return 0;
++
++	for_each_card_rtds(card, rtd) {
++		if (rtd->dai_link->id != TERTIARY_TDM_RX_0 || !rtd->dai_link->no_pcm)
++			continue;
++		if (rx || rtd->dai_link->num_cpus != 1 || rtd->dai_link->num_codecs != 2)
++			return -ENODEV;
++		rx = rtd;
++	}
++	if (!rx)
++		return -ENODEV;
++
++	/* Exactly the card's physical pair, not a card name or fake endpoint. */
++	for_each_rtd_codec_dais(rx, i, cpu) {
++		struct snd_soc_component *c = cpu->component;
++
++		if (!c || !c->dev || !c->name_prefix ||
++		    !cpu->driver || strcmp(cpu->driver->name, "cs35l36-pcm") ||
++		    !of_device_is_compatible(c->dev->of_node, "cirrus,cs35l36") ||
++		    of_property_read_u32(c->dev->of_node, "reg", &id))
++			return -ENODEV;
++		if (id == 0x41 && !strcmp(c->name_prefix, "Top"))
++			top++;
++		else if (id == 0x40 && !strcmp(c->name_prefix, "Bottom"))
++			bottom++;
++	}
++	if (top != 1 || bottom != 1)
++		return -ENODEV;
++
++	cpu = snd_soc_rtd_to_cpu(rx, 0);
++	if (!cpu || !cpu->component || !cpu->component->driver ||
++	    !cpu->component->driver->name ||
++	    strcmp(cpu->component->driver->name, "q6afe-dai-component") ||
++	    !cpu->dev || !cpu->dev->of_node ||
++	    !of_device_is_compatible(cpu->dev->of_node, "qcom,q6afe-dais"))
++		return -ENODEV;
++	afe = cpu->dev->parent;
++	router = afe ? afe->parent : NULL;
++	if (!router || !afe->of_node || !router->of_node ||
++	    !of_device_is_compatible(afe->of_node, "qcom,q6afe") ||
++	    !of_device_is_compatible(router->of_node, "qcom,apr-v2") ||
++	    of_property_read_u32(afe->of_node, "reg", &id) ||
++	    id != APR_SVC_AFE)
++		return -ENODEV;
++	node = flame_mvm_child(router->of_node, afe->of_node);
++	if (IS_ERR(node))
++		return PTR_ERR(node);
++	if (!node)
++		return -ENODEV; /* no explicit MVM declaration, no added control */
++	if (snd_soc_card_get_kcontrol(card, "CVD Version")) {
++		of_node_put(node);
++		return -EEXIST;
++	}
++	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
++	if (!ctx) {
++		of_node_put(node);
++		return -ENOMEM;
++	}
++	ctx->router = get_device(router);
++	ctx->mvm_node = node;
++	ctl = snd_ctl_new1(&flame_cvd_control, ctx);
++	if (!ctl) {
++		put_device(ctx->router);
++		of_node_put(node);
++		kfree(ctx);
++		return -ENOMEM;
++	}
++	ctl->private_free = flame_cvd_free;
++	return snd_ctl_add(card->snd_card, ctl);
++}
++module_apr_driver(flame_q6mvm_version_driver);
++MODULE_LICENSE("GPL");
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-q6mvm-version.c
+@@ -0,0 +1,403 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Normal public Google Coral MVM VSS_IVERSION GET. Unlike the original
++ * old q6voice fallback, retain only a dedicated actual response of this
++ * request and this PD incarnation. No voice handle/session preparation,
++ * audio capture, mapping, or arbitrary packet opcode. Only the real
++ * read-only CVD card control invokes GET.
++ *
++ * Source: Google kernel/msm-extra android-s-beta-5_r0.4:
++ * dsp/q6voice.c, include/dsp/q6voice.h, ipc/apr.c,
++ * dsp/audio_notifier.c and dsp/audio_pdr.c. ACK service 9 is explicitly
++ * the ADSP MVM. The current board's documented audio router uses the
++ * avs/audio / msm/adsp/audio_pd lookup. The public q6voice.h declares
++ * a 31-byte NUL-terminated dedicated reply. No fallback version. Actual
++ * firmware token/response support still requires real-device validation.
++ */
++#include <linux/completion.h>
++#include <linux/device.h>
++#include <linux/errno.h>
++#include <linux/jiffies.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/soc/qcom/apr.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/unaligned.h>
++#include "q6dsp-errno.h"
++#include "flame-q6mvm-version.h"
++
++#define FLAME_CVD_GET 0x00011378U
++#define FLAME_CVD_RSP 0x00011379U
++#define FLAME_CVD_TIMEOUT_MS 300U
++
++struct flame_cvd_state {
++	struct apr_device *mvm;
++	u64 epoch;
++	u32 sequence;
++	u32 token;
++	bool pending;
++	int result;
++	char version[FLAME_CVD_VERSION_BYTES];
++};
++
++/* Static storage deliberately outlives a removed/rebound MVM child.
++ * Do not dereference a callback's child pointer or private drvdata after
++ * removal: compare its binding identity under the same reply lock.
++ * Requires the actual R7 APR dispatch lifetime and service-loss hook.
++ */
++static struct flame_cvd_state cvd;
++static DEFINE_MUTEX(cvd_query_lock);
++static DEFINE_SPINLOCK(cvd_state_lock);
++static DECLARE_COMPLETION(cvd_reply);
++
++static bool flame_cvd_binding(struct apr_device *mvm, struct device *router)
++{
++	const char *name, *path, *channel;
++	u32 domain;
++
++	if (!mvm || !router || mvm->dev.parent != router ||
++	    !mvm->dev.of_node || !router->of_node ||
++	    mvm->domain_id != APR_DOMAIN_ADSP ||
++	    mvm->svc_id != APR_SVC_ADSP_MVM ||
++	    mvm->svc.id != APR_SVC_ADSP_MVM ||
++	    !mvm->svc.pr || mvm->svc.pr != dev_get_drvdata(router) ||
++	    !of_device_is_compatible(mvm->dev.of_node,
++				     "qcom,q6mvm-version") ||
++	    !of_device_is_compatible(router->of_node, "qcom,apr-v2"))
++		return false;
++	if (of_property_read_u32(router->of_node, "qcom,domain", &domain) ||
++	    domain != APR_DOMAIN_ADSP ||
++	    of_property_read_string(router->of_node, "qcom,glink-channels",
++				    &channel) ||
++	    strcmp(channel, "apr_audio_svc") ||
++	    of_property_count_strings(mvm->dev.of_node,
++				      "qcom,protection-domain") != 2 ||
++	    of_property_read_string_index(mvm->dev.of_node,
++					  "qcom,protection-domain", 0, &name) ||
++	    of_property_read_string_index(mvm->dev.of_node,
++					  "qcom,protection-domain", 1, &path) ||
++	    strcmp(name, "avs/audio") || strcmp(path, "msm/adsp/audio_pd") ||
++	    !mvm->service_path || strcmp(mvm->service_path, path))
++		return false;
++	return true;
++}
++
++static int flame_cvd_dsp_errno(u32 status)
++{
++	switch (status) {
++	case ADSP_EBADPARAM:
++		return -EINVAL;
++	case ADSP_EUNSUPPORTED:
++	case ADSP_ENOTIMPL:
++		return -EOPNOTSUPP;
++	case ADSP_EVERSION:
++		return -EPROTONOSUPPORT;
++	case ADSP_ENOTREADY:
++		return -EAGAIN;
++	case ADSP_EBUSY:
++		return -EBUSY;
++	default:
++		return -EREMOTEIO;
++	}
++}
++
++/* Called only under cvd_state_lock for the one outstanding token. */
++static void flame_cvd_finish(int rc)
++{
++	cvd.result = rc;
++	cvd.pending = false;
++	if (rc)
++		memset(cvd.version, 0, sizeof(cvd.version));
++	complete(&cvd_reply);
++}
++
++/* Match the exact stock APR response envelope. EVENT and CMD_RSP are
++ * legitimate response types; a command is not a response. Neither APR
++ * extension headers nor other versions were declared for this GET. */
++static bool flame_cvd_reply_header(const struct apr_resp_pkt *r)
++{
++	u16 type = APR_HDR_FIELD_MT(r->hdr.hdr_field);
++
++	return (type == APR_MSG_TYPE_EVENT || type == APR_MSG_TYPE_CMD_RSP) &&
++	       r->hdr.hdr_field == APR_HDR_FIELD(type, APR_HDR_LEN(APR_HDR_SIZE),
++					       APR_PKT_VER) &&
++	       r->payload_size >= 0 &&
++	       r->payload_size <= FLAME_CVD_VERSION_BYTES &&
++	       r->hdr.pkt_size == APR_HDR_SIZE + r->payload_size;
++}
++
++static int flame_cvd_callback(struct apr_device *mvm, struct apr_resp_pkt *r)
++{
++	unsigned long flags;
++	const char *s, *nul;
++	size_t n, i;
++	u32 status;
++	int ret = 0;
++
++	if (!r)
++		return -EINVAL;
++	spin_lock_irqsave(&cvd_state_lock, flags);
++	if (!mvm || cvd.mvm != mvm || !cvd.pending ||
++	    r->hdr.token != cvd.token ||
++	    r->hdr.src_domain != APR_DOMAIN_ADSP ||
++	    r->hdr.dest_domain != APR_DOMAIN_APPS ||
++	    r->hdr.src_svc != APR_SVC_ADSP_MVM ||
++	    r->hdr.dest_svc != APR_SVC_ADSP_MVM ||
++	    r->hdr.src_port || r->hdr.dest_port)
++		goto out; /* unrelated or retired reply */
++
++	if (r->hdr.opcode != APR_BASIC_RSP_RESULT &&
++	    r->hdr.opcode != FLAME_CVD_RSP)
++		goto out;
++	if (!flame_cvd_reply_header(r)) {
++		ret = -EPROTO;
++		goto bad;
++	}
++	if (r->hdr.opcode == APR_BASIC_RSP_RESULT) {
++		if (!r->payload || r->payload_size != 8) {
++			ret = -EPROTO;
++			goto bad;
++		}
++		if (get_unaligned_le32(r->payload) != FLAME_CVD_GET)
++			goto out;
++		status = get_unaligned_le32((const u8 *)r->payload + 4);
++		/* A generic OK is not the dedicated version response. */
++		if (status) {
++			ret = flame_cvd_dsp_errno(status);
++			goto bad;
++		}
++		goto out;
++	}
++	if (!r->payload || r->payload_size < 2 ||
++	    r->payload_size > FLAME_CVD_VERSION_BYTES) {
++		ret = -EPROTO;
++		goto bad;
++	}
++	s = r->payload;
++	nul = memchr(s, '\0', r->payload_size);
++	if (!nul || nul == s) {
++		ret = -EPROTO;
++		goto bad;
++	}
++	n = nul - s;
++	for (i = 0; i < n; i++)
++		if ((u8)s[i] < 0x20 || (u8)s[i] > 0x7e) {
++			ret = -EPROTO;
++			goto bad;
++		}
++	memset(cvd.version, 0, sizeof(cvd.version));
++	memcpy(cvd.version, s, n);
++	flame_cvd_finish(0);
++	goto out;
++bad:
++	flame_cvd_finish(ret);
++out:
++	spin_unlock_irqrestore(&cvd_state_lock, flags);
++	return ret;
++}
++
++static int flame_cvd_probe(struct apr_device *mvm)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	if (!mvm || !flame_cvd_binding(mvm, mvm->dev.parent))
++		return -ENODEV;
++	spin_lock_irqsave(&cvd_state_lock, flags);
++	if (cvd.mvm)
++		ret = -EBUSY;
++	else if (cvd.epoch == U64_MAX)
++		ret = -EOVERFLOW;
++	else {
++		++cvd.epoch;
++		cvd.mvm = mvm;
++		cvd.pending = false;
++		cvd.result = -ENODATA;
++		memset(cvd.version, 0, sizeof(cvd.version));
++	}
++	spin_unlock_irqrestore(&cvd_state_lock, flags);
++	if (!ret)
++		dev_set_drvdata(&mvm->dev, &cvd);
++	return ret;
++}
++
++static void flame_cvd_service_lost(struct apr_device *mvm)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&cvd_state_lock, flags);
++	if (cvd.mvm == mvm) {
++		cvd.mvm = NULL;
++		if (cvd.pending)
++			flame_cvd_finish(-ENODEV);
++		else {
++			cvd.result = -ENODEV;
++			memset(cvd.version, 0, sizeof(cvd.version));
++		}
++	}
++	spin_unlock_irqrestore(&cvd_state_lock, flags);
++}
++
++static void flame_cvd_remove(struct apr_device *mvm)
++{
++	flame_cvd_service_lost(mvm);
++	dev_set_drvdata(&mvm->dev, NULL);
++}
++
++int flame_q6mvm_version_read(struct apr_device *mvm, struct device *router,
++			   struct flame_cvd_version *version)
++{
++	struct apr_pkt packet = {
++		.hdr = {
++			.hdr_field = APR_SEQ_CMD_HDR_FIELD,
++			.pkt_size = APR_HDR_SIZE,
++			/* Original CVD GET uses source index 0 and target port 0,
++			 * no created control session or voice service handle. */
++			.src_port = 0,
++			.dest_port = 0,
++			.opcode = FLAME_CVD_GET,
++		},
++	};
++	unsigned long flags, waited;
++	u64 epoch;
++	u32 token;
++	int ret;
++
++	if (!version)
++		return -EINVAL;
++	memset(version, 0, sizeof(*version));
++	if (!mvm || !router || mvm->dev.parent != router)
++		return -ENODEV;
++	mutex_lock(&cvd_query_lock);
++	/* Pin the current bound parent and child for normal send only. They
++	 * are unlocked before the wait, so PDR/remove can complete it. */
++	/* An ALSA read may hold the control semaphore; bus removal can
++	 * hold a device lock while waiting for that card to disconnect.
++	 * Never wait for device-core locks from here. */
++	if (!device_trylock(router)) {
++		ret = -EAGAIN;
++		goto out;
++	}
++	if (!device_trylock(&mvm->dev)) {
++		ret = -EAGAIN;
++		device_unlock(router);
++		goto out;
++	}
++	if (!router->driver ||
++	    mvm->dev.driver != &flame_q6mvm_version_driver.driver ||
++	    !flame_cvd_binding(mvm, router)) {
++		ret = -ENODEV;
++		goto unlock_devices;
++	}
++	spin_lock_irqsave(&cvd_state_lock, flags);
++	if (cvd.mvm != mvm || cvd.pending) {
++		ret = -ENODEV;
++		goto unlock_state;
++	}
++	if (cvd.sequence == U32_MAX) {
++		ret = -EOVERFLOW;
++		goto unlock_state;
++	}
++	token = ++cvd.sequence;
++	epoch = cvd.epoch;
++	reinit_completion(&cvd_reply);
++	/* Token is never reused, including across service reprobe. */
++	cvd.token = token;
++	cvd.result = -EINPROGRESS;
++	cvd.pending = true;
++	memset(cvd.version, 0, sizeof(cvd.version));
++	spin_unlock_irqrestore(&cvd_state_lock, flags);
++
++	packet.hdr.token = token;
++	ret = apr_send_pkt(mvm, &packet);
++	if (ret != APR_HDR_SIZE) {
++		if (ret >= 0)
++			ret = -EIO;
++		spin_lock_irqsave(&cvd_state_lock, flags);
++		if (cvd.mvm == mvm && cvd.epoch == epoch &&
++		    cvd.token == token) {
++			/* A failed local send cannot be converted to a success
++			 * by a callback racing that failure. */
++			cvd.pending = false;
++			cvd.result = ret;
++			memset(cvd.version, 0, sizeof(cvd.version));
++		}
++		spin_unlock_irqrestore(&cvd_state_lock, flags);
++		goto unlock_devices;
++	}
++	device_unlock(&mvm->dev);
++	device_unlock(router);
++
++	waited = wait_for_completion_timeout(&cvd_reply,
++					     msecs_to_jiffies(FLAME_CVD_TIMEOUT_MS));
++	spin_lock_irqsave(&cvd_state_lock, flags);
++	if (cvd.mvm != mvm || cvd.epoch != epoch || cvd.token != token)
++		ret = -ENODEV;
++	else if (!waited) {
++		cvd.pending = false;
++		cvd.result = -ETIMEDOUT;
++		memset(cvd.version, 0, sizeof(cvd.version));
++		ret = -ETIMEDOUT;
++	} else if (cvd.pending) {
++		cvd.pending = false;
++		cvd.result = -EPROTO;
++		memset(cvd.version, 0, sizeof(cvd.version));
++		ret = -EPROTO;
++	} else {
++		ret = cvd.result;
++		if (!ret) {
++			version->binding_epoch = epoch;
++			version->transaction = token;
++			memcpy(version->version, cvd.version,
++			       sizeof(version->version));
++		}
++	}
++	spin_unlock_irqrestore(&cvd_state_lock, flags);
++	goto out;
++
++unlock_state:
++	spin_unlock_irqrestore(&cvd_state_lock, flags);
++unlock_devices:
++	device_unlock(&mvm->dev);
++	device_unlock(router);
++out:
++	mutex_unlock(&cvd_query_lock);
++	return ret;
++}
++
++int flame_q6mvm_version_current(struct apr_device *mvm,
++				const struct flame_cvd_version *version)
++{
++	unsigned long flags;
++	int ret = -ESTALE;
++
++	if (!mvm || !version || !version->binding_epoch ||
++	    !version->transaction || !version->version[0])
++		return -EINVAL;
++	spin_lock_irqsave(&cvd_state_lock, flags);
++	if (cvd.mvm == mvm && cvd.epoch == version->binding_epoch &&
++	    cvd.token == version->transaction && !cvd.pending &&
++	    !cvd.result &&
++	    !memcmp(cvd.version, version->version, sizeof(cvd.version)))
++		ret = 0;
++	spin_unlock_irqrestore(&cvd_state_lock, flags);
++	return ret;
++}
++
++static const struct of_device_id flame_cvd_of_match[] = {
++	{ .compatible = "qcom,q6mvm-version" },
++	{}
++};
++
++/* Registration only in the explicit private CVD Kconfig option. */
++struct apr_driver flame_q6mvm_version_driver = {
++	.probe = flame_cvd_probe,
++	.remove = flame_cvd_remove,
++	.callback = flame_cvd_callback,
++	.service_lost = flame_cvd_service_lost,
++	.driver = {
++		.name = "q6mvm-version",
++		.of_match_table = flame_cvd_of_match,
++	},
++};
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-q6mvm-version.h
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef FLAME_Q6MVM_VERSION_H
++#define FLAME_Q6MVM_VERSION_H
++#include <linux/types.h>
++
++#define FLAME_CVD_VERSION_BYTES 31
++
++struct snd_soc_card;
++struct apr_driver;
++struct apr_device;
++struct device;
++
++/* Private kernel-only snapshot of a dedicated, matched actual MVM GET.
++ * No cached default, voice session, stream, buffer, or user operation.
++ */
++struct flame_cvd_version {
++	u64 binding_epoch;
++	u32 transaction;
++	char version[FLAME_CVD_VERSION_BYTES];
++};
++
++/* For explicit independent board/driver opt-in only. */
++extern struct apr_driver flame_q6mvm_version_driver;
++
++/* Caller holds real device references to MVM and its expected audio
++ * router. Neither device lock may be held by caller. Only a true dedicated
++ * response supplies a version. A new GET never reuses the old response.
++ */
++int flame_q6mvm_version_read(struct apr_device *mvm, struct device *router,
++			   struct flame_cvd_version *version);
++/* Recheck the exact current acknowledged service generation, e.g. before
++ * using this version for the real source HAL's normal profile selection.
++ * Cannot make the remote service ready or preserve a generation on SSR.
++ */
++int flame_q6mvm_add_card_control(struct snd_soc_card *card);
++
++int flame_q6mvm_version_current(struct apr_device *mvm,
++				const struct flame_cvd_version *version);
++#endif
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -14,6 +14,9 @@
+ #include <sound/jack.h>
+ #include <linux/input-event-codes.h>
+ #include "qdsp6/q6afe.h"
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_CVD_RESEARCH
++#include "qdsp6/flame-q6mvm-version.h"
++#endif
+ #include "common.h"
+ #include "usb_offload_utils.h"
+ #include "sdw.h"
+@@ -477,6 +480,14 @@
+ 			return dev_err_probe(card->dev, ret, "Cannot cap %s\n", names[i]);
+ 		control->vd[0].access &= ~SNDRV_CTL_ELEM_ACCESS_WRITE;
+ 	}
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_CVD_RESEARCH
++	/* Optional read-only discovery must not unwind the existing actual
++	 * card/protection graph. Native HAL requires the control and its
++	 * successful live response; absence will fail that HAL admission. */
++	ret = flame_q6mvm_add_card_control(card);
++	if (ret)
++		dev_warn(card->dev, "Flame CVD Version control unavailable err=%d\n", ret);
++#endif
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
+ 	{
+ 		struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);

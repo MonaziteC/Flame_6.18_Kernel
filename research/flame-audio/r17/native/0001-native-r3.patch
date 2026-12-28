@@ -1,0 +1,2290 @@
+--- a/hal/Android.bp
++++ b/hal/Android.bp
+@@ -24,6 +24,8 @@
+ 
+     srcs: [
+         "acdb.c",
++        "flame_native_sha256.c",
++        "flame_native_profile.c",
+         "audio_hw.c",
+         "audio_perf.cpp",
+         "platform_info.c",
+--- a/hal/acdb.c
++++ b/hal/acdb.c
+@@ -26,6 +26,8 @@
+ #include <log/log.h>
+ #include <cutils/list.h>
+ #include <time.h>
++#include "flame_native_contract.h"
++#include "flame_native_profile.h"
+ #include "acdb.h"
+ #include "platform_api.h"
+ #include "audio_extn.h"
+@@ -53,6 +55,7 @@
+               acdb_support);
+         return -EINVAL;
+     }
++    if (flame_native_name(mixer_get_name(mixer)) && mixer_ctl_get_value(ctl,0)!=(int)acdb_support) return -EIO;
+     return 0;
+ }
+ #else
+@@ -112,6 +115,7 @@
+        return result;
+     }
+ 
++    const bool native = flame_native_name(mixer_get_name(mixer));
+     my_data = calloc(1, sizeof(struct acdb_platform_data));
+     if (!my_data) {
+         ALOGE("failed to allocate acdb platform data");
+@@ -123,9 +127,21 @@
+     /* Get path for platorm_info_xml_path_name in vendor */
+     snprintf(platform_info_file, sizeof(platform_info_file),
+             "%s/%s", vendor_config_path, PLATFORM_INFO_XML_PATH_NAME);
+-    get_platform_file_for_device(mixer, platform_info_file);
++    if (native) {
++        result=flame_native_profile_files();
++        if(result){ALOGE("Flame stock speaker asset selection rejected: %d",result);goto cleanup;}
++        result=flame_native_mixer_abi(mixer);
++        if(result){ALOGE("Flame native mixer ABI rejected: %d",result);goto cleanup;}
++        result = audio_extn_utils_get_platform_info(mixer_get_name(mixer), platform_info_file);
++        if (result) goto cleanup;
++        result = platform_info_init(platform_info_file, my_data, ACDB_EXTN);
++        if (result) goto cleanup;
++        result = -ENODEV;
++    } else {
++        get_platform_file_for_device(mixer, platform_info_file);
+     /* Extract META KEY LIST INFO */
+-    platform_info_init(platform_info_file, my_data, ACDB_EXTN);
++        platform_info_init(platform_info_file, my_data, ACDB_EXTN);
++    }
+ 
+     my_data->acdb_handle = dlopen(LIB_ACDB_LOADER, RTLD_NOW);
+     if (my_data->acdb_handle == NULL) {
+@@ -175,6 +191,11 @@
+         mixer_ctl_update(ctl);
+ 
+         count = mixer_ctl_get_num_values(ctl);
++        if (native && (mixer_ctl_get_type(ctl) != MIXER_CTL_TYPE_BYTE ||
++                       count != FLAME_NATIVE_CVD_BYTES)) {
++            result = -EPROTO;
++            goto cleanup;
++        }
+         if (count > MAX_CVD_VERSION_STRING_SIZE)
+             count = MAX_CVD_VERSION_STRING_SIZE;
+ 
+@@ -185,6 +206,8 @@
+         }
+     }
+ 
++    if (native && (result = flame_native_cvd_validate(cvd_version, FLAME_NATIVE_CVD_BYTES)))
++        goto cleanup;
+     /* Get Sound card name */
+     snd_card_name = mixer_get_name(mixer);
+     snd_card_name = platform_get_snd_card_name_for_acdb_loader(snd_card_name);
+@@ -197,13 +220,33 @@
+     int key = 0;
+     struct listnode *node = NULL;
+     struct meta_key_list *key_info = NULL;
+-    static bool acdb_instance_id_support = false;
++    static bool legacy_instance_id_support;
++    bool native_instance_id_support = false;
++    bool *id_support = native ? &native_instance_id_support : &legacy_instance_id_support;
+ 
+     my_data->acdb_init_data.cvd_version = cvd_version;
+     my_data->acdb_init_data.snd_card_name = strdup(snd_card_name);
++    if (!my_data->acdb_init_data.snd_card_name) {
++        result = -ENOMEM;
++        goto cleanup;
++    }
+     my_data->acdb_init_data.meta_key_list = &my_data->acdb_meta_key_list;
+-    my_data->acdb_init_data.is_instance_id_supported = &acdb_instance_id_support;
+-
++    my_data->acdb_init_data.is_instance_id_supported = id_support;
++
++    if (native && !my_data->acdb_init_v4) {
++        result = -ENOSYS;
++        goto cleanup;
++    }
++    bool (*is_init)(void) = NULL;
++    acdb_deallocate_t native_dealloc = NULL;
++    bool native_acquired=false;
++    if (native) {
++        is_init = (bool(*)(void))dlsym(my_data->acdb_handle, "acdb_loader_is_initialized");
++        native_dealloc=(acdb_deallocate_t)dlsym(my_data->acdb_handle,"acdb_loader_deallocate_ACDB");
++        if (!is_init || !native_dealloc || is_init()) {
++            result=(!is_init||!native_dealloc)?-ENOSYS:-ESTALE;goto cleanup;
++        }
++    }
+     if (my_data->acdb_init_v4) {
+         result = my_data->acdb_init_v4(&my_data->acdb_init_data, ACDB_LOADER_INIT_V4);
+     } else if (my_data->acdb_init_v3) {
+@@ -218,8 +261,16 @@
+         result = my_data->acdb_init();
+     }
+     ALOGD("%s: ACDB Instance ID support after ACDB init:%d\n",
+-          __func__, acdb_instance_id_support);
+-    check_and_set_instance_id_support(mixer, acdb_instance_id_support);
++          __func__, *id_support);
++    if (native) {
++        native_acquired=!result && is_init();
++        if (!result && (!native_acquired || !*id_support)) result=-EPROTO;
++        if (!result)
++            result = check_and_set_instance_id_support(mixer, *id_support);
++        if (result && native_acquired) native_dealloc();
++    } else {
++        check_and_set_instance_id_support(mixer, *id_support);
++    }
+ 
+ cleanup:
+     if (NULL != my_data) {
+@@ -234,8 +285,10 @@
+             list_remove(node);
+             free(key_info);
+         }
++        free(my_data->acdb_init_data.snd_card_name);
+         free(my_data);
+     }
++    free((void *)snd_card_name);
+ 
+     if (cvd_version)
+         free(cvd_version);
+--- a/hal/audio_extn/Android.bp
++++ b/hal/audio_extn/Android.bp
+@@ -123,6 +123,16 @@
+     ],
+ }
+ 
++// Separate production target; never replace the generic/factory Cirrus library.
++cc_library_shared {
++    name: "libflamecirrusspkrprot",
++    defaults: ["qtiaudio_extn_defaults"],
++    vendor: true,
++    compile_multilib: "32",
++    srcs: ["flame_native_cirrus_playback.c"],
++    shared_libs: ["libaudioroute", "libtinyalsa", "libdl"],
++}
++
+ cc_library_shared {
+     name: "liba2dpoffload",
+     defaults: ["qtiaudio_extn_defaults"],
+--- a/hal/audio_extn/audio_extn.c
++++ b/hal/audio_extn/audio_extn.c
+@@ -52,6 +52,7 @@
+ #include "audio_extn.h"
+ #include "voice_extn.h"
+ #include "audio_defs.h"
++#include "flame_native_contract.h"
+ #include "platform.h"
+ #include "platform_api.h"
+ #include "edid.h"
+@@ -1827,13 +1828,20 @@
+ typedef int (*get_spkr_prot_snd_device_t)(snd_device_t);
+ static get_spkr_prot_snd_device_t get_spkr_prot_snd_device;
+ 
+-void spkr_prot_feature_init(bool is_feature_enabled)
++static bool spkr_prot_requested;
++static void spkr_prot_load_for_card(bool is_feature_enabled, bool native)
+ {
+     ALOGD("%s: Called with feature %s, vendor_enhanced_info 0x%x", __func__,
+             is_feature_enabled ? "Enabled" : "NOT Enabled", vendor_enhanced_info);
+     if (is_feature_enabled) {
+         // dlopen lib
+-        if ((vendor_enhanced_info & 0x3) == 0x0) // Pure AOSP
++        if (native) {
++#ifdef __LP64__
++            spkr_prot_lib_handle = dlopen("/vendor/lib64/libflamecirrusspkrprot.so", RTLD_NOW);
++#else
++            spkr_prot_lib_handle = dlopen("/vendor/lib/libflamecirrusspkrprot.so", RTLD_NOW);
++#endif
++        } else if ((vendor_enhanced_info & 0x3) == 0x0) // Pure AOSP
+             spkr_prot_lib_handle = dlopen(CIRRUS_SPKR_PROT_LIB_PATH, RTLD_NOW);
+         else
+             spkr_prot_lib_handle = dlopen(SPKR_PROT_LIB_PATH, RTLD_NOW);
+@@ -1909,6 +1917,16 @@
+ }
+ 
+ void audio_extn_spkr_prot_init(void *adev) {
++    struct audio_device *card = adev;
++    if (!card || !card->mixer)
++        return;
++    /* The feature property is not hardware identity. Open exactly one
++     * implementation, after the actual card is known; no stock fallback on Flame. */
++    if (spkr_prot_lib_handle) {
++        ALOGE("Refusing to reinitialize live speaker protection");
++        return;
++    }
++    spkr_prot_load_for_card(spkr_prot_requested, flame_native_name(mixer_get_name(card->mixer)));
+     if (spkr_prot_init != NULL) {
+         // init function pointers
+         spkr_prot_init_config_t spkr_prot_config_val;
+@@ -1942,7 +1960,8 @@
+ 
+     if (spkr_prot_deinit != NULL)
+         ret_val = spkr_prot_deinit();
+-
++    if (!ret_val)
++        spkr_prot_load_for_card(false, false);
+     return ret_val;
+ }
+ 
+@@ -6298,9 +6317,7 @@
+     anc_headset_feature_init(
+         property_get_bool("vendor.audio.feature.anc_headset.enable",
+                            false));
+-    spkr_prot_feature_init(
+-        property_get_bool("vendor.audio.feature.spkr_prot.enable",
+-                           false));
++    spkr_prot_requested = property_get_bool("vendor.audio.feature.spkr_prot.enable", false);
+     fm_feature_init(
+         property_get_bool("vendor.audio.feature.fm.enable",
+                            false));
+--- a/hal/audio_extn/audio_extn.h
++++ b/hal/audio_extn/audio_extn.h
+@@ -818,7 +818,7 @@
+                                   struct stream_app_type_cfg *app_type_cfg);
+ int audio_extn_utils_send_app_type_cfg(struct audio_device *adev,
+                                        struct audio_usecase *usecase);
+-void audio_extn_utils_send_audio_calibration(struct audio_device *adev,
++int audio_extn_utils_send_audio_calibration(struct audio_device *adev,
+                                              struct audio_usecase *usecase);
+ void audio_extn_utils_update_stream_app_type_cfg_for_usecase(
+                                   struct audio_device *adev,
+--- /dev/null
++++ b/hal/audio_extn/flame_native_cirrus_playback.c
+@@ -0,0 +1,1052 @@
++/*
++ * Copyright (C) 2017 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#define LOG_TAG "audio_hw_cirrus_playback"
++/*#define LOG_NDEBUG 0*/
++
++#include <errno.h>
++#include <math.h>
++#include <log/log.h>
++#include <fcntl.h>
++#include "../audio_hw.h"
++#include "platform.h"
++#include "platform_api.h"
++#include <sys/stat.h>
++#include <linux/types.h>
++#include <linux/ioctl.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <dlfcn.h>
++#include <math.h>
++#include <pthread.h>
++#include <time.h>
++#include <unistd.h>
++#include <cutils/properties.h>
++#include "audio_extn.h"
++
++/* This separately named Flame production module is not a factory-calibration
++ * build. Do not silently enable the old active calibration path. */
++#if defined(CIRRUS_FACTORY_CALIBRATION) || defined(ENABLE_CIRRUS_DETECTION)
++#error "This private module follows the stock read-only production ABI"
++#endif
++
++// - external function dependency -
++static fp_platform_get_snd_device_name_t fp_platform_get_snd_device_name;
++static fp_platform_get_pcm_device_id_t fp_platform_get_pcm_device_id;
++static fp_get_usecase_from_list_t fp_get_usecase_from_list;
++static fp_enable_disable_snd_device_t fp_disable_snd_device;
++static fp_enable_disable_snd_device_t  fp_enable_snd_device;
++static fp_enable_disable_audio_route_t fp_disable_audio_route;
++static fp_enable_disable_audio_route_t fp_enable_audio_route;
++static fp_audio_extn_get_snd_card_split_t fp_audio_extn_get_snd_card_split;
++
++struct cirrus_playback_session {
++    void *adev_handle;
++    pthread_mutex_t fb_prot_mutex;
++    pthread_t calibration_thread;
++#ifdef ENABLE_CIRRUS_DETECTION
++    pthread_t failure_detect_thread;
++#endif
++    struct pcm *pcm_rx;
++    struct pcm *pcm_tx;
++    volatile int32_t state;
++    bool mutex_initialized;
++    bool config_thread_started;
++    bool config_ready; /* local config load only, not physical DSP readiness */
++    snd_device_t protected_device;
++};
++
++enum cirrus_playback_state {
++    INIT = 0,
++    CALIBRATING = 1,
++    IDLE = 2,
++    PLAYBACK = 3,
++    OUTPUT_UNKNOWN = 4
++};
++
++struct crus_sp_ioctl_header {
++    uint32_t size;
++    uint32_t module_id;
++    uint32_t param_id;
++    uint32_t data_length;
++    void *data;
++};
++
++/* Payload struct for getting calibration result from DSP module */
++struct cirrus_cal_result_t {
++    int32_t status_l;
++    int32_t checksum_l;
++    int32_t z_l;
++    int32_t status_r;
++    int32_t checksum_r;
++    int32_t z_r;
++};
++
++/* Payload struct for setting the RX and TX use cases */
++struct crus_rx_run_case_ctrl_t {
++    int32_t value;
++    int32_t status_l;
++    int32_t checksum_l;
++    int32_t z_l;
++    int32_t status_r;
++    int32_t checksum_r;
++    int32_t z_r;
++};
++
++#define CRUS_SP_FILE "/dev/msm_cirrus_playback"
++#define CRUS_CAL_FILE "/persist/audio/audio.cal"
++#define CRUS_TX_CONF_FILE "vendor/firmware/crus_sp_config_%s_tx.bin"
++#define CRUS_RX_CONF_FILE "vendor/firmware/crus_sp_config_%s_rx.bin"
++#define CONFIG_FILE_SIZE 128
++
++#define CRUS_SP_USECASE_MIXER   "Cirrus SP Usecase"
++#define CRUS_SP_LOAD_CONF_MIXER "Cirrus SP Load Config"
++#define CRUS_SP_FAIL_DET_MIXER  "Cirrus SP Failure Detection"
++
++#define CIRRUS_SP 0x10027053
++
++#define CRUS_MODULE_ID_TX 0x00000002
++#define CRUS_MODULE_ID_RX 0x00000001
++
++#define CRUS_PARAM_RX_SET_USECASE 0x00A1AF02
++#define CRUS_PARAM_TX_SET_USECASE 0x00A1BF0A
++
++#define CRUS_PARAM_RX_SET_CALIB 0x00A1AF03
++#define CRUS_PARAM_TX_SET_CALIB 0x00A1BF03
++
++#define CRUS_PARAM_RX_SET_EXT_CONFIG 0x00A1AF05
++#define CRUS_PARAM_TX_SET_EXT_CONFIG 0x00A1BF08
++
++#define CRUS_PARAM_RX_GET_TEMP 0x00A1AF07
++#define CRUS_PARAM_TX_GET_TEMP_CAL 0x00A1BF06
++// variables based on CSPL tuning file, max parameter length is 96 integers (384 bytes)
++#define CRUS_PARAM_TEMP_MAX_LENGTH 384
++
++#define CRUS_AFE_PARAM_ID_ENABLE 0x00010203
++
++#define FAIL_DETECT_INIT_WAIT_US 500000
++#define FAIL_DETECT_LOOP_WAIT_US 300000
++
++#define CRUS_DEFAULT_CAL_L 0x2A11
++#define CRUS_DEFAULT_CAL_R 0x29CB
++
++#define CRUS_SP_IOCTL_MAGIC 'a'
++
++#define CRUS_SP_IOCTL_GET _IOWR(CRUS_SP_IOCTL_MAGIC, 219, void *)
++#define CRUS_SP_IOCTL_SET _IOWR(CRUS_SP_IOCTL_MAGIC, 220, void *)
++#define CRUS_SP_IOCTL_GET_CALIB _IOWR(CRUS_SP_IOCTL_MAGIC, 221, void *)
++#define CRUS_SP_IOCTL_SET_CALIB _IOWR(CRUS_SP_IOCTL_MAGIC, 222, void *)
++
++
++struct pcm_config pcm_config_cirrus_rx = {
++    .channels = 8,
++    .rate = 48000,
++    .period_size = 320,
++    .period_count = 4,
++    .format = PCM_FORMAT_S32_LE,
++    .start_threshold = 0,
++    .stop_threshold = INT_MAX,
++    .avail_min = 0,
++};
++
++struct pcm_config pcm_config_cirrus_tx = {
++    .channels = 2,
++    .rate = 48000,
++    .period_size = 320,
++    .period_count = 4,
++    .format = PCM_FORMAT_S16_LE,
++    .start_threshold = 0,
++    .stop_threshold = INT_MAX,
++    .avail_min = 0,
++};
++
++static struct cirrus_playback_session handle;
++
++#ifdef CIRRUS_FACTORY_CALIBRATION
++static void *audio_extn_cirrus_calibration_thread(void *arg);
++#else
++static int flame_cirrus_config_for_session(void);
++#endif
++
++#ifdef ENABLE_CIRRUS_DETECTION
++static void *audio_extn_cirrus_failure_detect_thread(void *arg);
++#endif
++
++void spkr_prot_init(void *adev, spkr_prot_init_config_t spkr_prot_init_config_val) {
++    ALOGI("%s: Initialize Cirrus Logic Playback module", __func__);
++
++    memset(&handle, 0, sizeof(handle));
++    if (!adev) {
++        ALOGE("%s: Invalid params", __func__);
++        return;
++    }
++
++    handle.adev_handle = adev;
++    handle.state = INIT;
++
++    // init function pointers
++    fp_platform_get_snd_device_name = spkr_prot_init_config_val.fp_platform_get_snd_device_name;
++    fp_platform_get_pcm_device_id = spkr_prot_init_config_val.fp_platform_get_pcm_device_id;
++    fp_get_usecase_from_list =  spkr_prot_init_config_val.fp_get_usecase_from_list;
++    fp_disable_snd_device = spkr_prot_init_config_val.fp_disable_snd_device;
++    fp_enable_snd_device = spkr_prot_init_config_val.fp_enable_snd_device;
++    fp_disable_audio_route = spkr_prot_init_config_val.fp_disable_audio_route;
++    fp_enable_audio_route = spkr_prot_init_config_val.fp_enable_audio_route;
++    fp_audio_extn_get_snd_card_split = spkr_prot_init_config_val.fp_audio_extn_get_snd_card_split;
++
++    if (pthread_mutex_init(&handle.fb_prot_mutex, NULL) != 0) {
++        handle.adev_handle = NULL;
++        ALOGE("%s: mutex initialization failed", __func__);
++        return;
++    }
++    handle.mutex_initialized = true;
++
++#ifdef CIRRUS_FACTORY_CALIBRATION
++    (void)pthread_create(&handle.calibration_thread,
++                (const pthread_attr_t *) NULL,
++                audio_extn_cirrus_calibration_thread, &handle);
++#else
++    /* Actual Native session must exist prior to the read-only factory
++     * calibration request. Do not spend the one-shot init on a boot race. */
++    handle.config_ready = false;
++    handle.state = IDLE;
++#endif
++}
++
++void spkr_prot_stop_processing(snd_device_t snd_device);
++
++int spkr_prot_deinit() {
++    ALOGV("%s: Entry", __func__);
++
++#ifdef ENABLE_CIRRUS_DETECTION
++    pthread_join(handle.failure_detect_thread, NULL);
++#endif
++    if (handle.config_thread_started) {
++        pthread_join(handle.calibration_thread, NULL);
++        handle.config_thread_started = false;
++    }
++    if (handle.mutex_initialized) {
++        spkr_prot_stop_processing(handle.protected_device);
++        pthread_mutex_lock(&handle.fb_prot_mutex);
++        if (handle.state == PLAYBACK || handle.state == OUTPUT_UNKNOWN ||
++            handle.pcm_tx) {
++            pthread_mutex_unlock(&handle.fb_prot_mutex);
++            /* Keep VI alive until a real output reset succeeds. The kernel
++             * owner must enforce mute on every teardown/failure independently. */
++            return -EBUSY;
++        }
++        pthread_mutex_unlock(&handle.fb_prot_mutex);
++        pthread_mutex_destroy(&handle.fb_prot_mutex);
++    }
++    handle.config_ready = false;
++    handle.config_thread_started = false;
++    handle.mutex_initialized = false;
++    handle.adev_handle = NULL;
++
++    ALOGV("%s: Exit", __func__);
++    return 0;
++}
++
++#ifdef CIRRUS_FACTORY_CALIBRATION
++static int audio_extn_cirrus_run_calibration() {
++    struct audio_device *adev = handle.adev_handle;
++    struct crus_sp_ioctl_header header;
++    struct cirrus_cal_result_t result;
++    struct mixer_ctl *ctl = NULL;
++    FILE *cal_file = NULL;
++    int ret = 0, dev_file = -1;
++    char *buffer = NULL;
++    uint32_t option = 1;
++
++    ALOGI("%s: Running speaker calibration", __func__);
++
++    dev_file = open(CRUS_SP_FILE, O_RDWR | O_NONBLOCK);
++    if (dev_file < 0) {
++        ALOGE("%s: Failed to open Cirrus Playback IOCTL (%d)",
++              __func__, dev_file);
++        ret = -EINVAL;
++        goto exit;
++    }
++
++    buffer = calloc(1, CRUS_PARAM_TEMP_MAX_LENGTH);
++    if (!buffer) {
++        ALOGE("%s: allocate memory failed", __func__);
++        ret = -ENOMEM;
++        goto exit;
++    }
++
++    cal_file = fopen(CRUS_CAL_FILE, "r");
++    if (cal_file) {
++        ret = fread(&result, sizeof(result), 1, cal_file);
++        if (ret != 1) {
++            ALOGE("%s: Cirrus SP calibration file cannot be read , read size: %lu file error: %d",
++                  __func__, (unsigned long)ret * sizeof(result), ferror(cal_file));
++            ret = -EINVAL;
++            fclose(cal_file);
++            goto exit;
++        }
++
++        fclose(cal_file);
++    } else {
++
++        ALOGV("%s: Calibrating...", __func__);
++
++        header.size = sizeof(header);
++        header.module_id = CRUS_MODULE_ID_RX;
++        header.param_id = CRUS_PARAM_RX_SET_CALIB;
++        header.data_length = sizeof(option);
++        header.data = &option;
++
++        ret = ioctl(dev_file, CRUS_SP_IOCTL_SET, &header);
++        if (ret < 0) {
++            ALOGE("%s: Cirrus SP calibration IOCTL failure (%d)",
++                  __func__, ret);
++            ret = -EINVAL;
++            goto exit;
++        }
++
++        header.size = sizeof(header);
++        header.module_id = CRUS_MODULE_ID_TX;
++        header.param_id = CRUS_PARAM_TX_SET_CALIB;
++        header.data_length = sizeof(option);
++        header.data = &option;
++
++        ret = ioctl(dev_file, CRUS_SP_IOCTL_SET, &header);
++        if (ret < 0) {
++            ALOGE("%s: Cirrus SP calibration IOCTL failure (%d)",
++                  __func__, ret);
++            ret = -EINVAL;
++            goto exit;
++        }
++
++        sleep(2);
++
++        header.size = sizeof(header);
++        header.module_id = CRUS_MODULE_ID_TX;
++        header.param_id = CRUS_PARAM_TX_GET_TEMP_CAL;
++        header.data_length = sizeof(result);
++        header.data = &result;
++
++        ret = ioctl(dev_file, CRUS_SP_IOCTL_GET, &header);
++        if (ret < 0) {
++            ALOGE("%s: Cirrus SP calibration IOCTL failure (%d)",
++                  __func__, ret);
++            ret = -EINVAL;
++            goto exit;
++        }
++
++        if (result.status_l != 1) {
++            ALOGE("%s: Left calibration failure. Please check speakers",
++                    __func__);
++            ret = -EINVAL;
++        }
++
++        if (result.status_r != 1) {
++            ALOGE("%s: Right calibration failure. Please check speakers",
++                    __func__);
++            ret = -EINVAL;
++        }
++
++        if (ret < 0)
++            goto exit;
++
++        cal_file = fopen(CRUS_CAL_FILE, "wb");
++        if (cal_file == NULL) {
++            ALOGE("%s: Cannot create Cirrus SP calibration file (%s)",
++                  __func__, strerror(errno));
++            ret = -EINVAL;
++            goto exit;
++        }
++
++        ret = fwrite(&result, sizeof(result), 1, cal_file);
++
++        if (ret != 1) {
++            ALOGE("%s: Unable to save Cirrus SP calibration data, write size %lu, file error %d",
++                  __func__, (unsigned long)ret * sizeof(result), ferror(cal_file));
++            fclose(cal_file);
++            ret = -EINVAL;
++            goto exit;
++        }
++
++        fclose(cal_file);
++
++        ALOGI("%s: Cirrus calibration file successfully written",
++              __func__);
++    }
++
++    header.size = sizeof(header);
++    header.module_id = CRUS_MODULE_ID_TX;
++    header.param_id = 0;
++    header.data_length = sizeof(result);
++    header.data = &result;
++
++    ret = ioctl(dev_file, CRUS_SP_IOCTL_SET_CALIB, &header);
++
++    if (ret < 0) {
++        ALOGE("%s: Cirrus SP calibration IOCTL failure (%d)", __func__, ret);
++        ret = -EINVAL;
++        goto exit;
++    }
++
++    ctl = mixer_get_ctl_by_name(adev->mixer,
++                    CRUS_SP_USECASE_MIXER);
++    if (!ctl) {
++        ALOGE("%s: Could not get ctl for mixer cmd - %s",
++             __func__, CRUS_SP_USECASE_MIXER);
++        ret = -EINVAL;
++        goto exit;
++    }
++
++    ret = mixer_ctl_set_value(ctl, 0, 0); // Set RX external firmware config
++    if (ret < 0) {
++        ALOGE("%s: set default usecase failed", __func__);
++        goto exit;
++    }
++
++    sleep(1);
++
++    header.size = sizeof(header);
++    header.module_id = CRUS_MODULE_ID_RX;
++    header.param_id = CRUS_PARAM_RX_GET_TEMP;
++    header.data_length = CRUS_PARAM_TEMP_MAX_LENGTH;
++    header.data = buffer;
++
++    ret = ioctl(dev_file, CRUS_SP_IOCTL_GET, &header);
++    if (ret < 0) {
++        ALOGE("%s: Cirrus SP temperature IOCTL failure (%d)", __func__, ret);
++        ret = -EINVAL;
++        goto exit;
++    }
++
++    ALOGI("%s: Cirrus SP successfully calibrated", __func__);
++
++exit:
++    if (dev_file >= 0)
++        close(dev_file);
++    free(buffer);
++    ALOGV("%s: Exit", __func__);
++
++    return ret;
++}
++
++static int audio_extn_cirrus_load_usecase_configs(void) {
++    struct audio_device *adev = handle.adev_handle;
++    struct mixer_ctl *ctl_uc = NULL, *ctl_config = NULL;
++    char *filename = NULL;
++    int ret = 0, default_uc = 0;
++    struct snd_card_split *snd_split_handle = NULL;
++
++    snd_split_handle = fp_audio_extn_get_snd_card_split();
++
++    ALOGI("%s: Loading usecase tuning configs", __func__);
++
++    ctl_uc = mixer_get_ctl_by_name(adev->mixer, CRUS_SP_USECASE_MIXER);
++    ctl_config = mixer_get_ctl_by_name(adev->mixer,
++                    CRUS_SP_LOAD_CONF_MIXER);
++    if (!ctl_uc || !ctl_config) {
++        ALOGE("%s: Could not get ctl for mixer commands", __func__);
++        ret = -EINVAL;
++        goto exit;
++    }
++
++    filename = calloc(1 , CONFIG_FILE_SIZE);
++    if (!filename) {
++        ALOGE("%s: allocate memory failed", __func__);
++        ret = -ENOMEM;
++        goto exit;
++    }
++
++    default_uc = mixer_ctl_get_value(ctl_uc, 0);
++
++    ret = mixer_ctl_set_value(ctl_uc, 0, default_uc);
++    if (ret < 0) {
++        ALOGE("%s set uscase %d failed", __func__, default_uc);
++        goto exit;
++    }
++
++    /* Load TX Tuning Config (if available) */
++    snprintf(filename, CONFIG_FILE_SIZE, CRUS_TX_CONF_FILE, snd_split_handle->form_factor);
++    if (access(filename, R_OK) == 0) {
++        ret = mixer_ctl_set_value(ctl_config, 0, 2);
++        if (ret < 0) {
++            ALOGE("%s set tx config failed", __func__);
++            goto exit;
++        }
++    } else {
++        ALOGE("%s: Tuning file not found (%s)", __func__,
++              filename);
++        ret = -EINVAL;
++        goto exit;
++    }
++    /* Load RX Tuning Config (if available) */
++    snprintf(filename, CONFIG_FILE_SIZE, CRUS_RX_CONF_FILE, snd_split_handle->form_factor);
++    if (access(filename, R_OK) == 0) {
++        ret = mixer_ctl_set_value(ctl_config, 0, 1);
++        if (ret < 0) {
++            ALOGE("%s set rx config failed", __func__);
++            goto exit;
++        }
++    } else {
++        ALOGE("%s: Tuning file not found (%s)", __func__,
++              filename);
++        ret = -EINVAL;
++        goto exit;
++    }
++
++    ALOGI("%s: Cirrus SP loaded available usecase configs", __func__);
++exit:
++    free(filename);
++    ALOGI("%s: Exit", __func__);
++
++    return ret;
++}
++
++static void *audio_extn_cirrus_calibration_thread(void *arg) {
++    struct audio_device *adev = handle.adev_handle;
++    struct audio_usecase *uc_info_rx = NULL;
++    int ret = 0;
++    int32_t pcm_dev_rx_id, prev_state;
++    uint32_t retries = 5;
++
++    ALOGI("%s: PCM Stream thread", __func__);
++
++    while (!adev->platform && retries) {
++        sleep(1);
++        ALOGI("%s: Waiting...", __func__);
++        retries--;
++    }
++
++    prev_state = handle.state;
++    handle.state = CALIBRATING;
++
++    uc_info_rx = (struct audio_usecase *)calloc(1, sizeof(struct audio_usecase));
++    if (!uc_info_rx) {
++        ALOGE("%s: rx usecase can not be found", __func__);
++        goto exit;
++    }
++    pthread_mutex_lock(&adev->lock);
++
++    uc_info_rx->id = USECASE_AUDIO_PLAYBACK_DEEP_BUFFER;
++    uc_info_rx->type = PCM_PLAYBACK;
++    uc_info_rx->in_snd_device = SND_DEVICE_NONE;
++    uc_info_rx->stream.out = adev->primary_output;
++    uc_info_rx->out_snd_device = SND_DEVICE_OUT_SPEAKER;
++    list_init(&uc_info_rx->device_list);
++    list_add_tail(&adev->usecase_list, &uc_info_rx->list);
++
++    fp_enable_snd_device(adev, SND_DEVICE_OUT_SPEAKER);
++    fp_enable_audio_route(adev, uc_info_rx);
++    pcm_dev_rx_id = fp_platform_get_pcm_device_id(uc_info_rx->id, PCM_PLAYBACK);
++
++    if (pcm_dev_rx_id < 0) {
++        ALOGE("%s: Invalid pcm device for usecase (%d)",
++              __func__, uc_info_rx->id);
++        pthread_mutex_unlock(&adev->lock);
++        goto exit;
++    }
++
++    handle.pcm_rx = pcm_open(adev->snd_card, pcm_dev_rx_id,
++                PCM_OUT, &pcm_config_cirrus_rx);
++
++    if (handle.pcm_rx && !pcm_is_ready(handle.pcm_rx)) {
++        ALOGE("%s: PCM device not ready: %s", __func__,
++              pcm_get_error(handle.pcm_rx));
++        pthread_mutex_unlock(&adev->lock);
++        goto close_stream;
++    }
++
++    if (pcm_start(handle.pcm_rx) < 0) {
++        ALOGE("%s: pcm start for RX failed; error = %s", __func__,
++              pcm_get_error(handle.pcm_rx));
++        pthread_mutex_unlock(&adev->lock);
++        goto close_stream;
++    }
++    pthread_mutex_unlock(&adev->lock);
++    ALOGI("%s: PCM thread streaming", __func__);
++
++    ret = audio_extn_cirrus_run_calibration();
++    ALOGE_IF(ret < 0, "%s: Calibration procedure failed (%d)", __func__, ret);
++
++    ret = audio_extn_cirrus_load_usecase_configs();
++    ALOGE_IF(ret < 0, "%s: Set tuning configs failed (%d)", __func__, ret);
++
++close_stream:
++    pthread_mutex_lock(&adev->lock);
++    if (handle.pcm_rx) {
++        ALOGI("%s: pcm_rx_close", __func__);
++        pcm_close(handle.pcm_rx);
++        handle.pcm_rx = NULL;
++    }
++
++    fp_disable_audio_route(adev, uc_info_rx);
++    fp_disable_snd_device(adev, SND_DEVICE_OUT_SPEAKER);
++    list_remove(&uc_info_rx->list);
++    free(uc_info_rx);
++    pthread_mutex_unlock(&adev->lock);
++exit:
++    handle.state = (prev_state == PLAYBACK) ? PLAYBACK : IDLE;
++
++#ifdef ENABLE_CIRRUS_DETECTION
++    if (handle.state == PLAYBACK)
++        (void)pthread_create(&handle.failure_detect_thread,
++                    (const pthread_attr_t *) NULL,
++                    audio_extn_cirrus_failure_detect_thread,
++                    &handle);
++#endif
++
++    ALOGV("%s: Exit", __func__);
++
++    pthread_exit(0);
++    return NULL;
++}
++
++#else
++static int flame_set_enum(struct mixer *m,const char *name,const char *v)
++{
++    struct mixer_ctl *c=mixer_get_ctl_by_name(m,name);
++    if (!c || mixer_ctl_get_type(c)!=MIXER_CTL_TYPE_ENUM) return -ENODEV;
++    int r=mixer_ctl_set_enum_by_string(c,v);
++    return r>0?-EIO:r;
++}
++static int flame_cirrus_config_for_session(void) {
++    struct audio_device *adev = handle.adev_handle;
++    struct crus_sp_ioctl_header header;
++    struct cirrus_cal_result_t result;
++    _Static_assert(sizeof(struct cirrus_cal_result_t)==24,"stock production calibration ABI");
++    FILE *cal_file = NULL;
++    int ret = 0, dev_file = -1;
++
++    ALOGI("%s: ++", __func__);
++
++    memset(&result, 0, sizeof(result));
++
++    /* Requests select the reviewed normal pair; not DSP ACKs. */
++    ret=flame_set_enum(adev->mixer,"Cirrus SP FBPort","TERT_TDM_RX_0");
++    if(ret) goto exit;
++    ret=flame_set_enum(adev->mixer,"Cirrus SP","Config SP Enable");
++    if(ret) goto exit;
++    ret=flame_set_enum(adev->mixer,"Cirrus SP Usecase","Playback");
++    if(ret) goto exit;
++    dev_file = open(CRUS_SP_FILE, O_RDWR | O_NONBLOCK);
++    if (dev_file < 0) {
++        ret = -errno;
++        ALOGE("%s: Failed to open Cirrus Playback IOCTL (%d)", __func__, ret);
++        goto exit;
++    }
++
++    /* Read-only original per-device calibration. No zero/default substitute. */
++    cal_file = fopen(CRUS_CAL_FILE, "r");
++    if (!cal_file) {
++        ret = -errno;
++        ALOGE("%s: original Cirrus calibration unavailable: %d", __func__, ret);
++        goto exit;
++    }
++    if (fread(&result, sizeof(result), 1, cal_file) != 1 || fgetc(cal_file)!=EOF || ferror(cal_file)) {
++        ALOGE("%s: original Cirrus calibration incomplete", __func__);
++        ret = -EINVAL;
++        goto exit;
++    }
++
++    header.size = sizeof(header);
++    header.module_id = CRUS_MODULE_ID_TX;
++    header.param_id = 0;
++    header.data_length = sizeof(result);
++    header.data = &result;
++
++    ret = ioctl(dev_file, CRUS_SP_IOCTL_SET_CALIB, &header);
++
++    if (ret != 0) {
++        ret = ret < 0 ? -errno : -EIO;
++        ALOGE("%s: Cirrus SP calibration IOCTL failure", __func__);
++        goto exit;
++    }
++
++    ret=flame_set_enum(adev->mixer,CRUS_SP_LOAD_CONF_MIXER,"Load TX");
++    if(!ret) ret=flame_set_enum(adev->mixer,CRUS_SP_LOAD_CONF_MIXER,"Load RX");
++    if(!ret) ret=flame_set_enum(adev->mixer,CRUS_SP_LOAD_CONF_MIXER,"Idle");
++
++exit:
++    if (dev_file >= 0)
++        close(dev_file);
++    if (cal_file)
++        fclose(cal_file);
++
++    volatile unsigned char *clear=(volatile unsigned char *)&result;
++    for (size_t j=0;j<sizeof(result);j++)clear[j]=0;
++    return ret;
++}
++#endif
++
++#ifdef ENABLE_CIRRUS_DETECTION
++void *audio_extn_cirrus_failure_detect_thread(void *arg) {
++    struct audio_device *adev = handle.adev_handle;
++    struct crus_sp_ioctl_header header;
++    struct mixer_ctl *ctl = NULL;
++    const int32_t r_scale_factor = 100000000;
++    const int32_t t_scale_factor = 100000;
++    const int32_t r_err_range = 70000000;
++    const int32_t t_err_range = 210000;
++    const int32_t amp_factor = 71498;
++    const int32_t material = 250;
++    int32_t *buffer = NULL;
++    int ret = 0, dev_file = -1, out_cal0 = 0, out_cal1 = 0;
++    int rL = 0, rR = 0, zL = 0, zR = 0, tL = 0, tR = 0;
++    int rdL = 0, rdR = 0, tdL = 0, tdR = 0, ambL = 0, ambR = 0;
++    bool left_cal_done = false, right_cal_done = false;
++    bool det_en = false;
++
++    ALOGI("%s: Entry", __func__);
++
++    ctl = mixer_get_ctl_by_name(adev->mixer, CRUS_SP_FAIL_DET_MIXER);
++    det_en = mixer_ctl_get_value(ctl, 0);
++
++    if (!det_en)
++        goto exit;
++
++    dev_file = open(CRUS_SP_FILE, O_RDWR | O_NONBLOCK);
++    if (dev_file < 0) {
++        ALOGE("%s: Failed to open Cirrus Playback IOCTL (%d)",
++                __func__, dev_file);
++        goto exit;
++    }
++
++    buffer = calloc(1, CRUS_PARAM_TEMP_MAX_LENGTH);
++    if (!buffer) {
++        ALOGE("%s: allocate memory failed", __func__);
++        goto exit;
++    }
++
++    header.size = sizeof(header);
++    header.module_id = CRUS_MODULE_ID_RX;
++    header.param_id = CRUS_PARAM_RX_GET_TEMP;
++    header.data_length = CRUS_PARAM_TEMP_MAX_LENGTH;
++    header.data = buffer;
++
++    usleep(FAIL_DETECT_INIT_WAIT_US);
++
++    pthread_mutex_lock(&handle.fb_prot_mutex);
++    ret = ioctl(dev_file, CRUS_SP_IOCTL_GET, &header);
++    pthread_mutex_unlock(&handle.fb_prot_mutex);
++    if (ret < 0) {
++        ALOGE("%s: Cirrus SP IOCTL failure (%d)",
++               __func__, ret);
++        goto exit;
++    }
++
++    zL = buffer[2] * amp_factor;
++    zR = buffer[4] * amp_factor;
++
++    ambL = buffer[10];
++    ambR = buffer[6];
++
++    out_cal0 = buffer[12];
++    out_cal1 = buffer[13];
++
++    left_cal_done = (out_cal0 == 2) && (out_cal1 == 2) &&
++                    (buffer[2] != CRUS_DEFAULT_CAL_L);
++
++    out_cal0 = buffer[14];
++    out_cal1 = buffer[15];
++
++    right_cal_done = (out_cal0 == 2) && (out_cal1 == 2) &&
++                     (buffer[4] != CRUS_DEFAULT_CAL_R);
++
++    if (left_cal_done) {
++        ALOGI("%s: L Speaker Impedance: %d.%08d ohms", __func__,
++              zL / r_scale_factor, abs(zL) % r_scale_factor);
++        ALOGI("%s: L Calibration Temperature: %d C", __func__, ambL);
++    } else
++        ALOGE("%s: Left speaker uncalibrated", __func__);
++
++    if (right_cal_done) {
++        ALOGI("%s: R Speaker Impedance: %d.%08d ohms", __func__,
++               zR / r_scale_factor, abs(zR) % r_scale_factor);
++        ALOGI("%s: R Calibration Temperature: %d C", __func__, ambR);
++    } else
++        ALOGE("%s: Right speaker uncalibrated", __func__);
++
++    if (!left_cal_done && !right_cal_done)
++        goto exit;
++
++    ALOGI("%s: Monitoring speaker impedance & temperature...", __func__);
++
++    while ((handle.state == PLAYBACK) && det_en) {
++        pthread_mutex_lock(&handle.fb_prot_mutex);
++        ret = ioctl(dev_file, CRUS_SP_IOCTL_GET, &header);
++        pthread_mutex_unlock(&handle.fb_prot_mutex);
++        if (ret < 0) {
++            ALOGE("%s: Cirrus SP IOCTL failure (%d)",
++                  __func__, ret);
++            goto loop;
++        }
++
++        rL = buffer[3];
++        rR = buffer[1];
++
++        zL = buffer[2];
++        zR = buffer[4];
++
++        if ((zL == 0) || (zR == 0))
++            goto loop;
++
++        tdL = (material * t_scale_factor * (rL-zL) / zL);
++        tdR = (material * t_scale_factor * (rR-zR) / zR);
++
++        rL *= amp_factor;
++        rR *= amp_factor;
++
++        zL *= amp_factor;
++        zR *= amp_factor;
++
++        tL = tdL + (ambL * t_scale_factor);
++        tR = tdR + (ambR * t_scale_factor);
++
++        rdL = abs(zL - rL);
++        rdR = abs(zR - rR);
++
++        if (left_cal_done && (rL != 0) && (rdL > r_err_range))
++            ALOGI("%s: Left speaker impedance out of range (%d.%08d ohms)",
++                  __func__, rL / r_scale_factor,
++                  abs(rL % r_scale_factor));
++
++        if (right_cal_done && (rR != 0) && (rdR > r_err_range))
++            ALOGI("%s: Right speaker impedance out of range (%d.%08d ohms)",
++                  __func__, rR / r_scale_factor,
++                  abs(rR % r_scale_factor));
++
++        if (left_cal_done && (rL != 0) && (tdL > t_err_range))
++            ALOGI("%s: Left speaker temperature out of range (%d.%05d C)",
++                  __func__, tL / t_scale_factor,
++                  abs(tL % t_scale_factor));
++
++        if (right_cal_done && (rR != 0) && (tdR > t_err_range))
++            ALOGI("%s: Right speaker temperature out of range (%d.%05d C)",
++                  __func__, tR / t_scale_factor,
++                  abs(tR % t_scale_factor));
++
++loop:
++        det_en = mixer_ctl_get_value(ctl, 0);
++        usleep(FAIL_DETECT_LOOP_WAIT_US);
++    }
++
++exit:
++    if (dev_file >= 0)
++        close(dev_file);
++    free(buffer);
++    ALOGI("%s: Exit ", __func__);
++
++    pthread_exit(0);
++    return NULL;
++}
++#endif
++
++/*
++ * Private native route currently covers the independently verified physical
++ * Flame speaker (not stock IAXXX, not voice/USB/etc). Kernel ownership and
++ * physical feedback safety remain required: successful FE start is only
++ * transport success, never proof of VMON/IMON or permission to unmute amps.
++ */
++int get_spkr_prot_snd_device(snd_device_t snd_device);
++
++int spkr_prot_start_processing(snd_device_t snd_device) {
++    struct audio_usecase *uc_info_tx = NULL;
++    struct audio_device *adev = handle.adev_handle;
++    const char *protected_path;
++    int pcm_dev_tx_id, ret = -EINVAL;
++    bool listed = false, vi_device_enabled = false, vi_route_enabled = false;
++    bool output_path_attempted = false;
++
++    if (!adev || !handle.mutex_initialized)
++        return -ENODEV;
++    if (snd_device != SND_DEVICE_OUT_SPEAKER)
++        return -EOPNOTSUPP; /* only the actual reviewed native playback route */
++    if (!fp_platform_get_snd_device_name || !fp_platform_get_pcm_device_id ||
++        !fp_enable_snd_device || !fp_disable_snd_device ||
++        !fp_enable_audio_route || !fp_disable_audio_route ||
++        !fp_get_usecase_from_list || !adev->audio_route)
++        return -ENODEV;
++
++    pthread_mutex_lock(&handle.fb_prot_mutex);
++    if (handle.state == PLAYBACK || handle.state == OUTPUT_UNKNOWN ||
++        handle.pcm_tx) {
++        ret = -EBUSY;
++        goto exit;
++    }
++    protected_path = fp_platform_get_snd_device_name(
++        get_spkr_prot_snd_device(snd_device));
++    if (!protected_path || !protected_path[0] ||
++        audio_route_supports_path(adev->audio_route, protected_path) != 0) {
++        ret = -ENODEV;
++        goto exit;
++    }
++
++    pcm_dev_tx_id = fp_platform_get_pcm_device_id(USECASE_AUDIO_SPKR_CALIB_TX,
++                                                 PCM_CAPTURE);
++    if (pcm_dev_tx_id != 42) {
++        ALOGE("%s: native Flame requires its actual VI PCM42", __func__);
++        ret = -ENODEV;
++        goto exit;
++    }
++
++    /* Evaluate once per real activation with the current owner alive, not
++     * once on a boot thread or using stale successful data across SSR. */
++    handle.config_ready = false;
++    ret=flame_cirrus_config_for_session();
++    if(ret) goto exit;
++    handle.config_ready = true;
++    uc_info_tx = calloc(1, sizeof(*uc_info_tx));
++    if (!uc_info_tx) {
++        ret = -ENOMEM;
++        goto exit;
++    }
++    uc_info_tx->id = USECASE_AUDIO_SPKR_CALIB_TX;
++    uc_info_tx->type = PCM_CAPTURE;
++    uc_info_tx->in_snd_device = SND_DEVICE_IN_CAPTURE_VI_FEEDBACK;
++    uc_info_tx->out_snd_device = SND_DEVICE_NONE;
++    list_init(&uc_info_tx->device_list);
++    list_add_tail(&adev->usecase_list, &uc_info_tx->list);
++    listed = true;
++
++    ret = fp_enable_snd_device(adev, SND_DEVICE_IN_CAPTURE_VI_FEEDBACK);
++    if (ret)
++        goto cleanup;
++    vi_device_enabled = true;
++    ret = fp_enable_audio_route(adev, uc_info_tx);
++    if (ret)
++        goto cleanup;
++    vi_route_enabled = true;
++
++    handle.pcm_tx = pcm_open(adev->snd_card, pcm_dev_tx_id, PCM_IN,
++                             &pcm_config_cirrus_tx);
++    if (!handle.pcm_tx || !pcm_is_ready(handle.pcm_tx)) {
++        ALOGE("%s: VI PCM device not ready", __func__);
++        ret = -EIO;
++        goto cleanup;
++    }
++
++    ret = pcm_start(handle.pcm_tx);
++    if (ret != 0)
++        goto cleanup;
++
++    /*
++     * The independently integrated kernel protection gate must still enforce
++     * genuine calibration/config generation, true live feedback and mute
++     * ordering before output can become audible. Never use the plain speaker
++     * high-gain route, even if that route happens to exist.
++     */
++    output_path_attempted = true;
++    ret = audio_route_apply_and_update_path(adev->audio_route, protected_path);
++    if (ret != 0)
++        goto cleanup;
++
++    handle.protected_device = get_spkr_prot_snd_device(snd_device);
++    handle.state = PLAYBACK;
++    ret = 0;
++    goto exit;
++
++cleanup:
++    /* If an output update was attempted, undo it while feedback is live. */
++    if (output_path_attempted &&
++        audio_route_reset_and_update_path(adev->audio_route, protected_path) != 0) {
++        ALOGE("%s: protected output reset failed; retaining VI", __func__);
++        handle.protected_device = get_spkr_prot_snd_device(snd_device);
++        handle.state = OUTPUT_UNKNOWN;
++        handle.config_ready = false;
++        if (ret >= 0)
++            ret = -EIO;
++        goto exit;
++    }
++    if (handle.pcm_tx) {
++        pcm_close(handle.pcm_tx);
++        handle.pcm_tx = NULL;
++    }
++    if (vi_route_enabled)
++        fp_disable_audio_route(adev, uc_info_tx);
++    if (vi_device_enabled)
++        fp_disable_snd_device(adev, SND_DEVICE_IN_CAPTURE_VI_FEEDBACK);
++    if (listed)
++        list_remove(&uc_info_tx->list);
++    free(uc_info_tx);
++    handle.state = IDLE;
++    if (ret >= 0)
++        ret = -EIO;
++exit:
++    pthread_mutex_unlock(&handle.fb_prot_mutex);
++    return ret;
++}
++
++void spkr_prot_stop_processing(__unused snd_device_t snd_device) {
++    struct audio_usecase *uc_info_tx;
++    struct audio_device *adev = handle.adev_handle;
++    const char *protected_path;
++
++    if (!adev || !handle.mutex_initialized)
++        return;
++    pthread_mutex_lock(&handle.fb_prot_mutex);
++    if (handle.state != PLAYBACK && handle.state != OUTPUT_UNKNOWN) {
++        pthread_mutex_unlock(&handle.fb_prot_mutex);
++        return;
++    }
++
++    /* Commit the real protected output reset before removing VI feedback. */
++    protected_path = fp_platform_get_snd_device_name(handle.protected_device);
++    if (!protected_path ||
++        audio_route_reset_and_update_path(adev->audio_route, protected_path) != 0) {
++        ALOGE("%s: real protected output reset failed; retaining VI", __func__);
++        handle.state = OUTPUT_UNKNOWN;
++        handle.config_ready = false;
++        pthread_mutex_unlock(&handle.fb_prot_mutex);
++        return;
++    }
++    uc_info_tx = fp_get_usecase_from_list(adev, USECASE_AUDIO_SPKR_CALIB_TX);
++    if (handle.pcm_tx) {
++        pcm_close(handle.pcm_tx);
++        handle.pcm_tx = NULL;
++    }
++    if (uc_info_tx) {
++        fp_disable_audio_route(adev, uc_info_tx);
++        fp_disable_snd_device(adev, SND_DEVICE_IN_CAPTURE_VI_FEEDBACK);
++        list_remove(&uc_info_tx->list);
++        free(uc_info_tx);
++    }
++    handle.state = IDLE;
++    handle.protected_device = SND_DEVICE_NONE;
++    pthread_mutex_unlock(&handle.fb_prot_mutex);
++}
++
++bool spkr_prot_is_enabled(void) {
++    struct audio_device *adev = handle.adev_handle;
++    const char *card = (adev && adev->mixer) ? mixer_get_name(adev->mixer) : NULL;
++    return handle.mutex_initialized && card && !strcmp(card, "Google-Pixel-4");
++}
++
++int get_spkr_prot_snd_device(snd_device_t snd_device) {
++    switch(snd_device) {
++    case SND_DEVICE_OUT_SPEAKER:
++    case SND_DEVICE_OUT_SPEAKER_REVERSE:
++        return SND_DEVICE_OUT_SPEAKER_PROTECTED;
++    case SND_DEVICE_OUT_SPEAKER_SAFE:
++        return SND_DEVICE_OUT_SPEAKER_SAFE;
++    case SND_DEVICE_OUT_VOICE_SPEAKER:
++        return SND_DEVICE_OUT_VOICE_SPEAKER_PROTECTED;
++    default:
++        return snd_device;
++    }
++}
++
++void spkr_prot_calib_cancel(__unused void *adev) {
++    // FIXME: wait or cancel audio_extn_cirrus_run_calibration
++}
+--- a/hal/audio_extn/utils.c
++++ b/hal/audio_extn/utils.c
+@@ -38,6 +38,7 @@
+ #include "platform_api.h"
+ #include "audio_extn.h"
+ #include "voice_extn.h"
++#include "flame_native_contract.h"
+ #include "voice.h"
+ #include <sound/compress_params.h>
+ #include <sound/compress_offload.h>
+@@ -1214,6 +1215,14 @@
+             }
+             sample_rate = usecase->stream.in->app_type_cfg.sample_rate;
+         } else if (usecase->id == USECASE_AUDIO_SPKR_CALIB_TX) {
++            /* Native PCM42 is a fixed 48-kHz FE (also verified in the
++             * machine driver). Stock CAF's absent-property legacy 8 kHz
++             * fallback belongs to other hardware, not this real VI path. */
++            if (adev->mixer && flame_native_name(mixer_get_name(adev->mixer)) &&
++                snd_device==SND_DEVICE_IN_CAPTURE_VI_FEEDBACK) {
++                int n=property_get("vendor.audio.spkr_prot.tx.sampling_rate",value,"");
++                return !n || !strcmp(value,"48000") ? 48000 : -EPROTO;
++            }
+             if ((property_get("vendor.audio.spkr_prot.tx.sampling_rate", value, NULL) > 0))
+                 sample_rate = atoi(value);
+             else
+@@ -1850,26 +1859,27 @@
+ }
+ #endif
+ 
+-void audio_extn_utils_send_audio_calibration(struct audio_device *adev,
++int audio_extn_utils_send_audio_calibration(struct audio_device *adev,
+                                              struct audio_usecase *usecase)
+ {
+     int type = usecase->type;
+ 
+     if (type == PCM_PLAYBACK && usecase->stream.out != NULL) {
+-        platform_send_audio_calibration(adev->platform, usecase,
++        return platform_send_audio_calibration(adev->platform, usecase,
+                          usecase->stream.out->app_type_cfg.app_type);
+     } else if (type == PCM_CAPTURE && usecase->stream.in != NULL) {
+-        platform_send_audio_calibration(adev->platform, usecase,
++        return platform_send_audio_calibration(adev->platform, usecase,
+                          usecase->stream.in->app_type_cfg.app_type);
+     } else if ((type == PCM_HFP_CALL) || (type == PCM_CAPTURE) ||
+                (type == TRANSCODE_LOOPBACK_RX && usecase->stream.inout != NULL)) {
+-        platform_send_audio_calibration(adev->platform, usecase,
++        return platform_send_audio_calibration(adev->platform, usecase,
+                          platform_get_default_app_type_v2(adev->platform, usecase->type));
+     } else {
+         /* No need to send audio calibration for voice and voip call usecases */
+         if ((type != VOICE_CALL) && (type != VOIP_CALL))
+             ALOGW("%s: No audio calibration for usecase type = %d",  __func__, type);
+     }
++    return 0;
+ }
+ 
+ // Base64 Encode and Decode
+@@ -2645,6 +2655,10 @@
+         return -1;
+     }
+ 
++    if (flame_native_name(snd_card_name)) {
++        strlcpy(platform_info_file, "/vendor/etc/" FLAME_NATIVE_PLATFORM, MIXER_PATH_MAX_LENGTH);
++        return access(platform_info_file,R_OK)==0 ? 0 : -errno;
++    }
+     struct snd_card_split *snd_split_handle = NULL;
+     int ret = 0;
+     audio_extn_set_snd_card_split(snd_card_name);
+--- a/hal/audio_hw.c
++++ b/hal/audio_hw.c
+@@ -76,6 +76,7 @@
+ #include <audio_utils/format.h>
+ #include "audio_hw.h"
+ #include "audio_perf.h"
++#include "flame_native_contract.h"
+ #include "platform_api.h"
+ #include <platform.h>
+ #include "audio_extn.h"
+@@ -1167,8 +1168,9 @@
+     return ioctl(pcm_fd, request, arg);
+ }
+ 
+-int enable_audio_route(struct audio_device *adev,
+-                       struct audio_usecase *usecase)
++static int enable_audio_route_impl(struct audio_device *adev,
++                                   struct audio_usecase *usecase,
++                                   bool native_rx_cal_already_submitted)
+ {
+     snd_device_t snd_device;
+     char mixer_path[MIXER_PATH_MAX_LENGTH];
+@@ -1234,7 +1236,14 @@
+     audio_extn_utils_send_app_type_cfg(adev, usecase);
+     if (audio_extn_is_maxx_audio_enabled())
+         audio_extn_ma_set_device(usecase);
+-    audio_extn_utils_send_audio_calibration(adev, usecase);
++    const bool native = adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
++    if (!native_rx_cal_already_submitted)
++        ret = audio_extn_utils_send_audio_calibration(adev, usecase);
++    if (native && ret) {
++        audio_extn_sound_trigger_update_stream_status(usecase, ST_EVENT_STREAM_FREE);
++        audio_extn_listen_update_stream_status(usecase, LISTEN_EVENT_STREAM_FREE);
++        return ret;
++    }
+     if ((usecase->type == PCM_PLAYBACK) && is_offload_usecase(usecase->id)) {
+         out = usecase->stream.out;
+         if (out && out->compr)
+@@ -1266,7 +1275,17 @@
+         }
+     }
+     ALOGV("%s: exit", __func__);
++    if (native && ret) {
++        audio_extn_sound_trigger_update_stream_status(usecase, ST_EVENT_STREAM_FREE);
++        audio_extn_listen_update_stream_status(usecase, LISTEN_EVENT_STREAM_FREE);
++        return ret;
++    }
+     return 0;
++}
++
++int enable_audio_route(struct audio_device *adev,struct audio_usecase *uc)
++{
++    return enable_audio_route_impl(adev,uc,false);
+ }
+ 
+ int disable_audio_route(struct audio_device *adev,
+@@ -1364,6 +1383,15 @@
+         return -EINVAL;
+     }
+ 
++    const bool native = adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
++    /* Reject alternate built-in routes not supported by our Cirrus module.
++     * A stand-alone BT/USB/digital output is not an internal amp path. */
++    if (native && snd_device < SND_DEVICE_OUT_END &&
++        (platform_can_enable_spkr_prot_on_device(snd_device) ||
++         strstr(device_name, "speaker") || strstr(device_name, "handset") ||
++         strstr(device_name, "earpiece")) &&
++        (snd_device != SND_DEVICE_OUT_SPEAKER || !audio_extn_spkr_prot_is_enabled()))
++        return -EOPNOTSUPP;
+     adev->snd_dev_ref_cnt[snd_device]++;
+ 
+     if ((adev->snd_dev_ref_cnt[snd_device] > 1) &&
+@@ -1384,8 +1412,10 @@
+     if (audio_extn_spkr_prot_is_enabled())
+          audio_extn_spkr_prot_calib_cancel(adev);
+ 
+-    audio_extn_dsm_feedback_enable(adev, snd_device, true);
+-    amplifier_enable_devices(snd_device, true);
++    if (!native || snd_device != SND_DEVICE_OUT_SPEAKER) {
++        audio_extn_dsm_feedback_enable(adev, snd_device, true);
++        amplifier_enable_devices(snd_device, true);
++    }
+ 
+     if (platform_can_enable_spkr_prot_on_device(snd_device) &&
+          audio_extn_spkr_prot_is_enabled()) {
+@@ -1393,9 +1423,14 @@
+             goto err;
+         }
+         audio_extn_dev_arbi_acquire(snd_device);
+-        if (audio_extn_spkr_prot_start_processing(snd_device)) {
++        int protection_result = audio_extn_spkr_prot_start_processing(snd_device);
++        if (protection_result) {
+             ALOGE("%s: spkr_start_processing failed", __func__);
+             audio_extn_dev_arbi_release(snd_device);
++            if (native) {
++                adev->snd_dev_ref_cnt[snd_device]--;
++                return protection_result;
++            }
+             goto err;
+         }
+     } else if (platform_split_snd_device(adev->platform,
+@@ -1471,7 +1506,12 @@
+             goto err;
+         }
+         audio_extn_dev_arbi_acquire(snd_device);
+-        audio_route_apply_and_update_path(adev->audio_route, device_name);
++        int route_result = audio_route_apply_and_update_path(adev->audio_route, device_name);
++        if (native && route_result) {
++            audio_extn_dev_arbi_release(snd_device);
++            adev->snd_dev_ref_cnt[snd_device]--;
++            return route_result;
++        }
+         amplifier_set_feedback(adev, snd_device, true);
+ 
+         if (SND_DEVICE_OUT_HEADPHONES == snd_device &&
+@@ -1525,8 +1565,12 @@
+     if (adev->snd_dev_ref_cnt[snd_device] == 0) {
+         ALOGD("%s: snd_device(%d: %s)", __func__, snd_device, device_name);
+ 
+-        audio_extn_dsm_feedback_enable(adev, snd_device, false);
+-        amplifier_enable_devices(snd_device, false);
++        const bool native_speaker = snd_device == SND_DEVICE_OUT_SPEAKER &&
++            adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
++        if (!native_speaker) {
++            audio_extn_dsm_feedback_enable(adev, snd_device, false);
++            amplifier_enable_devices(snd_device, false);
++        }
+ 
+         if (platform_can_enable_spkr_prot_on_device(snd_device) &&
+              audio_extn_spkr_prot_is_enabled()) {
+@@ -1575,7 +1619,8 @@
+         }
+ 
+         audio_extn_utils_release_snd_device(snd_device);
+-        amplifier_set_feedback(adev, snd_device, false);
++        if (!native_speaker)
++            amplifier_set_feedback(adev, snd_device, false);
+     } else {
+         if (platform_split_snd_device(adev->platform,
+                     snd_device,
+@@ -2858,6 +2903,25 @@
+         }
+     }
+ 
++    if (adev->mixer && flame_native_name(mixer_get_name(adev->mixer))) {
++        /* This profile owns precisely deep/low internal speaker and its
++         * direct, hostless VI helper (the latter does not call select_devices).
++         * Never interpret CAF's generic default entries as a second route. */
++        if (usecase->type!=PCM_PLAYBACK ||
++            (uc_id!=USECASE_AUDIO_PLAYBACK_DEEP_BUFFER && uc_id!=USECASE_AUDIO_PLAYBACK_LOW_LATENCY) ||
++            !compare_device_type(&usecase->device_list,AUDIO_DEVICE_OUT_SPEAKER) ||
++            list_length(&usecase->device_list)!=1 || in_snd_device!=SND_DEVICE_NONE ||
++            out_snd_device!=SND_DEVICE_OUT_SPEAKER) return -EOPNOTSUPP;
++    }
++    /* Only the native internal media route is qualified here. A missing
++     * mapping is an error, not an already-routed pair of NONE devices. */
++    const bool native_speaker = usecase->type == PCM_PLAYBACK &&
++        in_snd_device == SND_DEVICE_NONE && adev->mixer &&
++        flame_native_name(mixer_get_name(adev->mixer)) &&
++        (compare_device_type(&usecase->device_list, AUDIO_DEVICE_OUT_SPEAKER) ||
++         compare_device_type(&usecase->device_list, AUDIO_DEVICE_OUT_SPEAKER_SAFE));
++    if (native_speaker && out_snd_device != SND_DEVICE_OUT_SPEAKER)
++        return -EOPNOTSUPP;
+     if (out_snd_device == usecase->out_snd_device &&
+         in_snd_device == usecase->in_snd_device) {
+ 
+@@ -2949,9 +3013,14 @@
+         disable_snd_device(adev, usecase->in_snd_device);
+     }
+ 
+-    /* Rely on amplifier_set_devices to distinguish between in/out devices */
+-    amplifier_set_input_devices(in_snd_device);
+-    amplifier_set_output_devices(out_snd_device);
++    /* Only Cirrus owns the internal native amp path. The previous route
++     * is already released; do not leave a stale reference on failure. */
++    if (native_speaker) {
++        usecase->out_snd_device = SND_DEVICE_NONE;
++    } else {
++        amplifier_set_input_devices(in_snd_device);
++        amplifier_set_output_devices(out_snd_device);
++    }
+ 
+     /* Applicable only on the targets that has external modem.
+      * New device information should be sent to modem before enabling
+@@ -2970,7 +3039,21 @@
+         check_usecases_codec_backend(adev, usecase, out_snd_device);
+         if (platform_check_codec_asrc_support(adev->platform))
+             check_and_set_asrc_mode(adev, usecase, out_snd_device);
+-        enable_snd_device(adev, out_snd_device);
++        /* This actual media use case owns RX calibration, before PCM42 can
++         * synchronously start the muted duplex DSP. Native TX is submitted
++         * separately by the real VI helper. Submission is not an ACK; only
++         * kernel provider/captured data + actual DSP responses grant trust. */
++        if (native_speaker) {
++            if (adev->snd_dev_ref_cnt[out_snd_device]!=0) return -EBUSY;
++            usecase->out_snd_device=out_snd_device;
++            audio_extn_utils_update_stream_app_type_cfg_for_usecase(adev,usecase);
++            int cal_ret=audio_extn_utils_send_audio_calibration(adev,usecase);
++            usecase->out_snd_device=SND_DEVICE_NONE;
++            if(cal_ret) return cal_ret<0?cal_ret:-EIO;
++        }
++        int device_ret = enable_snd_device(adev, out_snd_device);
++        if (native_speaker && device_ret)
++            return device_ret < 0 ? device_ret : -EIO;
+     }
+ 
+     if (in_snd_device != SND_DEVICE_NONE) {
+@@ -3013,7 +3096,15 @@
+             usecase->stream.out->app_type_cfg.sample_rate = DEFAULT_OUTPUT_SAMPLING_RATE;
+         }
+     }
+-    enable_audio_route(adev, usecase);
++    int route_ret = enable_audio_route_impl(adev,usecase,native_speaker);
++    if (native_speaker && route_ret) {
++        /* The attempted route may have changed only some controls.
++         * Reset before dropping the protected device and its live VI. */
++        disable_audio_route(adev, usecase);
++        disable_snd_device(adev, usecase->out_snd_device);
++        usecase->out_snd_device = SND_DEVICE_NONE;
++        return route_ret < 0 ? route_ret : -EIO;
++    }
+ 
+     if (uc_id == USECASE_AUDIO_PLAYBACK_VOIP) {
+         struct stream_in *voip_in = get_voice_communication_input(adev);
+@@ -3956,6 +4047,8 @@
+         }
+     }
+ 
++    int selection_ret = 0;
++    bool native_output = adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
+     if (is_a2dp_out_device_type(&out->device_list) &&
+         (!audio_extn_a2dp_source_is_ready())) {
+         if (!a2dp_combo) {
+@@ -3970,12 +4063,12 @@
+             else
+                 reassign_device_list(&out->device_list,
+                                 AUDIO_DEVICE_OUT_SPEAKER, "");
+-            select_devices(adev, out->usecase);
++            selection_ret = select_devices(adev, out->usecase);
+             assign_devices(&out->device_list, &dev);
+         }
+     } else {
+-        select_devices(adev, out->usecase);
+-        if (is_a2dp_out_device_type(&out->device_list) &&
++        selection_ret = select_devices(adev, out->usecase);
++        if ((!native_output || !selection_ret) && is_a2dp_out_device_type(&out->device_list) &&
+              !adev->a2dp_started) {
+             if (is_speaker_active || is_speaker_safe_active) {
+                 struct listnode dev;
+@@ -3987,13 +4080,26 @@
+                 else
+                     reassign_device_list(&out->device_list,
+                                     AUDIO_DEVICE_OUT_SPEAKER, "");
+-                select_devices(adev, out->usecase);
++                selection_ret = select_devices(adev, out->usecase);
+                 assign_devices(&out->device_list, &dev);
+             } else {
+                 ret = -EINVAL;
+                 goto error_open;
+             }
+         }
++    }
++
++    if (native_output && selection_ret) {
++        /* No output PCM or ext-hw streaming plugin has been opened yet.
++         * select_devices() unwinds its own acquisition. Do not decrement
++         * another stream's device/route or close its haptic PCM here. */
++        ret = selection_ret < 0 ? selection_ret : -EIO;
++        list_remove(&uc_info->list);
++        clear_devices(&uc_info->device_list);
++        free(uc_info);
++        audio_streaming_hint_end();
++        audio_extn_perf_lock_release(&adev->perf_lock_handle);
++        goto error_config;
+     }
+ 
+     if (out->usecase == USECASE_INCALL_MUSIC_UPLINK ||
+@@ -7782,6 +7888,14 @@
+ #ifdef AUDIO_GKI_ENABLED
+     __s32 *generic_dec;
+ #endif
++
++    if (adev->mixer && flame_native_name(mixer_get_name(adev->mixer)) &&
++        (devices!=AUDIO_DEVICE_OUT_SPEAKER ||
++         (flags & ~(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST|AUDIO_OUTPUT_FLAG_DEEP_BUFFER)) ||
++         (config->channel_mask & AUDIO_CHANNEL_HAPTIC_ALL))) {
++        *stream_out=NULL;
++        return -EOPNOTSUPP;
++    }
+ 
+     if (is_usb_dev && (!audio_extn_usb_connected(NULL))) {
+         is_usb_dev = false;
+@@ -9348,6 +9462,11 @@
+                                   audio_source_t source)
+ {
+     struct audio_device *adev = (struct audio_device *)dev;
++    /* The independent, internal VI helper opens PCM42 directly, never here. */
++    if (adev->mixer && flame_native_name(mixer_get_name(adev->mixer))) {
++        *stream_in=NULL;
++        return -EOPNOTSUPP;
++    }
+     struct stream_in *in;
+     int ret = 0, buffer_size, frame_size;
+     int channel_count = audio_channel_count_from_in_mask(config->channel_mask);
+@@ -10338,8 +10457,17 @@
+     pthread_mutex_lock(&adev_init_lock);
+ 
+     if ((--audio_device_ref_count) == 0) {
+-         if (audio_extn_spkr_prot_is_enabled())
+-             audio_extn_spkr_prot_deinit();
++        if (audio_extn_spkr_prot_is_enabled()) {
++            int shutdown_ret = audio_extn_spkr_prot_deinit();
++            if (shutdown_ret && adev_temp->mixer &&
++                flame_native_name(mixer_get_name(adev_temp->mixer))) {
++                /* The native protection owner intentionally retains VI if
++                 * output reset failed. Preserve its mixer, route and adev. */
++                ++audio_device_ref_count;
++                pthread_mutex_unlock(&adev_init_lock);
++                return shutdown_ret < 0 ? shutdown_ret : -EIO;
++            }
++        }
+         if (amplifier_close() != 0)
+             ALOGE("Amplifier close failed");
+         audio_extn_battery_properties_listener_deinit();
+--- a/hal/audio_hw.h
++++ b/hal/audio_hw.h
+@@ -251,7 +251,7 @@
+     AUDIO_USECASE_MAX
+ };
+ 
+-const char * const use_case_table[AUDIO_USECASE_MAX];
++extern const char * const use_case_table[AUDIO_USECASE_MAX];
+ 
+ #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+ 
+--- /dev/null
++++ b/hal/flame_native_contract.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#ifndef FLAME_NATIVE_CONTRACT_H
++#define FLAME_NATIVE_CONTRACT_H
++#include <stdbool.h>
++#include <string.h>
++#include <errno.h>
++#define FLAME_NATIVE_CARD "Google-Pixel-4"
++#define FLAME_NATIVE_PLATFORM "audio_platform_info_flame_native.xml"
++#define FLAME_NATIVE_MIXER "mixer_paths_flame_native.xml"
++#define FLAME_NATIVE_CVD_BYTES 31
++static inline bool flame_native_name(const char *s)
++{
++    return s && !strcmp(s, FLAME_NATIVE_CARD);
++}
++/* Stock MVM GET returns bytes with a printable NUL-terminated version.
++ * Kernel errors, missing NUL and empty data never authorize initialization.
++ * Do not substitute a default version or infer capability from a string. */
++static inline int flame_native_cvd_validate(const char *s, size_t n)
++{
++    if (!s || n != FLAME_NATIVE_CVD_BYTES) return -EPROTO;
++    const char *end = memchr(s, 0, n);
++    if (!end || end == s) return -EPROTO;
++    for (; s < end; ++s)
++        if ((unsigned char)*s < 0x20 || (unsigned char)*s > 0x7e)
++            return -EPROTO;
++    return 0;
++}
++#endif
+--- /dev/null
++++ b/hal/flame_native_profile.c
+@@ -0,0 +1,135 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++/* Private source-bound speaker-only profile. Never reads unit calibration. */
++#include "flame_native_contract.h"
++#include "flame_native_profile.h"
++#include "flame_native_sha256.h"
++#include <cutils/properties.h>
++#include <tinyalsa/asoundlib.h>
++#include <dirent.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include <unistd.h>
++#define ACDBROOT "/vendor/etc/acdbdata"
++#define SRC ACDBROOT "/OEM/sm8150-iaxxx-flame-snd-card"
++#define NATIVE ACDBROOT "/OEM/" FLAME_NATIVE_CARD
++
++static const struct board_asset { const char *name; long size; const char *sha; } files[] = {
++ {"adsp_avs_config.acdb",384,"f00169cfe0332e7033ef18cb4d2c68b35e9f3050e61519b76987ad5a459b045f"},
++ {"Global_cal.acdb",39588,"7ecf68c09283be49e294e7a6f983329a6416b2250e4beac3d37c8d31f0f0adc9"},
++ {"Speaker_cal.acdb",209067,"cd97814f12d10ed92d4b571c74f8dedf19820fa376e906f25c40e11891780fec"},
++ {"Bluetooth_cal.acdb",101816,"9399393f069bc5d46017533c83a8d6783d11ea428ff5fbe50e6384606ee650b3"},
++ {"Codec_cal.acdb",4670,"44c22fec6317846e69a8961c428d5fd5eb97330f80f9049f4c3b1a67bfdd9d98"},
++ {"General_cal.acdb",25855,"bf2d76eb5d2fb4d1133c2bbcd72d4ea13aea84b3121e570dbc5dfc2b353ec555"},
++ {"Handset_cal.acdb",351078,"320ab173207435619112bbab5d50154b07c71e25955d3c5f80878636bbeedf0f"},
++ {"Hdmi_cal.acdb",6156,"7e41418d15be7a7465ef7335c42d5ec824c7a716b22794186abef92025f41f27"},
++ {"Headset_cal.acdb",177814,"295ef760d15b429d57ec861e03fb6a2ec69593aaf5dc57a9d2f8a8674f191b15"},
++};
++static int check_list(const char *dir, unsigned mask)
++{
++    DIR *d=opendir(dir); if (!d) return -errno;
++    int ret=0; unsigned seen=0;
++    for (;;) {
++        errno=0; struct dirent *e=readdir(d);
++        if(!e){ if(errno) ret=-errno; break; }
++        /* The stock loader accepts either substring, not just suffixes. */
++        if (!strstr(e->d_name,".acdb") && !strstr(e->d_name,".qwsp")) continue;
++        unsigned i;
++        for (i=0;i<sizeof(files)/sizeof(files[0]);i++)
++            if(!strcmp(e->d_name,files[i].name) && (mask & (1U<<i))) break;
++        if(i>=sizeof(files)/sizeof(files[0]) || (seen & (1U<<i))){ret=-EPROTO;break;}
++        seen|=1U<<i;
++    }
++    closedir(d); return ret ? ret : (seen==mask ? 0 : -ENOENT);
++}
++static int digest_file(const struct board_asset *a,const char *path,const char *source)
++{
++    struct stat f,s; struct statvfs fs;
++    char txt[65]; unsigned char block[4096], dig[32]; size_t total=0;
++    int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK); if(fd<0) return -errno;
++    int ret=-ESTALE;
++    if(fstat(fd,&f) || (source && lstat(source,&s)) || fstatvfs(fd,&fs) || !(fs.f_flag&ST_RDONLY) ||
++       !S_ISREG(f.st_mode) || (source && !S_ISREG(s.st_mode)) || f.st_size!=a->size ||
++       (source && (f.st_dev!=s.st_dev || f.st_ino!=s.st_ino))) goto out;
++    SHA256_CTX ctx; flame_native_sha256_init(&ctx);
++    for (;;) { ssize_t n=read(fd,block,sizeof(block)); if(n<0&&errno==EINTR)continue;
++        if(n<0){ret=-errno;goto out;} if(!n)break;
++        total+=(size_t)n; if(total>(size_t)a->size) goto out;
++        flame_native_sha256_update(&ctx,block,(size_t)n); }
++    flame_native_sha256_final(&ctx,dig);
++    for (size_t i=0;i<sizeof(dig);i++) snprintf(txt+2*i,3,"%02x",(unsigned)dig[i]);
++    if(total==(size_t)a->size && !strcmp(txt,a->sha))ret=0;
++out:close(fd);return ret;
++}
++static int check_file(unsigned index)
++{
++    const struct board_asset *a=&files[index]; char path[256], source[256];
++    snprintf(path,sizeof(path),"%s/%s",index?NATIVE:ACDBROOT,a->name);
++    snprintf(source,sizeof(source),"%s/%s",index?SRC:ACDBROOT,a->name);
++    return digest_file(a,path,source);
++}
++int flame_native_config_files(void)
++{
++    static const struct board_asset cfg[]={
++        {"/vendor/etc/audio_platform_info_flame_native.xml",920,"dd4cf463b3d666cacf40667f03ac5550ec70a4fd9149dee021f2c561d28ec565"},
++        {"/vendor/etc/mixer_paths_flame_native.xml",1861,"7a10d9de871a87f923a802b382ec890f65cf23f926bdb35eae71f0774a2cd7ef"},
++    };
++    for(unsigned i=0;i<sizeof(cfg)/sizeof(cfg[0]);i++){
++        int ret=digest_file(&cfg[i],cfg[i].name,NULL); if(ret)return ret;
++    }
++    return 0;
++}
++
++int flame_native_profile_files(void)
++{
++    char prop[PROPERTY_VALUE_MAX], board[64];
++    /* init_v4 first honors persist.vendor.audio.calfile0; never override it.
++     * Hashed read-only same-inode native directory avoids all generic fallback. */
++    if(property_get("persist.vendor.audio.calfile0",prop,"")>0) return -EPROTO;
++    FILE *f=fopen("/sys/devices/soc0/hw_platform","re");
++    if(!f)f=fopen("/sys/devices/system/soc/soc0/hw_platform","re");
++    if(!f)return -ENODEV;
++    bool ok=fgets(board,sizeof(board),f) && (!strcmp(board,"OEM\n") || !strcmp(board,"OEM"));
++    fclose(f); if(!ok) return -ENODEV;
++    int ret=check_list(ACDBROOT,1); if(ret)return ret;
++    /* Preserve the complete eight-file Flame stock loader input. This is not
++     * permission to route calls to Bluetooth/headset/other devices. */
++    ret=check_list(NATIVE,((1U<<(sizeof(files)/sizeof(files[0])))-1U)&~1U); if(ret)return ret;
++    for(unsigned i=0;i<sizeof(files)/sizeof(files[0]);i++){ret=check_file(i); if(ret)return ret;}
++    return 0;
++}
++static int has_ctl(struct mixer *m,const char *name,int kind,const char *v)
++{
++    struct mixer_ctl *c=mixer_get_ctl_by_name(m,name); if(!c)return -ENODEV;
++    if((int)mixer_ctl_get_type(c)!=kind || mixer_ctl_get_num_values(c)!=1)return -EPROTO;
++    if(!v)return 0;
++    for(unsigned i=0;i<mixer_ctl_get_num_enums(c);i++){
++        const char*s=mixer_ctl_get_enum_string(c,i); if(s&&!strcmp(s,v))return 0;
++    }
++    return -EPROTO;
++}
++int flame_native_mixer_abi(struct mixer *m)
++{
++    if(!m||!flame_native_name(mixer_get_name(m)))return -ENODEV;
++    static const char*const switches[]={"AMP Enable Switch","R AMP Enable Switch",
++       "TERT_TDM_RX_0 Audio Mixer MultiMedia1","TERT_TDM_RX_0 Audio Mixer MultiMedia5"};
++    for(unsigned i=0;i<4;i++){int ret=has_ctl(m,switches[i],MIXER_CTL_TYPE_BOOL,NULL); if(ret)return ret;}
++    /* Kernel DAPM pin switches default connected. These are never forced on. */
++    const char *pins[]={"Top Speaker Switch","Bottom Speaker Switch"};
++    for (unsigned i=0;i<2;i++) {
++        int ret=has_ctl(m,pins[i],MIXER_CTL_TYPE_BOOL,NULL); if(ret)return ret;
++        if(mixer_ctl_get_value(mixer_get_ctl_by_name(m,pins[i]),0)!=1)return -ENODEV;
++    }
++    static const char*const e[][2]={{"Cirrus SP FBPort","TERT_TDM_RX_0"},
++       {"Cirrus SP","Config SP Enable"},{"Cirrus SP Usecase","Playback"},
++       {"Cirrus SP Load Config","Load TX"},{"Cirrus SP Load Config","Load RX"},{"Cirrus SP Load Config","Idle"}};
++    for(unsigned i=0;i<sizeof(e)/sizeof(e[0]);i++){int ret=has_ctl(m,e[i][0],MIXER_CTL_TYPE_ENUM,e[i][1]);if(ret)return ret;}
++    for(unsigned side=0;side<2;side++)for(unsigned i=1;i<=6;i++){
++        char name[40];snprintf(name,sizeof(name),"%sASPTX%uSRC",side?"R ":"",i);
++        const char *want=(!side&&i==1)||(side&&i==3)?"VMON":(!side&&i==2)||(side&&i==4)?"IMON":"Zero Fill";
++        int ret=has_ctl(m,name,MIXER_CTL_TYPE_ENUM,want);if(ret)return ret;
++    }
++    return 0;
++}
+--- /dev/null
++++ b/hal/flame_native_profile.h
+@@ -0,0 +1,6 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#pragma once
++struct mixer;
++int flame_native_profile_files(void);
++int flame_native_mixer_abi(struct mixer *mixer);
++int flame_native_config_files(void);
+--- /dev/null
++++ b/hal/flame_native_sha256.c
+@@ -0,0 +1,159 @@
++/*********************************************************************
++* Filename:   sha256.c
++* Author:     Brad Conte (brad AT bradconte.com)
++* Copyright:
++* Disclaimer: This code is presented "as is" without any guarantees.
++* Details:    Implementation of the SHA-256 hashing algorithm.
++              SHA-256 is one of the three algorithms in the SHA2
++              specification. The others, SHA-384 and SHA-512, are not
++              offered in this implementation.
++              Algorithm specification can be found here:
++               * http://csrc.nist.gov/publications/fips/fips180-2/fips180-2withchangenotice.pdf
++              This implementation uses little endian byte order.
++*********************************************************************/
++
++/*************************** HEADER FILES ***************************/
++#include <stdlib.h>
++#include <memory.h>
++#include <stdint.h>
++#include "flame_native_sha256.h"
++
++/****************************** MACROS ******************************/
++#define ROTLEFT(a,b) (((a) << (b)) | ((a) >> (32-(b))))
++#define ROTRIGHT(a,b) (((a) >> (b)) | ((a) << (32-(b))))
++
++#define CH(x,y,z) (((x) & (y)) ^ (~(x) & (z)))
++#define MAJ(x,y,z) (((x) & (y)) ^ ((x) & (z)) ^ ((y) & (z)))
++#define EP0(x) (ROTRIGHT(x,2) ^ ROTRIGHT(x,13) ^ ROTRIGHT(x,22))
++#define EP1(x) (ROTRIGHT(x,6) ^ ROTRIGHT(x,11) ^ ROTRIGHT(x,25))
++#define SIG0(x) (ROTRIGHT(x,7) ^ ROTRIGHT(x,18) ^ ((x) >> 3))
++#define SIG1(x) (ROTRIGHT(x,17) ^ ROTRIGHT(x,19) ^ ((x) >> 10))
++
++/**************************** VARIABLES *****************************/
++static const WORD k[64] = {
++	0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
++	0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
++	0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
++	0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
++	0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
++	0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
++	0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
++	0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
++};
++
++/*********************** FUNCTION DEFINITIONS ***********************/
++void flame_native_sha256_transform(SHA256_CTX *ctx, const BYTE data[])
++{
++	WORD a, b, c, d, e, f, g, h, i, j, t1, t2, m[64];
++
++	for (i = 0, j = 0; i < 16; ++i, j += 4)
++		m[i] = ((WORD)data[j] << 24) | (data[j + 1] << 16) | (data[j + 2] << 8) | (data[j + 3]);
++	for ( ; i < 64; ++i)
++		m[i] = (WORD)((uint64_t)SIG1(m[i - 2]) + m[i - 7] + SIG0(m[i - 15]) + m[i - 16]);
++
++	a = ctx->state[0];
++	b = ctx->state[1];
++	c = ctx->state[2];
++	d = ctx->state[3];
++	e = ctx->state[4];
++	f = ctx->state[5];
++	g = ctx->state[6];
++	h = ctx->state[7];
++
++	for (i = 0; i < 64; ++i) {
++		t1 = (WORD)((uint64_t)h + EP1(e) + CH(e,f,g) + k[i] + m[i]);
++		t2 = (WORD)((uint64_t)EP0(a) + MAJ(a,b,c));
++		h = g;
++		g = f;
++		f = e;
++		e = (WORD)((uint64_t)d + t1);
++		d = c;
++		c = b;
++		b = a;
++		a = (WORD)((uint64_t)t1 + t2);
++	}
++
++	ctx->state[0] = (WORD)((uint64_t)ctx->state[0] + a);
++	ctx->state[1] = (WORD)((uint64_t)ctx->state[1] + b);
++	ctx->state[2] = (WORD)((uint64_t)ctx->state[2] + c);
++	ctx->state[3] = (WORD)((uint64_t)ctx->state[3] + d);
++	ctx->state[4] = (WORD)((uint64_t)ctx->state[4] + e);
++	ctx->state[5] = (WORD)((uint64_t)ctx->state[5] + f);
++	ctx->state[6] = (WORD)((uint64_t)ctx->state[6] + g);
++	ctx->state[7] = (WORD)((uint64_t)ctx->state[7] + h);
++}
++
++void flame_native_sha256_init(SHA256_CTX *ctx)
++{
++	ctx->datalen = 0;
++	ctx->bitlen = 0;
++	ctx->state[0] = 0x6a09e667;
++	ctx->state[1] = 0xbb67ae85;
++	ctx->state[2] = 0x3c6ef372;
++	ctx->state[3] = 0xa54ff53a;
++	ctx->state[4] = 0x510e527f;
++	ctx->state[5] = 0x9b05688c;
++	ctx->state[6] = 0x1f83d9ab;
++	ctx->state[7] = 0x5be0cd19;
++}
++
++void flame_native_sha256_update(SHA256_CTX *ctx, const BYTE data[], size_t len)
++{
++	WORD i;
++
++	for (i = 0; i < len; ++i) {
++		ctx->data[ctx->datalen] = data[i];
++		ctx->datalen++;
++		if (ctx->datalen == 64) {
++			flame_native_sha256_transform(ctx, ctx->data);
++			ctx->bitlen += 512;
++			ctx->datalen = 0;
++		}
++	}
++}
++
++void flame_native_sha256_final(SHA256_CTX *ctx, BYTE hash[])
++{
++	WORD i;
++
++	i = ctx->datalen;
++
++	// Pad whatever data is left in the buffer.
++	if (ctx->datalen < 56) {
++		ctx->data[i++] = 0x80;
++		while (i < 56)
++			ctx->data[i++] = 0x00;
++	}
++	else {
++		ctx->data[i++] = 0x80;
++		while (i < 64)
++			ctx->data[i++] = 0x00;
++		flame_native_sha256_transform(ctx, ctx->data);
++		memset(ctx->data, 0, 56);
++	}
++
++	// Append to the padding the total message's length in bits and transform.
++	ctx->bitlen += ctx->datalen * 8;
++	ctx->data[63] = ctx->bitlen;
++	ctx->data[62] = ctx->bitlen >> 8;
++	ctx->data[61] = ctx->bitlen >> 16;
++	ctx->data[60] = ctx->bitlen >> 24;
++	ctx->data[59] = ctx->bitlen >> 32;
++	ctx->data[58] = ctx->bitlen >> 40;
++	ctx->data[57] = ctx->bitlen >> 48;
++	ctx->data[56] = ctx->bitlen >> 56;
++	flame_native_sha256_transform(ctx, ctx->data);
++
++	// Since this implementation uses little endian byte ordering and SHA uses big endian,
++	// reverse all the bytes when copying the final state to the output hash.
++	for (i = 0; i < 4; ++i) {
++		hash[i]      = (ctx->state[0] >> (24 - i * 8)) & 0x000000ff;
++		hash[i + 4]  = (ctx->state[1] >> (24 - i * 8)) & 0x000000ff;
++		hash[i + 8]  = (ctx->state[2] >> (24 - i * 8)) & 0x000000ff;
++		hash[i + 12] = (ctx->state[3] >> (24 - i * 8)) & 0x000000ff;
++		hash[i + 16] = (ctx->state[4] >> (24 - i * 8)) & 0x000000ff;
++		hash[i + 20] = (ctx->state[5] >> (24 - i * 8)) & 0x000000ff;
++		hash[i + 24] = (ctx->state[6] >> (24 - i * 8)) & 0x000000ff;
++		hash[i + 28] = (ctx->state[7] >> (24 - i * 8)) & 0x000000ff;
++	}
++}
+--- /dev/null
++++ b/hal/flame_native_sha256.h
+@@ -0,0 +1,34 @@
++/*********************************************************************
++* Filename:   sha256.h
++* Author:     Brad Conte (brad AT bradconte.com)
++* Copyright:
++* Disclaimer: This code is presented "as is" without any guarantees.
++* Details:    Defines the API for the corresponding SHA1 implementation.
++*********************************************************************/
++
++#ifndef SHA256_H
++#define SHA256_H
++
++/*************************** HEADER FILES ***************************/
++#include <stddef.h>
++
++/****************************** MACROS ******************************/
++#define SHA256_BLOCK_SIZE 32            // SHA256 outputs a 32 byte digest
++
++/**************************** DATA TYPES ****************************/
++typedef unsigned char BYTE;             // 8-bit byte
++typedef unsigned int  WORD;             // 32-bit word, change to "long" for 16-bit machines
++
++typedef struct {
++	BYTE data[64];
++	WORD datalen;
++	unsigned long long bitlen;
++	WORD state[8];
++} SHA256_CTX;
++
++/*********************** FUNCTION DECLARATIONS **********************/
++void flame_native_sha256_init(SHA256_CTX *ctx);
++void flame_native_sha256_update(SHA256_CTX *ctx, const BYTE data[], size_t len);
++void flame_native_sha256_final(SHA256_CTX *ctx, BYTE hash[]);
++
++#endif   // SHA256_H
+--- a/hal/msm8974/hw_info.c
++++ b/hal/msm8974/hw_info.c
+@@ -39,6 +39,7 @@
+ #include <cutils/str_parms.h>
+ #include "audio_hw.h"
+ #include "platform.h"
++#include "flame_native_contract.h"
+ #include "platform_api.h"
+ 
+ #ifdef DYNAMIC_LOG_ENABLED
+@@ -897,7 +898,9 @@
+     strlcpy(hw_info->type, "", sizeof(hw_info->type));
+     strlcpy(hw_info->name, "", sizeof(hw_info->name));
+ 
+-    if(strstr(snd_card_name, "msm8974") ||
++    if (flame_native_name(snd_card_name)) {
++        strlcpy(hw_info->name, snd_card_name, sizeof(hw_info->name));
++    } else if(strstr(snd_card_name, "msm8974") ||
+               strstr(snd_card_name, "apq8074")) {
+         ALOGV("8974 - variant soundcard");
+         update_hardware_info_8974(hw_info, snd_card_name);
+--- a/hal/msm8974/platform.c
++++ b/hal/msm8974/platform.c
+@@ -42,6 +42,8 @@
+ #include <unistd.h>
+ #include "platform.h"
+ #include "audio_extn.h"
++#include "flame_native_contract.h"
++#include "flame_native_profile.h"
+ #include "acdb.h"
+ #include "voice_extn.h"
+ #include "edid.h"
+@@ -319,6 +321,7 @@
+     bool is_cls_ab_only_supported;
+     bool is_i2s_ext_modem;
+     bool is_acdb_initialized;
++    bool native_physical_card;
+     bool ec_car_state;
+     /* Vbat monitor related flags */
+     bool is_vbat_speaker;
+@@ -3129,6 +3132,9 @@
+ }
+ #endif
+ 
++static void platform_release_custom_mtmx_params(void *platform);
++static void platform_release_custom_mtmx_in_params(void *platform);
++
+ void *platform_init(struct audio_device *adev)
+ {
+     char platform[PROPERTY_VALUE_MAX];
+@@ -3165,6 +3171,17 @@
+         return NULL;
+     }
+ 
++    const bool native = flame_native_name(snd_card_name);
++    if (native) {
++        strlcpy(mixer_xml_file, "/vendor/etc/" FLAME_NATIVE_MIXER, sizeof(mixer_xml_file));
++        if (flame_native_config_files() || flame_native_mixer_abi(adev->mixer) ||
++            audio_extn_utils_get_platform_info(snd_card_name, platform_info_file)) {
++            ALOGE("Flame native XML missing: refusing generic/stock route fallback");
++            free(snd_card_name);
++            audio_extn_utils_close_snd_mixer(adev->mixer);
++            return NULL;
++        }
++    }
+     audio_extn_set_snd_card_split(snd_card_name);
+     snd_split_handle = audio_extn_get_snd_card_split();
+ 
+@@ -3199,6 +3216,7 @@
+         property_get_bool("vendor.audio.enable.dp.for.voice", false);
+ 
+     my_data->adev = adev;
++    my_data->native_physical_card=native;
+     my_data->fluence_in_spkr_mode = false;
+     my_data->fluence_in_voice_call = false;
+     my_data->fluence_in_voice_rec = false;
+@@ -3360,7 +3378,19 @@
+         my_data->hifi_audio = true;
+     set_platform_defaults(my_data);
+     /* Initialize ACDB ID's */
+-    if (my_data->is_i2s_ext_modem && !is_auto_snd_card(snd_card_name)) {
++    if (native) {
++        if (platform_info_init(platform_info_file, my_data, PLATFORM)) {
++            ALOGE("Flame native platform XML rejected");
++            platform_release_acdb_metainfo_key(my_data);
++            platform_release_custom_mtmx_params(my_data);
++            platform_release_custom_mtmx_in_params(my_data);
++            hw_info_deinit(my_data->hw_info);
++            free(my_data);
++            free(snd_card_name);
++            audio_extn_utils_close_snd_mixer(adev->mixer);
++            return NULL;
++        }
++    } else if (my_data->is_i2s_ext_modem && !is_auto_snd_card(snd_card_name)) {
+         platform_info_init(get_xml_file_path(PLATFORM_INFO_XML_PATH_I2S_NAME),
+             my_data, PLATFORM);
+     } else if (!strncmp(snd_card_name, "sdm660-snd-card-skush",
+@@ -3441,7 +3471,9 @@
+     audio_extn_perf_lock_acquire(&adev->perf_lock_handle, 0,
+                                  adev->perf_lock_opts,
+                                  adev->perf_lock_opts_size);
+-    if (platform_is_i2s_ext_modem(snd_card_name, my_data) &&
++    if (native) {
++        adev->audio_route = audio_route_init(adev->snd_card, mixer_xml_file);
++    } else if (platform_is_i2s_ext_modem(snd_card_name, my_data) &&
+         !is_auto_snd_card(snd_card_name)) {
+         ALOGD("%s: Call MIXER_XML_PATH_I2S", __func__);
+         adev->audio_route = audio_route_init(adev->snd_card,
+@@ -3640,11 +3672,12 @@
+         if (!result) {
+             my_data->is_acdb_initialized = true;
+             ALOGD("ACDB initialized");
+-            audio_hwdep_send_cal(my_data);
++            if (!native) audio_hwdep_send_cal(my_data); /* no unrelated WCD/ANC stream */
+         } else {
+             my_data->is_acdb_initialized = false;
+             ALOGD("ACDB initialization failed");
+-            if (my_data->acdb_deallocate)
++            /* Native helper releases only an init it actually acquired. */
++            if (!native && my_data->acdb_deallocate)
+                 my_data->acdb_deallocate();
+         }
+     }
+@@ -4348,7 +4381,8 @@
+     platform_release_custom_mtmx_params(platform);
+     platform_release_custom_mtmx_in_params(platform);
+ 
+-    if (my_data->acdb_deallocate)
++    if (my_data->acdb_deallocate &&
++        (!my_data->native_physical_card || my_data->is_acdb_initialized))
+         my_data->acdb_deallocate();
+ 
+     free(platform);
+@@ -4371,6 +4405,14 @@
+ {
+     struct platform_data *my_data = (struct platform_data *)platform;
+ 
++    if (my_data->adev->mixer && flame_native_name(mixer_get_name(my_data->adev->mixer))) {
++        /* Same checked CVD/profile/instance-ID path on both cold and SSR init. */
++        if (card_status != CARD_STATUS_ONLINE)
++            my_data->is_acdb_initialized = false;
++        else if (!my_data->is_acdb_initialized)
++            my_data->is_acdb_initialized = acdb_init_v2(my_data->adev->mixer) == 0;
++        return;
++    }
+     if (card_status == CARD_STATUS_ONLINE) {
+         if (!platform_is_acdb_initialized(my_data)) {
+             if(platform_acdb_init(my_data))
+@@ -5350,7 +5392,18 @@
+     int sample_rate = DEFAULT_OUTPUT_SAMPLING_RATE;
+     struct audio_backend_cfg backend_cfg = {0};
+     bool is_bus_dev_usecase = false;
+-
++    if (my_data->adev->mixer && flame_native_name(mixer_get_name(my_data->adev->mixer))) {
++        const bool media = usecase->type == PCM_PLAYBACK &&
++            (usecase->id==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER || usecase->id==USECASE_AUDIO_PLAYBACK_LOW_LATENCY) &&
++            usecase->out_snd_device==SND_DEVICE_OUT_SPEAKER;
++        const bool vi = usecase->type==PCM_CAPTURE && usecase->id==USECASE_AUDIO_SPKR_CALIB_TX &&
++            usecase->in_snd_device==SND_DEVICE_IN_CAPTURE_VI_FEEDBACK;
++        if (!media&&!vi) return -EOPNOTSUPP;
++        if (!my_data->is_acdb_initialized) return -EAGAIN;
++        if (!my_data->acdb_send_audio_cal_v4) return -ENOSYS;
++        /* v4 send is void. Only the kernel's per-transaction DSP result
++         * can authorize protected output, never this dispatch return. */
++    }
+     if (voice_is_in_call_or_call_screen(my_data->adev))
+         is_incall_rec_usecase = voice_is_in_call_rec_stream(usecase->stream.in);
+ 
+@@ -5452,6 +5505,12 @@
+         else
+             acdb_dev_type = ACDB_DEV_TYPE_IN;
+ 
++        if (my_data->adev->mixer && flame_native_name(mixer_get_name(my_data->adev->mixer))) {
++            const bool vi=usecase->id==USECASE_AUDIO_SPKR_CALIB_TX;
++            if (num_devices!=1 || acdb_dev_id!=(vi?512:513) || sample_rate!=48000 ||
++                backend_cfg.sample_rate!=48000 || acdb_dev_type!=(vi?ACDB_DEV_TYPE_IN:ACDB_DEV_TYPE_OUT))
++                return -EPROTO;
++        }
+         if (my_data->acdb_send_audio_cal_v4) {
+             my_data->acdb_send_audio_cal_v4(acdb_dev_id, acdb_dev_type,
+                                             app_type, sample_rate, i,
+@@ -8383,6 +8442,11 @@
+     if (err >= 0) {
+         str_parms_del(parms, AUDIO_PARAMETER_KEY_RELOAD_ACDB);
+ 
++        if (my_data->adev->mixer && flame_native_name(mixer_get_name(my_data->adev->mixer))) {
++            ALOGE("Native speaker profile does not permit runtime ACDB file replacement");
++            ret=-EOPNOTSUPP;
++            goto done;
++        }
+         if (my_data->acdb_reload_v2) {
+             my_data->acdb_reload_v2(value, my_data->snd_card_name,
+                                   my_data->cvd_version, &my_data->acdb_meta_key_list);
+--- a/hal/platform_info.c
++++ b/hal/platform_info.c
+@@ -51,7 +51,7 @@
+ #endif
+ 
+ #define BUF_SIZE                    1024
+-char vendor_config_path[VENDOR_CONFIG_PATH_MAX_LENGTH];
++extern char vendor_config_path[VENDOR_CONFIG_PATH_MAX_LENGTH];
+ char platform_info_xml_path_file[VENDOR_CONFIG_FILE_MAX_LENGTH];
+ 
+ typedef enum {
