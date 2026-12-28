@@ -1056,20 +1056,12 @@
 	connector {
 		compatible = "usb-c-connector";
 		
-		power-role = "dual";
-		data-role = "dual";
+		power-role = "sink";
+		data-role = "device";
 		self-powered;
 		
-		source-pdos = <PDO_FIXED(5000, 900,
-		PDO_FIXED_SUSPEND |
-		PDO_FIXED_USB_COMM |
-		PDO_FIXED_DATA_SWAP |
-		PDO_FIXED_DUAL_ROLE)>;
-		
 		sink-pdos = <PDO_FIXED(5000, 3000,
-		PDO_FIXED_USB_COMM |
-		PDO_FIXED_DATA_SWAP |
-		PDO_FIXED_DUAL_ROLE)
+		PDO_FIXED_USB_COMM)
 		PDO_FIXED(9000, 2200, 0)>;
 		
 		op-sink-microwatt = <2500000>;
@@ -1079,24 +1071,6 @@
 		VDO_CERT(0x0)
 		VDO_PRODUCT(0x4ee1, 0x0)>;
 		
-		ports {
-			#address-cells = <1>;
-			#size-cells = <0>;
-			
-			port@0 {
-				reg = <0>;
-				pm8150b_hs_in: endpoint {
-					remote-endpoint = <&usb_1_dwc3_hs>;
-				};
-			};
-
-			// port@1 {
-			// 	reg = <1>;
-			// 	pm8150b_typec_mux_in: endpoint {
-			// 		remote-endpoint = <&usb_1_qmpphy_out>;
-			// 	};
-			// };
-		};
 	};
 };
 
@@ -1199,9 +1173,6 @@
 	maximum-speed = "high-speed";
 };
 
-&usb_1_dwc3_hs {
-	remote-endpoint = <&pm8150b_hs_in>;
-};
 
 &usb_1_hsphy {
 	status = "okay";
@@ -1879,7 +1850,15 @@
 						reg = <1>;
 					};
 
-					dai@4 {
+					dai@2 {
+				reg = <2>;
+			};
+
+			dai@3 {
+				reg = <3>;
+			};
+
+			dai@4 {
 						reg = <MSM_FRONTEND_DAI_MULTIMEDIA5>;
 						direction = <Q6ASM_DAI_RX>;
 					};
