@@ -13,11 +13,13 @@ git -C common fetch --depth=1 https://android.googlesource.com/kernel/common "$r
 git -C common checkout --detach FETCH_HEAD
 fi
 test "$(git -C common rev-parse HEAD)" = "$rev"
-panel_patch="$root/patches/drivers/0001-drm-panel-lg-nt37280.patch"
-if ! git -C common apply --reverse --check "$panel_patch" >/dev/null 2>&1; then
-    git -C common apply --check "$panel_patch"
-    git -C common apply "$panel_patch"
-fi
+git -C common checkout -q -- .
+git -C common clean -qfd
+shopt -s nullglob
+for p in "$root"/patches/{android,sm8150,flame,drivers}/*.patch; do
+    git -C common apply --check "$p"
+    git -C common apply "$p"
+done
 mkdir -p out tiny/dev mod
 cp "$k/flame.config" out/.config
 build() { make -C common ARCH=arm64 LLVM=1 O="$root/out" -j4 "$@"; }
