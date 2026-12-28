@@ -1,0 +1,80 @@
+--- a/Test-AudioNormal-R21.ps1
++++ b/Test-R21-Manual.ps1
+@@ -23,9 +23,10 @@
+ $script:armIssued=$false
+ $script:armOffset=-1
+ $script:halStarted=$false
++$script:quietPlayback=$false
+ function Log([string]$Line) {
+     Add-Content -LiteralPath $report -Value $Line -Encoding UTF8
+-    Write-Host $Line
++    if (!$script:quietPlayback) { Write-Host $Line }
+ }
+ function Mark([string]$Line) { Log ('[' + (Get-Date -Format o) + '] ' + $Line) }
+ 
+@@ -431,7 +432,7 @@
+ BEGIN {print "SAFE_NATIVE_HAL_FILTER_ACTIVE";fflush()}
+ {
+  if($3 !~ /^[0-9]+$/)next;
+- if(match($0,/(Cirrus SP calibration IOCTL failure|original Cirrus native prefix rejected: -?[0-9]+|Flame Native init actual Google-Pixel-4 card matched|Flame Native init exact route XML hashes verified|Flame Native init current mixer ABI verified|Flame Native init OEM SMEM platform verified|Flame Native init exact readonly board dataset verified|Flame Native init real mixer ABI verified|Flame Native init real CVD 31-byte ABI verified|Flame Native init stock loader v4 enter|Flame Native init stock loader v4 ret=-?[0-9]+|Flame Native init genuine CORE V3 proof verified|Flame Native init genuine CORE V3 proof rejected ret=-?[0-9]+|Flame Native init Instance ID readback verified|Flame Native init ACDB terminal ret=-?[0-9]+|Flame Native protected Cirrus companion symbols loaded|Flame Native media real OEM app profile verified: (MM1|MM5)|Flame Native real playback write refused ret=-?[0-9]+|Flame Native init route\/config refusal ret=-?[0-9]+|Flame stock speaker asset selection rejected: -?[0-9]+|Flame native mixer ABI rejected: -?[0-9]+|Flame native platform XML rejected|Flame Native current CORE proof lost; no automatic retry|Flame Native real media profile rejected ret=-?[0-9]+)$/)) {
++ if(match($0,/(Flame Native playback (route io=-?[0-9]+ dev=0x[0-9a-fA-F]+ standby=[01] ret=-?[0-9]+|first-write io=-?[0-9]+ dev=0x[0-9a-fA-F]+ usecase=-?[0-9]+ bytes=[0-9]+|start io=-?[0-9]+ usecase=-?[0-9]+ pcm=-?[0-9]+ ret=-?[0-9]+|first-pcm-submit io=-?[0-9]+ pcm=-?[0-9]+ frames=[0-9]+)|Cirrus SP calibration IOCTL failure|original Cirrus native prefix rejected: -?[0-9]+|Flame Native init actual Google-Pixel-4 card matched|Flame Native init exact route XML hashes verified|Flame Native init current mixer ABI verified|Flame Native init OEM SMEM platform verified|Flame Native init exact readonly board dataset verified|Flame Native init real mixer ABI verified|Flame Native init real CVD 31-byte ABI verified|Flame Native init stock loader v4 enter|Flame Native init stock loader v4 ret=-?[0-9]+|Flame Native init genuine CORE V3 proof verified|Flame Native init genuine CORE V3 proof rejected ret=-?[0-9]+|Flame Native init Instance ID readback verified|Flame Native init ACDB terminal ret=-?[0-9]+|Flame Native protected Cirrus companion symbols loaded|Flame Native media real OEM app profile verified: (MM1|MM5)|Flame Native real playback write refused ret=-?[0-9]+|Flame Native init route\/config refusal ret=-?[0-9]+|Flame stock speaker asset selection rejected: -?[0-9]+|Flame native mixer ABI rejected: -?[0-9]+|Flame native platform XML rejected|Flame Native current CORE proof lost; no automatic retry|Flame Native real media profile rejected ret=-?[0-9]+)$/)) {
+     if($1 ~ /^[0-9-]+$/ && $2 ~ /^[0-9:.]+$/)printf "%s %s pid=%s %s\n",$1,$2,$3,substr($0,RSTART,RLENGTH);
+     else printf "pid=%s %s\n",$3,substr($0,RSTART,RLENGTH);
+     fflush();
+@@ -1455,6 +1456,13 @@
+     return $progress
+ }
+ function R21-ObservePlaybackCycle([int]$Cycle,[UInt64]$Previous,[int]$PreviousEnd) {
++    $item=if ($Cycle -eq 1) {'本地音乐'} else {'设置里的铃声预览'}
++    Write-Host ("第 {0}/2 轮，请在手机上准备好{1}，先不要播放。调低音量，远离耳朵。" -f $Cycle,$item) -ForegroundColor Yellow
++    $go=Read-Host '准备好后在电脑上按回车。等绿色提示出现再手动点播放。输入 q 可退出'
++    if ($go -ne '') {throw '已取消，请勿播放。'}
++    Mark ("R21_CYCLE_{0}_USER_READY=1" -f $Cycle)
++    $script:quietPlayback=$true
++    try {
+     R21-LiveCheck;R21-CheckFreshServices;Same-Phone;R21-RprocCheck
+     $before=R21-CompleteSafe -Boundary
+     R21-AssertSingleCore ($before.Substring($script:armOffset))
+@@ -1467,20 +1475,25 @@
+     }
+     $phaseStart=$before.Length
+     Mark ('R21_CYCLE_'+$Cycle+'_USER_PROMPT_START=1')
+-    if ($Cycle -eq 2) { Write-Host 'For cycle 2 use the Settings ringtone preview at LOW volume. Stop it normally.' }
+-    Write-Host ('PLAYBACK '+$Cycle+'/2: Use local media for 1 or Settings ringtone preview for 2, speaker at low volume, for 15-20 seconds. Then pause/stop and close the player normally; wait for real standby. Do not press Play again until prompted; do not touch mixers/protection. If sound is bad or a fault appears, stop playback.')
++    Write-Host ("PLAYBACK {0}/2  现在请在手机上手动播放{1}，只点一次。15 秒后暂停并退出播放器，等待电脑确认。" -f $Cycle,$item) -ForegroundColor Green
++    Write-Host '如有爆音、失真或异常发热，立即停止播放并关机。请勿重复点击播放。'
++    $reminded=$false
+     $timer=[Diagnostics.Stopwatch]::StartNew();$lastPtr=@{};$periodProgress=$false
+     while($timer.Elapsed.TotalSeconds -lt $ObserveSeconds) {
+         R21-LiveCheck;R21-CheckFreshServices
+         $all=R21-CompleteSafe
+         R21-AssertSingleCore ($all.Substring($script:armOffset))
++        if (!$reminded -and $timer.Elapsed.TotalSeconds -ge 15) {
++            Write-Host '请暂停并退出播放器或关闭铃声预览，等待检测完成。不要再次播放。' -ForegroundColor Yellow
++            $reminded=$true
++        }
+         $proof=R21-PlaybackPhaseProof $all $phaseStart $Cycle $Previous
+         if ($proof) {
+             Mark ('R21_CYCLE_'+$Cycle+'_CLEAN_STANDBY_GENERATION='+$proof.Generation)
+             Mark ('R21_CYCLE_'+$Cycle+'_PROTECTED_PER_ACTIVATION_PROOF=1')
+             if ($periodProgress) {Mark ('R21_CYCLE_'+$Cycle+'_DSP_PERIOD_PROGRESS=OBSERVED')} else {Mark ('R21_CYCLE_'+$Cycle+'_DSP_PERIOD_PROGRESS=UNKNOWN (actual same-running-PCM pointer increase not observed)')}
+             # A person's own hearing is separate from the kernel evidence.
+-            $heard=Read-Host ('Did you actually hear sound from the phone speakers in playback '+$Cycle+'? Enter y if yes, otherwise n')
++            $heard=Read-Host '本轮是否真的听到手机扬声器出声？听到输入 y，否则输入 n'
+             if ($heard -cnotmatch '^[yY]$') {Mark ('R21_CYCLE_'+$Cycle+'_OPERATOR_REPORTED_AUDIBLE=NO_OR_UNCONFIRMED');throw 'Software lifecycle proved, but actual audible sound not confirmed. No further playback.'}
+             Mark ('R21_CYCLE_'+$Cycle+'_OPERATOR_REPORTED_AUDIBLE=YES')
+             R21-LiveCheck;R21-CheckFreshServices;Same-Phone;R21-RprocCheck
+@@ -1495,8 +1508,13 @@
+         Start-Sleep -Seconds 1
+     }
+     if ($periodProgress) {Mark ('R21_CYCLE_'+$Cycle+'_DSP_PERIOD_PROGRESS=OBSERVED')} else {Mark ('R21_CYCLE_'+$Cycle+'_DSP_PERIOD_PROGRESS=UNKNOWN')}
++    $observed=(R21-CompleteSafe).Substring($phaseStart)
++    if ($observed -notmatch 'Flame normal (media source|AFE RX source verified|per-unit original Cirrus source accepted)' -and (R21-CurrentNativeEvidence) -notmatch 'Flame Native playback (first-write|first-pcm-submit|start )') {
++        throw '本轮未观察到播放写入或扬声器路由，无法判定校准结果。请停止播放并保留日志。'
++    }
+     Write-Host 'Clean standby was not proved. Pause/stop normal playback now, do not repeat or force any control.'
+     throw ('Cycle '+$Cycle+' actual guard did not reach complete clean retirement within the observation window. No further playback.')
++    } finally { $script:quietPlayback=$false }
+ }
+ 
+ function Snapshot([string]$Phase) {
