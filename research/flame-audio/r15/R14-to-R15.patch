@@ -1,0 +1,1036 @@
+diff --git a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+index 6f0f28f..2a3c31e 100644
+--- a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
++++ b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+@@ -2082,9 +2082,6 @@
+ 		usb-in-status@1300 {
+ 			compatible = "google,flame-pm8150b-usbin-status";
+ 			reg = <0x1300>;
+-			interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
+-				     <0x2 0x11 0x7 IRQ_TYPE_EDGE_BOTH>;
+-			interrupt-names = "usbin-plugin", "switcher-power-ok";
+ 		};
+ 	};
+ };
+diff --git a/drivers/power/supply/pm8150b_usbin_status.c b/drivers/power/supply/pm8150b_usbin_status.c
+index f294a69..4d7eff0 100644
+--- a/drivers/power/supply/pm8150b_usbin_status.c
++++ b/drivers/power/supply/pm8150b_usbin_status.c
+@@ -12,7 +12,6 @@
+  * current, OTG, Type-C, thermal limits, or any protection register.
+  */
+ #include <linux/bits.h>
+-#include <linux/interrupt.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+@@ -136,17 +135,10 @@ static void pm8150b_usb_notify(struct pm8150b_usbin *u)
+ 		power_supply_changed(u->psy);
+ }
+ 
+-static irqreturn_t pm8150b_usb_irq(int irq, void *data)
+-{
+-	struct pm8150b_usbin *u = data;
+-
+-	pm8150b_usb_notify(u);
+-	return IRQ_HANDLED;
+-}
+-
+ /* The selected path may settle after a physical plug event. Deferrable,
+- * freezable fallback reads only when already awake; no timer wakeup and
+- * no periodic duplicate uevent. Also handles inaccessible optional IRQs.
++ * freezable work reads only when already awake; no timer wakeup and no
++ * periodic duplicate uevent. Unlike the full SMB5 charger driver, this
++ * status-only device must not configure/acknowledge PMIC charger IRQs.
+  */
+ static void pm8150b_usb_poll(struct work_struct *work)
+ {
+@@ -177,12 +169,9 @@ static int pm8150b_usb_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct power_supply_config cfg = {};
+-	static const char * const irq_names[] = {
+-		"usbin-plugin", "switcher-power-ok",
+-	};
+ 	struct pm8150b_usbin *u;
+ 	u32 base, sid;
+-	int ret, irq, i;
++	int ret;
+ 
+ 	if (!of_machine_is_compatible("google,floral-sm8150") ||
+ 	    !dev->parent || !dev->parent->of_node ||
+@@ -205,32 +194,19 @@ static int pm8150b_usb_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, PTR_ERR(u->psy),
+ 				     "failed to register USB input status\n");
+ 
+-	/* Devres release order: IRQs -> poll -> power supply -> private
+-	 * memory. No callback can touch the released power supply.
++	/* Devres release order: poll -> power supply -> private memory.
++	 * No callback can touch the released power supply.
+ 	 */
+ 	INIT_DEFERRABLE_WORK(&u->poll_work, pm8150b_usb_poll);
+ 	ret = devm_add_action_or_reset(dev, pm8150b_usb_cancel, u);
+ 	if (ret)
+ 		return ret;
+-	for (i = 0; i < ARRAY_SIZE(irq_names); ++i) {
+-		irq = platform_get_irq_byname_optional(pdev, irq_names[i]);
+-		if (irq == -EPROBE_DEFER)
+-			return irq;
+-		if (irq < 0) {
+-			dev_warn(dev, "%s IRQ unavailable (%d); polling\n",
+-				 irq_names[i], irq);
+-			continue;
+-		}
+-		ret = devm_request_threaded_irq(dev, irq, NULL, pm8150b_usb_irq,
+-						IRQF_ONESHOT, irq_names[i], u);
+-		if (ret)
+-			dev_warn(dev, "%s IRQ unavailable (%d); polling\n",
+-				 irq_names[i], ret);
+-	}
+-	pm8150b_usb_notify(u);
+-	queue_delayed_work(system_freezable_wq, &u->poll_work,
+-			   round_jiffies_relative(5 * HZ));
+-	dev_info(dev, "read-only PM8150B USB input status registered\n");
++	/* Do not change interrupt configuration or contend for charger
++	 * event ownership. Keep initial reads out of the synchronous probe;
++	 * normal power-supply property reads remain direct hardware reads.
++	 */
++	queue_delayed_work(system_freezable_wq, &u->poll_work, 0);
++	dev_info(dev, "read-only PM8150B USB input status registered (poll-only)\n");
+ 	return 0;
+ }
+ 
+diff --git a/sound/soc/qcom/flame-machine-binder.c b/sound/soc/qcom/flame-machine-binder.c
+index 430ece5..11b2b35 100644
+--- a/sound/soc/qcom/flame-machine-binder.c
++++ b/sound/soc/qcom/flame-machine-binder.c
+@@ -46,6 +46,12 @@ struct flame_machine_binding {
+ 	bool source_held, cirrus_held, gate_held, gate_bound;
+ 	bool component_registered, card_registered;
+ 	bool normal_providers, cirrus_registered;
++	/* Successful ALSA publication is distinct from complete normal HAL
++	 * admission. Once userspace can open ALSA, a later provider error must
++	 * not force unregister and wait for arbitrary userspace file closure.
++	 */
++	bool normal_endpoints_ready;
++	int normal_admission_error;
+ 	struct notifier_block amp_fault_nb;
+ 	bool amp_fault_registered;
+ 	struct snd_soc_dai_link *original_links;
+@@ -355,7 +361,7 @@ int flame_machine_normal_owner_check_locked(struct flame_audio_owner *o,
+ 	    !b->stream || !b->routing || (!stream && !routing))
+ 		return -ENODEV;
+ 	lockdep_assert_held(o->lock);
+-	if (!b->card_registered || !b->card || !o->machine_live ||
++	if (!b->card_registered || !b->normal_endpoints_ready || !b->card || !o->machine_live ||
+ 	    (stream && stream != b->stream) || (routing && routing != b->routing) ||
+ 	    !device_is_bound(b->stream) || !device_is_bound(b->routing) ||
+ 	    !b->stream->parent || !b->routing->parent ||
+@@ -647,7 +653,7 @@ static bool flame_machine_prereqs_complete(const struct flame_machine_prerequisi
+ 
+ static int flame_machine_binding_prepare_mode(struct snd_soc_card *card,
+ 		const struct flame_machine_prerequisites *prereq,
+-		struct flame_machine_binding **out, bool normal)
++		struct flame_machine_binding **out, bool normal, bool *child_bound)
+ {
+ 	struct flame_machine_binding *b;
+ 	struct flame_audio_provider_pair *pair;
+@@ -658,6 +664,8 @@ static int flame_machine_binding_prepare_mode(struct snd_soc_card *card,
+ 	if (!out)
+ 		return -EINVAL;
+ 	*out = NULL;
++	if (child_bound)
++		*child_bound = false;
+ 	/* Missing providers do NOT touch the original card, graph or hardware. */
+ 	if (!card || !flame_machine_prereqs_complete(prereq) ||
+ 	    snd_soc_card_is_instantiated(card) || card->devres_dev)
+@@ -748,6 +756,13 @@ static int flame_machine_binding_prepare_mode(struct snd_soc_card *card,
+ 	b->machine.close_output_locked = flame_machine_close_locked;
+ 	b->machine.confirm_muted_locked = flame_machine_confirm_muted_locked;
+ 	ret = flame_machine_add_hostless(b);
++	/* A successful child probe advances deferred_trigger_count even if
++	 * a subsequent ASoC operation fails. Report the actual successful
++	 * bind before rolling it back, so the parent won't recreate the
++	 * same child indefinitely while waiting on an unrelated supplier.
++	 */
++	if (child_bound)
++		*child_bound = b->component_registered;
+ 	if (ret)
+ 		goto fail;
+ 	ret = qcom_flame_vi_machine_append_links(&b->machine, card, &b->hostless->dev);
+@@ -765,11 +780,12 @@ int flame_machine_binding_prepare(struct snd_soc_card *card,
+ 		const struct flame_machine_prerequisites *prereq,
+ 		struct flame_machine_binding **out)
+ {
+-	return flame_machine_binding_prepare_mode(card, prereq, out, false);
++	return flame_machine_binding_prepare_mode(card, prereq, out, false, NULL);
+ }
+ 
+ int flame_machine_binding_prepare_normal(struct snd_soc_card *card,
+-					 struct flame_machine_binding **out)
++					 struct flame_machine_binding **out,
++					 bool *child_bound)
+ {
+ 	struct flame_static_afe_source *source;
+ 	struct flame_cirrus_provider *cirrus;
+@@ -777,9 +793,10 @@ int flame_machine_binding_prepare_normal(struct snd_soc_card *card,
+ 	struct flame_machine_prerequisites prereq;
+ 	int ret;
+ 
+-	if (!out || !card || !card->dev)
++	if (!out || !child_bound || !card || !card->dev)
+ 		return -EINVAL;
+ 	*out = NULL;
++	*child_bound = false;
+ #ifndef CONFIG_SND_SOC_QDSP6_FLAME_CALIBRATION_DMA
+ 	return -EOPNOTSUPP;
+ #endif
+@@ -801,7 +818,7 @@ int flame_machine_binding_prepare_normal(struct snd_soc_card *card,
+ 		.cirrus_ctx = cirrus, .cirrus_ops = &flame_cirrus_provider_ops,
+ 		.gate_ctx = gate, .gate_ops = &flame_normal_gate_ops,
+ 	};
+-	ret = flame_machine_binding_prepare_mode(card, &prereq, out, true);
++	ret = flame_machine_binding_prepare_mode(card, &prereq, out, true, child_bound);
+ 	/* Binder owns independent references from its actual acquire methods. */
+ 	flame_normal_gate_put(gate);
+ cirrus_put:
+@@ -830,7 +847,8 @@ static int flame_machine_physical_health_locked(void *ctx,
+ 	lockdep_assert_held(b->lock);
+ 	if (!b->dapm_gate)
+ 		return -ENODEV;
+-	if (!b->owner || !view || !b->card_registered || !b->gate_bound) {
++	if (!b->owner || !view || !b->card_registered ||
++	    !b->normal_endpoints_ready || !b->gate_bound) {
+ 		ret = -ESTALE;
+ 		goto close_on_error;
+ 	}
+@@ -982,7 +1000,8 @@ static int flame_machine_dapm_check_locked(void *ctx)
+ 	struct flame_machine_binding *b = ctx;
+ 	struct qcom_flame_vi_machine *m;
+ 
+-	if (!b || !b->owner || !b->card_registered || !b->gate_bound || !b->dapm_gate)
++	if (!b || !b->owner || !b->card_registered || !b->normal_endpoints_ready ||
++	    !b->gate_bound || !b->dapm_gate)
+ 		return -ENODEV;
+ 	lockdep_assert_held(b->lock);
+ 	m = &b->machine;
+@@ -1029,6 +1048,59 @@ static int flame_machine_amp_fault(struct notifier_block *nb,
+ 	return NOTIFY_OK;
+ }
+ 
++/*
++ * snd_soc_register_card() has already published the actual ALSA card.
++ * snd_soc_unregister_card() calls snd_card_disconnect_sync() and can wait
++ * indefinitely for a userspace mixer/PCM fd. In probe this is especially
++ * problematic while Android's ordinary audio service is starting. Preserve
++ * the successfully published protected graph, explicitly deny normal
++ * admission, report the actual error, and attempt physical closure.
++ *
++ * Do not turn a provider failure into a successful audio assertion.
++ * Do not retry, expose a competing diagnostic owner, or call normal
++ * endpoint/ASoC teardown from this error path. If the card was never
++ * published, ordinary rollback remains valid.
++ */
++static int flame_machine_registration_failed(struct flame_machine_binding *b,
++					     int error)
++{
++	int close = -ENODEV;
++
++	if (!b->normal_providers || !b->card_registered ||
++	    !snd_soc_card_is_instantiated(b->card))
++		return error;
++
++	mutex_lock(b->lock);
++	b->normal_endpoints_ready = false;
++	b->normal_admission_error = error;
++	if (b->owner)
++		b->owner->output_fault = true;
++	if (b->dapm_gate)
++		close = cs35l36_flame_dapm_gate_revoke_locked(b->dapm_gate);
++	else if (b->top && b->bottom)
++		close = cs35l36_flame_output_close(b->card, b->top, b->bottom);
++	mutex_unlock(b->lock);
++
++	/* A Cirrus endpoint may have registered successfully before audio-cal
++	 * failed. Its unregister stops admission and drains misc operations,
++	 * but never waits for arbitrary userspace file closure. No actual
++	 * audio-cal session could have opened on this failed registration.
++	 */
++	if (b->cirrus_registered) {
++		flame_cirrus_provider_unregister(b->cirrus_ctx);
++		b->cirrus_registered = false;
++	}
++	dev_err(b->card->dev,
++		"Flame protected card retained; normal HAL admission failed=%d output-close=%d\n",
++		error, close);
++	return 0; /* platform binding retained, not an audio success */
++}
++
++int flame_machine_binding_normal_status(struct flame_machine_binding *b)
++{
++	return b ? READ_ONCE(b->normal_admission_error) : -ENODEV;
++}
++
+ int flame_machine_binding_register(struct flame_machine_binding *b)
+ {
+ 	int ret;
+@@ -1044,13 +1116,13 @@ int flame_machine_binding_register(struct flame_machine_binding *b)
+ 	b->card_registered = true;
+ 	if (!snd_soc_card_is_instantiated(b->card) || !b->gate_bound ||
+ 	    !b->owner->machine_live)
+-		return -EIO;
++		return flame_machine_registration_failed(b, -EIO);
+ 	b->amp_fault_nb.notifier_call = flame_machine_amp_fault;
+ 	kref_get(&b->refs);
+ 	ret = cs35l36_flame_fault_register(&b->amp_fault_nb);
+ 	if (ret) {
+ 		flame_machine_binding_put(b);
+-		return ret;
++		return flame_machine_registration_failed(b, ret);
+ 	}
+ 	b->amp_fault_registered = true;
+ 	/* A fault before subscription reached the sticky codec latch; close
+@@ -1065,18 +1137,23 @@ int flame_machine_binding_register(struct flame_machine_binding *b)
+ 		flame_audio_owner_amp_fault_locked(b->owner);
+ 	mutex_unlock(b->lock);
+ 	if (ret)
+-		return ret;
+-	/* The real gate and graph have bound before ALSA publication. This
+-	 * candidate still denies all RX and refuses absent actual session.
+-	 * Register the authorized normal endpoint only after card is live.
+-	 */
+-	ret = flame_audio_owner_register(b->owner);
+-	if (!ret && b->normal_providers) {
++		return flame_machine_registration_failed(b, ret);
++
++	if (b->normal_providers) {
++		/* Cirrus registration requires the bound owner but does not open
++		 * a session. Publish it first; msm_audio_cal must never accept
++		 * normal type39 SET while its required peer endpoint is absent.
++		 */
+ 		ret = flame_cirrus_provider_register(b->cirrus_ctx, b->owner);
+-		if (!ret)
+-			b->cirrus_registered = true;
++		if (ret)
++			return flame_machine_registration_failed(b, ret);
++		b->cirrus_registered = true;
++		mutex_lock(b->lock);
++		b->normal_endpoints_ready = true;
++		mutex_unlock(b->lock);
+ 	}
+-	return ret;
++	ret = flame_audio_owner_register(b->owner);
++	return ret ? flame_machine_registration_failed(b, ret) : 0;
+ }
+ 
+ void flame_machine_binding_destroy(struct flame_machine_binding *b)
+@@ -1087,6 +1164,9 @@ void flame_machine_binding_destroy(struct flame_machine_binding *b)
+ 	if (!b)
+ 		return;
+ 	card = b->card;
++	mutex_lock(b->lock);
++	b->normal_endpoints_ready = false;
++	mutex_unlock(b->lock);
+ 	if (b->cirrus_registered) {
+ 		flame_cirrus_provider_unregister(b->cirrus_ctx);
+ 		b->cirrus_registered = false;
+diff --git a/sound/soc/qcom/flame-machine-binder.h b/sound/soc/qcom/flame-machine-binder.h
+index 376f815..3cd48cb 100644
+--- a/sound/soc/qcom/flame-machine-binder.h
++++ b/sound/soc/qcom/flame-machine-binder.h
+@@ -81,6 +81,9 @@ int flame_machine_binding_prepare(struct snd_soc_card *card,
+ int flame_machine_binding_late_probe(struct flame_machine_binding *b,
+ 				     struct snd_soc_card *card);
+ int flame_machine_binding_register(struct flame_machine_binding *b);
++/* A published normal card may be retained with all audio admission denied
++ * after a provider/endpoint failure; this is the actual latched errno. */
++int flame_machine_binding_normal_status(struct flame_machine_binding *b);
+ /* Machine platform remove BEFORE ASoC unregister/devres/DAI cleanup. */
+ void flame_machine_binding_destroy(struct flame_machine_binding *b);
+ 
+@@ -90,8 +93,11 @@ void flame_machine_binding_destroy(struct flame_machine_binding *b);
+  * calibration can progress muted, not assert physical feedback or unmute.
+  * Missing binding prerequisites unwind before publication, for ordinary
+  * fallback. No alternative pair on a successfully bound normal card. */
++/* child_bound reports a successful internal component probe even on a
++ * later failure, before private rollback advances deferred reprobe state. */
+ int flame_machine_binding_prepare_normal(struct snd_soc_card *card,
+-					 struct flame_machine_binding **out);
++					 struct flame_machine_binding **out,
++					 bool *child_bound);
+ 
+ /* Actual normal FE/ADM access only while real card lifetime is held.
+  * Getter returns retained owner; caller must put. Owner check takes the
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-owner.c b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+index 2f73e75..d597a7c 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -5,6 +5,10 @@
+  * never successful; no new raw DMA/address/RTAC interface is introduced.
+  */
+ #include <linux/dma-buf.h>
++#include <linux/atomic.h>
++#include <linux/capability.h>
++#include <linux/moduleparam.h>
++#include <linux/timekeeping.h>
+ #include <linux/cred.h>
+ #include <linux/iosys-map.h>
+ #include <linux/pid.h>
+@@ -31,6 +35,7 @@
+ #include "flame-cirrus-provider.h"
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+ #include "flame-core-cal-dma.h"
++#include "flame-cirrus-persist-source.h"
+ #endif
+ #include "flame-cirrus-guard.h"
+ #include "flame-fixed-global-lease.h"
+@@ -39,6 +44,74 @@
+ #include "q6afe.h"
+ #include "../flame-vi-machine.h"
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++/* The stock service attempts CORE calibration while Android is still
++ * booting. A real remote mapped experiment is not a boot prerequisite.
++ * Never allow an automatic probe, timeout or command-line option to arm
++ * this path. The operator must first establish the stable desktop and
++ * original read-only persist source, then explicitly reinitialize the
++ * normal HAL. Arm grants no calibration, ACK, owner or playback proof.
++ */
++enum flame_normal_init_state {
++	FLAME_NORMAL_UNARMED,
++	FLAME_NORMAL_ARMED,
++	FLAME_NORMAL_CONSUMED,
++};
++static atomic_t flame_normal_init = ATOMIC_INIT(FLAME_NORMAL_UNARMED);
++
++static int flame_normal_init_set(const char *val, const struct kernel_param *kp)
++{
++	/* Refuse boot command line/module init and non-privileged writers.
++	 * Root still needs existing DAC/SELinux permission on sysfs.
++	 * Elapsed time is only a minimum, not proof Android is ready.
++	 */
++	if (system_state != SYSTEM_RUNNING || !current->mm ||
++	    !capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	if (!val || !sysfs_streq(val, "arm"))
++		return -EINVAL;
++	if (ktime_get_boottime_seconds() < 120)
++		return -EAGAIN;
++	if (atomic_cmpxchg(&flame_normal_init, FLAME_NORMAL_UNARMED,
++			   FLAME_NORMAL_ARMED) != FLAME_NORMAL_UNARMED)
++		return -EALREADY;
++	pr_info("Flame normal HAL postboot armed; no DSP command sent\n");
++	return 0;
++}
++
++static int flame_normal_init_get(char *buf, const struct kernel_param *kp)
++{
++	int state = atomic_read(&flame_normal_init);
++
++	return scnprintf(buf, PAGE_SIZE, "%s\n",
++			 state == FLAME_NORMAL_UNARMED ? "unarmed" :
++			 state == FLAME_NORMAL_ARMED ? "armed" : "consumed");
++}
++static const struct kernel_param_ops flame_normal_init_ops = {
++	.set = flame_normal_init_set,
++	.get = flame_normal_init_get,
++};
++module_param_cb(normal_init, &flame_normal_init_ops, NULL, 0600);
++MODULE_PARM_DESC(normal_init, "Explicit one-shot postboot normal HAL initialization (arm)");
++
++static bool flame_normal_init_armed(void)
++{
++	return atomic_read(&flame_normal_init) == FLAME_NORMAL_ARMED;
++}
++
++static int flame_normal_init_consume(void)
++{
++	/* Irreversible for this boot even if the following real arm/send
++	 * fails. No guessed cleanup, second MAP or replay is allowed.
++	 */
++	if (atomic_cmpxchg(&flame_normal_init, FLAME_NORMAL_ARMED,
++			   FLAME_NORMAL_CONSUMED) != FLAME_NORMAL_ARMED)
++		return -EALREADY;
++	pr_info("Flame normal HAL postboot attempt consumed\n");
++	return 0;
++}
++#endif
++
+ struct flame_audio_owner_route {
+ 	struct flame_cal_desc topology, common;
+ 	struct flame_afe_inline_snapshot *snapshot;
+@@ -442,6 +515,22 @@ static int flame_owner_open(void *ctx, const struct cred *cred, u64 epoch, void
+ 	if (cred != current_cred() || flame_audio_cal_normal_cred(cred))
+ 		return -EACCES;
+ 	*session = NULL;
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	/* Before explicit postboot arm emulate the stable baseline's missing
++	 * calibration provider: fail immediately, never create a session or
++	 * wait on DSP/boot readiness. The normal init service may reopen after
++	 * a deliberate, standard init stop/start once the desktop is ready.
++	 */
++	if (!flame_normal_init_armed()) {
++		pr_info_once("Flame normal HAL deferred; no remote registration\n");
++		return -ENODEV;
++	}
++	ret = flame_cirrus_persist_preflight_normal();
++	if (ret) {
++		pr_info_ratelimited("Flame normal HAL postboot original source metadata ret=%d\n", ret);
++		return ret;
++	}
++#endif
+ 	mutex_lock(o->lock);
+ 	ret = flame_owner_ready_locked(o);
+ 	if (ret)
+@@ -707,6 +796,11 @@ static int flame_owner_set_global(void *ctx, void *session, const struct flame_a
+ 	if (!s || !r || !reg || r->type != FLAME_CORE_CUSTOM_TOPOLOGIES ||
+ 	    r->op != FLAME_CAL_SET || r->extent != FLAME_GLOBAL_V3_FIXED_BYTES)
+ 		return -EOPNOTSUPP;
++	/* No automatic registration from the stock early boot service, even
++	 * if a caller could reach this method without going through open.
++	 */
++	if (!flame_normal_init_armed())
++		return -EAGAIN;
+ 	/* Normal endpoint lock is already held. Actual detach first stops
+ 	 * the endpoint before card/provider removal. Lock DPCM before the
+ 	 * retained owner pair, consistent with the actual PCM callbacks.
+@@ -734,6 +828,14 @@ static int flame_owner_set_global(void *ctx, void *session, const struct flame_a
+ 		goto out;
+ 	}
+ 	ret = flame_owner_close_output_locked(o, s);
++	if (ret)
++		goto out;
++	/* Actual normal HAL, actual original GPT persist mount + file access.
++	 * Metadata preflight is repeated here, not just trusted from the
++	 * operator's shell. Later exact ioctl222 still must verify contents.
++	 */
++	ret = flame_cirrus_persist_preflight_normal();
++	dev_info(card->dev, "Flame normal HAL postboot original source metadata ret=%d\n", ret);
+ 	if (ret)
+ 		goto out;
+ 	ret = flame_owner_read_asset(FLAME_NORMAL_GLOBAL_PATH, FLAME_ACDB_GLOBAL_BYTES, &fw);
+@@ -750,6 +852,8 @@ static int flame_owner_set_global(void *ctx, void *session, const struct flame_a
+ 							o, s->session_epoch, reg, source, v.core, v.afe);
+ 		local_prepared = !ret;
+ 	}
++	if (!ret)
++		ret = flame_normal_init_consume();
+ 	if (!ret)
+ 		ret = flame_core_cal_dma_arm_remote_locked(o->cal_dma, &s->global,
+ 							o, s->session_epoch, reg, source, v.core, v.afe);
+diff --git a/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c b/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c
+index f01bf88..090ad16 100644
+--- a/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c
++++ b/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c
+@@ -43,7 +43,7 @@ static_assert(sizeof(struct flame_ioc64) == 24);
+ 
+ struct flame_cirrus_persist_source {
+     struct file *factory;
+-    struct path root;
++    struct path root, audio;
+     const struct cred *cred;
+     struct pid *producer;
+     const void *owner;
+@@ -62,7 +62,7 @@ static bool flame_cal_board(void)
+         !strcmp(model, "Google Pixel 4");
+ }
+ 
+-static bool flame_cal_orig_root(const struct path *root)
++static bool flame_cal_ro_partition(const struct path *root)
+ {
+     const struct vfsmount *mnt;
+     struct super_block *sb;
+@@ -73,8 +73,7 @@ static bool flame_cal_orig_root(const struct path *root)
+         return false;
+     mnt = root->mnt;
+     sb = root->dentry->d_sb;
+-    if (!sb || root->dentry != mnt->mnt_root ||
+-        root->dentry != sb->s_root || mnt->mnt_sb != sb ||
++    if (!sb || mnt->mnt_sb != sb ||
+         (mnt->mnt_flags & need) != need || !sb_rdonly(sb) ||
+         sb->s_magic != EXT4_SUPER_MAGIC)
+         return false;
+@@ -88,13 +87,189 @@ static bool flame_cal_orig_root(const struct path *root)
+         !strncmp(bdev->bd_meta_info->volname, "persist", sizeof("persist"));
+ }
+ 
++static bool flame_cal_orig_root(const struct path *root)
++{
++    return flame_cal_ro_partition(root) &&
++        root->dentry == root->mnt->mnt_root &&
++        root->dentry == root->dentry->d_sb->s_root;
++}
++
+ static bool flame_cal_component(const struct dentry *d, const char *name)
+ {
+     size_t n = strlen(name);
+     return d && d->d_name.len == n && !memcmp(d->d_name.name, name, n);
+ }
+ 
+-static int flame_cal_original_file(const struct path *root, struct file *f)
++/*
++ * Direct original persist mounts remain supported. Alternatively keep the
++ * existing Android persist directory intact and bind just the ORIGINAL
++ * audio subtree read-only, from an independent full original mount.
++ * The canonical audio directory must be the identical physical child
++ * dentry of the verified original GPT partition root, never a copy.
++ */
++static bool flame_cal_orig_audio(const struct path *root,
++                                const struct path *audio)
++{
++    if (!flame_cal_orig_root(root) || !flame_cal_ro_partition(audio) ||
++        audio->dentry->d_sb != root->dentry->d_sb ||
++        audio->dentry->d_parent != root->dentry ||
++        !flame_cal_component(audio->dentry, "audio") ||
++        !d_is_dir(audio->dentry))
++        return false;
++    return audio->mnt == root->mnt ||
++        audio->dentry == audio->mnt->mnt_root;
++}
++
++/* The two lookups must designate the actual same physical dentry,
++ * not equal bytes, a pathname resemblance or just the same partition.
++ * source is reached through the independent original full mount.
++ */
++static bool flame_cal_same_original(const struct path *root,
++                                     const struct path *source,
++                                     const struct path *bound)
++{
++    return source->mnt == root->mnt &&
++        source->dentry == bound->dentry &&
++        d_inode(source->dentry) &&
++        d_inode(source->dentry) == d_inode(bound->dentry) &&
++        source->dentry->d_sb == bound->dentry->d_sb &&
++        source->dentry->d_sb == root->dentry->d_sb;
++}
++
++static int flame_cal_resolve_paths(struct path *root, struct path *audio)
++{
++    struct path ram_parent = {0}, original = {0};
++    bool alternate = false;
++    int ret;
++
++    memset(root, 0, sizeof(*root));
++    memset(audio, 0, sizeof(*audio));
++    ret = kern_path("/mnt/vendor/persist",
++               LOOKUP_FOLLOW | LOOKUP_NO_SYMLINKS, root);
++    if (ret)
++        goto fail;
++    if (!flame_cal_orig_root(root)) {
++        /* The authorized alternative preserves this boot's original RAM
++         * persist directory (including data/secnvm and other contents).
++         * Never authorize a bind over another persistent filesystem.
++         */
++        if (!root->dentry->d_sb || root->dentry->d_sb->s_magic != TMPFS_MAGIC ||
++            !d_is_dir(root->dentry)) {
++            ret = -EXDEV;
++            goto put_root;
++        }
++        ram_parent = *root;
++        memset(root, 0, sizeof(*root));
++        alternate = true;
++        ret = kern_path("/mnt/vendor/flame-persist-ro",
++                   LOOKUP_FOLLOW | LOOKUP_NO_SYMLINKS, root);
++        if (ret)
++            goto fail;
++    }
++    if (!flame_cal_orig_root(root)) {
++        ret = -EXDEV;
++        goto put_root;
++    }
++    ret = kern_path("/mnt/vendor/persist/audio",
++               LOOKUP_FOLLOW | LOOKUP_NO_SYMLINKS, audio);
++    if (ret)
++        goto put_root;
++    if (!flame_cal_orig_audio(root, audio)) {
++        ret = -EXDEV;
++        goto put_audio;
++    }
++    if (alternate) {
++        if (audio->mnt == root->mnt || audio->mnt == ram_parent.mnt ||
++            audio->mnt->mnt_root != audio->dentry) {
++            ret = -EXDEV;
++            goto put_audio;
++        }
++        ret = kern_path("/mnt/vendor/flame-persist-ro/audio",
++                   LOOKUP_FOLLOW | LOOKUP_NO_SYMLINKS, &original);
++        if (ret)
++            goto put_audio;
++        if (!flame_cal_same_original(root, &original, audio))
++            ret = -EXDEV;
++        path_put(&original);
++        if (ret)
++            goto put_audio;
++    } else if (audio->mnt != root->mnt) {
++        ret = -EXDEV;
++        goto put_audio;
++    }
++    if (ram_parent.mnt)
++        path_put(&ram_parent);
++    return 0;
++put_audio:
++    path_put(audio);
++put_root:
++    path_put(root);
++fail:
++    if (ram_parent.mnt)
++        path_put(&ram_parent);
++    memset(root, 0, sizeof(*root));
++    memset(audio, 0, sizeof(*audio));
++    return ret;
++}
++
++static int flame_cal_paths_current(const struct path *root,
++                                   const struct path *audio)
++{
++    struct path current_root, current_audio;
++    int ret;
++
++    ret = flame_cal_resolve_paths(&current_root, &current_audio);
++    if (ret)
++        return ret;
++    if (!path_equal(root, &current_root) ||
++        !path_equal(audio, &current_audio))
++        ret = -ESTALE;
++    path_put(&current_audio);
++    path_put(&current_root);
++    return ret;
++}
++
++static int flame_cal_file_paths_current(const struct path *root,
++                                        const struct path *audio,
++                                        const struct file *f)
++{
++    struct path stock, original, alias;
++    int ret;
++
++    ret = kern_path("/mnt/vendor/persist/audio/audio.cal",
++               LOOKUP_FOLLOW | LOOKUP_NO_SYMLINKS, &stock);
++    if (ret)
++        return ret;
++    if (!path_equal(&stock, &f->f_path))
++        ret = -ESTALE;
++    /* The original Cirrus normal library opens /persist/audio/audio.cal.
++     * Follow that existing stock alias under its real credentials, then
++     * require exactly the already-proven canonical file/mount identity.
++     * This supplies no alternate lookup, data or permission.
++     */
++    if (!ret) {
++        ret = kern_path("/persist/audio/audio.cal", LOOKUP_FOLLOW, &alias);
++        if (!ret) {
++            if (!path_equal(&stock, &alias))
++                ret = -EXDEV;
++            path_put(&alias);
++        }
++    }
++    if (!ret && audio->mnt != root->mnt) {
++        ret = kern_path("/mnt/vendor/flame-persist-ro/audio/audio.cal",
++                   LOOKUP_FOLLOW | LOOKUP_NO_SYMLINKS, &original);
++        if (!ret) {
++            if (!flame_cal_same_original(root, &original, &stock))
++                ret = -EXDEV;
++            path_put(&original);
++        }
++    }
++    path_put(&stock);
++    return ret;
++}
++
++static int flame_cal_original_file(const struct path *root,
++                                   const struct path *audio, struct file *f)
+ {
+     static const char label[] = "u:object_r:persist_audio_file:s0";
+     struct lsm_context sec = {0};
+@@ -103,18 +278,20 @@ static int flame_cal_original_file(const struct path *root, struct file *f)
+     int ret;
+     bool label_match;
+ 
+-    if (!flame_cal_orig_root(root) || !f || f->f_path.mnt != root->mnt)
++    if (!flame_cal_orig_audio(root, audio) || !f || f->f_path.mnt != audio->mnt)
+         return -EXDEV;
+     d = f->f_path.dentry;
+     inode = file_inode(f);
+     if (!flame_cal_component(d, "audio.cal") ||
+-        !flame_cal_component(d->d_parent, "audio") ||
+-        d->d_parent->d_parent != root->dentry || d->d_sb != root->dentry->d_sb ||
++        d->d_parent != audio->dentry || d->d_sb != root->dentry->d_sb ||
+         !inode || !S_ISREG(inode->i_mode) ||
+         inode->i_nlink != 1 || i_size_read(inode) != sizeof(struct flame_cal_original) ||
+         !(f->f_mode & FMODE_READ) || f->f_mode & FMODE_WRITE)
+         return -EKEYREJECTED;
+ 
++    ret = flame_cal_file_paths_current(root, audio, f);
++    if (ret)
++        return ret;
+     ret = security_inode_getsecctx(inode, &sec);
+     if (ret)
+         return ret;
+@@ -125,6 +302,48 @@ static int flame_cal_original_file(const struct path *root, struct file *f)
+     return label_match ? 0 : -EACCES;
+ }
+ 
++/*
++ * Metadata-only admission check before any normal HAL remote calibration
++ * transaction. Never establishes the per-unit calibration result: genuine
++ * same-session ioctl222 plus exact source bytes remains separately required.
++ * No credential override, mount, device/block access, calibration data read,
++ * or DSP submission. Missing or unreadable original source fails closed.
++ */
++int flame_cirrus_persist_preflight_normal(void)
++{
++    struct path root, audio;
++    struct file *f;
++    int ret;
++
++    if (!flame_cal_board())
++        return -ENODEV;
++    ret = flame_audio_cal_normal_cred(current_cred());
++    if (ret)
++        return ret;
++    ret = flame_cal_resolve_paths(&root, &audio);
++    if (ret)
++        return ret;
++    f = filp_open("/mnt/vendor/persist/audio/audio.cal",
++           O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
++    if (IS_ERR(f)) {
++        ret = PTR_ERR(f);
++        goto out_root;
++    }
++    ret = flame_cal_original_file(&root, &audio, f);
++    if (!ret)
++        ret = security_file_permission(f, MAY_READ);
++    /* Match current source identity after the authorization check too. */
++    if (!ret)
++        ret = flame_cal_original_file(&root, &audio, f);
++    if (!ret)
++        ret = flame_cal_paths_current(&root, &audio);
++    fput(f);
++out_root:
++    path_put(&audio);
++    path_put(&root);
++    return ret;
++}
++
+ /* Exact same-device stock ioctl222 descriptor, no other ioctl or user address
+  * interpretation beyond copy_from_user of the fixed normal result. */
+ static int flame_cal_copy_222(unsigned int cmd, unsigned long arg,
+@@ -201,6 +420,8 @@ void flame_cirrus_persist_put(struct flame_cirrus_persist_source *src)
+         return;
+     if (src->factory)
+         fput(src->factory);
++    if (src->audio.mnt)
++        path_put(&src->audio);
+     if (src->root.mnt)
+         path_put(&src->root);
+     if (src->cred)
+@@ -245,23 +466,17 @@ int flame_cirrus_persist_accept_222_locked(struct mutex *lock,
+ 
+     /* This opens only the original source, with current normal audio
+      * service credentials, preserving kernel DAC and LSM checks. */
+-    ret = kern_path("/mnt/vendor/persist", LOOKUP_FOLLOW | LOOKUP_NO_SYMLINKS,
+-            &src->root);
+-    if (ret) {
+-        memset(&src->root, 0, sizeof(src->root));
+-        goto done;
+-    }
+-    if (!flame_cal_orig_root(&src->root)) {
+-        ret = -EXDEV;
++    ret = flame_cal_resolve_paths(&src->root, &src->audio);
++    if (ret)
+         goto done;
+-    }
+-    f = file_open_root(&src->root, "audio/audio.cal", O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
++    f = filp_open("/mnt/vendor/persist/audio/audio.cal",
++           O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
+     if (IS_ERR(f)) {
+         ret = PTR_ERR(f);
+         goto done;
+     }
+     src->factory = f;
+-    ret = flame_cal_original_file(&src->root, f);
++    ret = flame_cal_original_file(&src->root, &src->audio, f);
+     if (ret)
+         goto done;
+     /* normal kernel_read invokes rw_verify_area -> security_file_permission;
+@@ -271,7 +486,10 @@ int flame_cirrus_persist_accept_222_locked(struct mutex *lock,
+         ret = count < 0 ? (int)count : -EIO;
+         goto done;
+     }
+-    ret = flame_cal_original_file(&src->root, f);
++    ret = flame_cal_original_file(&src->root, &src->audio, f);
++    if (ret)
++        goto done;
++    ret = flame_cal_paths_current(&src->root, &src->audio);
+     if (ret)
+         goto done;
+     if (crypto_memneq(&authentic, &normal, sizeof(authentic))) {
+@@ -310,7 +528,6 @@ int flame_cirrus_persist_case_locked(struct mutex *lock, const void *owner,
+         const struct flame_audio_provider_view *view, u64 session_epoch,
+         u64 guard_generation, struct flame_cirrus_rx_case *out)
+ {
+-    struct path current_root;
+     int ret;
+     if (!out)
+         return -EINVAL;
+@@ -329,16 +546,10 @@ int flame_cirrus_persist_case_locked(struct mutex *lock, const void *owner,
+         return -EACCES;
+     /* A file reference may survive unmount; do not authorize a detached
+      * or replaced source in the current normal service's mount namespace. */
+-    ret = kern_path("/mnt/vendor/persist", LOOKUP_FOLLOW | LOOKUP_NO_SYMLINKS,
+-             &current_root);
+-    if (ret)
+-        return ret;
+-    if (!path_equal(&src->root, &current_root))
+-        ret = -ESTALE;
+-    path_put(&current_root);
++    ret = flame_cal_paths_current(&src->root, &src->audio);
+     if (ret)
+         return ret;
+-    ret = flame_cal_original_file(&src->root, src->factory);
++    ret = flame_cal_original_file(&src->root, &src->audio, src->factory);
+     if (!ret)
+         ret = security_file_permission(src->factory, MAY_READ);
+     if (ret)
+diff --git a/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.h b/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.h
+index 36d9d7b..7673074 100644
+--- a/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.h
++++ b/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.h
+@@ -21,6 +21,9 @@ struct flame_audio_provider_view;
+  * Caller must invalidate/free on session end, new service/guard epoch,
+  * SSR, provider removal or authentication loss. No source survives them.
+  */
++/* Metadata-only check of actual original read-only source by current HAL. */
++int flame_cirrus_persist_preflight_normal(void);
++
+ int flame_cirrus_persist_accept_222_locked(struct mutex *lock,
+     const void *owner, struct file *endpoint,
+     const struct flame_audio_provider_view *view, u64 session_epoch,
+diff --git a/sound/soc/qcom/sm8250.c b/sound/soc/qcom/sm8250.c
+index 6465ee4..ea98b2f 100644
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -697,12 +697,33 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
+ }
+ 
+ struct flame_machine_prerequisites;
++
++/* driver_probe_device() immediately requeues -EPROBE_DEFER if the
++ * deferred trigger counter advanced while this probe ran. Our successful
++ * ephemeral hostless child bind itself advances that counter; repeatedly
++ * returning DEFER after removing that child can stall deferred_probe_initcall
++ * before userspace exists. Only this otherwise failed, child-triggered
++ * attempt is converted, after the ordinary fallback really failed.
++ */
++static int sm8250_flame_defer_after_child(struct snd_soc_card *card, int ret,
++					 bool child_bound)
++{
++	if (ret != -EPROBE_DEFER || !child_bound)
++		return ret;
++
++	dev_err(card->dev,
++		"Flame hostless child already bound in this failed probe; suppress self-triggered defer (%d)\n",
++		ret);
++	return -EAGAIN;
++}
++
+ static int sm8250_platform_probe_internal(struct platform_device *pdev,
+ 					  const struct flame_machine_prerequisites *prereq)
+ {
+ 	struct snd_soc_card *card;
+ 	struct sm8250_snd_data *data;
+ 	struct device *dev = &pdev->dev;
++	bool child_bound = false;
+ 	int ret;
+ 
+ 	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);
+@@ -749,23 +770,41 @@ static int sm8250_platform_probe_internal(struct platform_device *pdev,
+ 	}
+ 	if (sm8250_is_flame(card)) {
+ 		flame_stage_set(card, 2, 0);
+-		ret = flame_machine_binding_prepare_normal(card, &data->flame_binding);
++		ret = flame_machine_binding_prepare_normal(card, &data->flame_binding, &child_bound);
+ 		if (!ret) {
+ 			data->flame_normal_path = true;
+ 			/* A real normal provider graph uses a single pair, source,
+ 			 * format and dedicated DMA lease. Do not publish a competing
+ 			 * factory diagnostic control or register the card twice. */
+ 			ret = flame_machine_binding_register(data->flame_binding);
+-			if (ret) {
++			if (!ret) {
++				int admission = flame_machine_binding_normal_status(data->flame_binding);
++
++				/* The actual card stays published on a late provider
++				 * failure, to avoid a probe-time wait for HAL fds.
++				 * Stage 8 reports degraded (not success/ready).
++				 */
++				flame_stage_set(card, admission ? 8 : 7, admission);
++				return 0;
++			} else {
+ 				struct flame_machine_binding *binding = data->flame_binding;
+ 
++				/* Normal registration now returns errors only if the
++				 * ALSA card was not successfully published. Destroy
++				 * the private graph and restore the original links.
++				 */
+ 				mutex_lock(&data->flame_binding_lock);
+ 				data->flame_binding = NULL;
++				data->flame_normal_path = false;
+ 				mutex_unlock(&data->flame_binding_lock);
+ 				flame_machine_binding_destroy(binding);
++				if (ret != -EPROBE_DEFER || !child_bound) {
++					flame_stage_set(card, 2, ret);
++					return ret;
++				}
++				/* Missing late dependency: one ordinary-card attempt
++				 * without recreating the internal hostless child. */
+ 			}
+-			flame_stage_set(card, ret ? 2 : 7, ret);
+-			return ret;
+ 		}
+ 		/* Preparation failed before publication. Original links and
+ 		 * card were restored. Keep existing ordinary diagnostic path,
+@@ -773,8 +812,12 @@ static int sm8250_platform_probe_internal(struct platform_device *pdev,
+ 		dev_warn(dev, "Flame protected normal provider unavailable: %d; ordinary card fallback\n", ret);
+ 		data->flame_media = flame_media_bind(card);
+ 		flame_stage_set(card, 2, PTR_ERR_OR_ZERO(data->flame_media));
+-		if (IS_ERR(data->flame_media))
+-			return PTR_ERR(data->flame_media);
++		if (IS_ERR(data->flame_media)) {
++			ret = sm8250_flame_defer_after_child(card,
++					PTR_ERR(data->flame_media), child_bound);
++			flame_stage_set(card, 2, ret);
++			return ret;
++		}
+ 	}
+ 
+ #else
+@@ -783,6 +826,7 @@ static int sm8250_platform_probe_internal(struct platform_device *pdev,
+ #endif
+ 	flame_stage_set(card, 3, 0);
+ 	ret = devm_snd_soc_register_card(dev, card);
++	ret = sm8250_flame_defer_after_child(card, ret, child_bound);
+ 	if (ret)
+ 		flame_stage_set(card, READ_ONCE(flame_stage), ret);
+ 	else if (snd_soc_card_is_instantiated(card))
+@@ -812,9 +856,10 @@ struct flame_audio_owner *sm8250_flame_normal_owner_get(struct snd_soc_card *car
+ 	struct sm8250_snd_data *data;
+ 	struct flame_audio_owner *owner = NULL;
+ 
+-	if (!card || !card->dev || !sm8250_is_flame(card) ||
+-	    dev_get_drvdata(card->dev) != card)
++	if (!card || !card->dev || !sm8250_is_flame(card))
+ 		return NULL;
++	if (dev_get_drvdata(card->dev) != card)
++		return ERR_PTR(-ENODEV); /* known board, no longer our live card */
+ 	data = snd_soc_card_get_drvdata(card);
+ 	if (!data)
+ 		return ERR_PTR(-ENODEV);
+@@ -825,6 +870,8 @@ struct flame_audio_owner *sm8250_flame_normal_owner_get(struct snd_soc_card *car
+ 		owner = data->flame_binding ?
+ 			flame_machine_binding_owner_get(data->flame_binding, card) :
+ 			ERR_PTR(-ENODEV);
++	else if (data->flame_binding)
++		owner = ERR_PTR(-EOPNOTSUPP); /* older verified private graph, not ordinary */
+ 	mutex_unlock(&data->flame_binding_lock);
+ 	return owner;
+ }

@@ -1,0 +1,200 @@
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c b/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
+index 760d3b6..8ac70e6 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
+@@ -70,13 +70,16 @@ static int flame_audio_cal_open(struct inode *inode, struct file *file)
+ 	int ret;
+ 
+ 	ret = flame_audio_cal_normal_cred(file->f_cred);
+-	if (ret)
+-		return ret;
+-	ret = flame_audio_cal_normal_cred(current_cred());
+-	if (ret)
++	if (!ret)
++		ret = flame_audio_cal_normal_cred(current_cred());
++	if (ret) {
++		pr_info_ratelimited("Flame normal cal open phase=credential ret=%d\n", ret);
+ 		return ret;
+-	if (!(file->f_mode & FMODE_WRITE))
++	}
++	if (!(file->f_mode & FMODE_WRITE)) {
++		pr_info_ratelimited("Flame normal cal open phase=mode ret=%d\n", -EACCES);
+ 		return -EACCES;
++	}
+ 	ep = container_of(file->private_data, struct flame_audio_cal_endpoint, misc);
+ 	mutex_lock(&ep->lock);
+ 	if (!ep->live || ep->poisoned || !ep->registered || ep->transition) {
+@@ -131,6 +134,7 @@ static int flame_audio_cal_open(struct inode *inode, struct file *file)
+ 	ep->opened = true;
+ 	file->private_data = ep;
+ out:
++	pr_info_ratelimited("Flame normal cal open phase=provider ret=%d\n", ret);
+ 	/* A registered misc device pins the owner until misc_open returns;
+ 	 * misc_deregister is serialized with misc_open in the misc core.
+ 	 */
+@@ -230,7 +234,8 @@ static int flame_audio_cal_borrow_buffer(const struct flame_audio_cal_request *r
+ }
+ 
+ static int flame_audio_cal_dispatch(struct flame_audio_cal_endpoint *ep,
+-				   const struct flame_audio_cal_request *r)
++				   const struct flame_audio_cal_request *r,
++				   const char **phase)
+ {
+ 	struct flame_audio_cal_request safe = *r;
+ 	struct dma_buf *buffer = NULL;
+@@ -242,11 +247,13 @@ static int flame_audio_cal_dispatch(struct flame_audio_cal_endpoint *ep,
+ 	/* Current and opening creds, exact UAPI, active real owner and per-file
+ 	 * lifetime were checked by the caller. Do not forward an FD number.
+ 	 */
++	*phase = "support";
+ 	if (r->op == FLAME_CAL_SET && r->media.kind && !ep->ops->set_media)
+ 		return -EOPNOTSUPP;
+ 	if (r->op == FLAME_CAL_SET && r->type == FLAME_AFE_CUSTOM_TOPOLOGY) {
+ 		if (!ep->ops->set_afe_custom || !ep->ops->afe_custom_preflight)
+ 			return -EOPNOTSUPP;
++		*phase = "fallback";
+ 		ret = flame_audio_cal_result(ep->ops->afe_custom_preflight(ep->ctx, ep->session));
+ 		if (ret)
+ 			return ret;
+@@ -254,6 +261,7 @@ static int flame_audio_cal_dispatch(struct flame_audio_cal_endpoint *ep,
+ 	if (r->op == FLAME_CAL_ALLOC ||
+ 	    (r->op == FLAME_CAL_SET && r->type != FLAME_AFE_TOPOLOGY &&
+ 	     r->media.kind != FLAME_MEDIA_CAL_TOPOLOGY_METADATA)) {
++		*phase = "borrow";
+ 		ret = flame_audio_cal_borrow_buffer(r, &buffer, &actual_extent);
+ 		if (ret)
+ 			return ret;
+@@ -263,34 +271,45 @@ static int flame_audio_cal_dispatch(struct flame_audio_cal_endpoint *ep,
+ 	safe.media.dma_buf_fd = -1;
+ 	switch (r->op) {
+ 	case FLAME_CAL_ALLOC:
++		*phase = "ledger-register";
+ 		ret = flame_audio_cal_ledger_register(&ep->ledger, &safe, buffer, actual_extent);
+ 		break;
+ 	case FLAME_CAL_DEALLOC:
++		*phase = "ledger-is-claimed";
+ 		ret = flame_audio_cal_ledger_is_claimed(&ep->ledger, &safe, &claimed);
+ 		if (ret)
+ 			break;
+ 		if (!claimed) {
++			*phase = "ledger-release";
+ 			ret = flame_audio_cal_ledger_release_unclaimed(&ep->ledger, &safe);
+ 		} else {
++			*phase = "owner-dealloc";
+ 			ret = flame_audio_cal_result(ep->ops->deallocate(ep->ctx, ep->session, &safe));
+-			if (!ret)
++			if (!ret) {
++				*phase = "ledger-release";
+ 				ret = flame_audio_cal_ledger_release_after_consumer(&ep->ledger, &safe);
++			}
+ 		}
+ 		break;
+ 	case FLAME_CAL_SET:
+ 		if (buffer) {
++			*phase = "ledger-claim";
+ 			ret = flame_audio_cal_ledger_claim(&ep->ledger, &safe, buffer, actual_extent,
+ 							  &registration, &first);
+ 			if (ret)
+ 				break;
+-			if (first)
++			if (first) {
++				*phase = "owner-adopt";
+ 				ret = ep->ops->adopt_registered(ep->ctx, ep->session, &registration);
+-			else
++			} else {
++				*phase = "owner-revalidate";
+ 				ret = ep->ops->revalidate_set(ep->ctx, ep->session, &registration);
++			}
+ 			ret = flame_audio_cal_result(ret);
+ 			if (ret)
+ 				break;
+ 		}
++		*phase = "owner-set";
+ 		if (r->media.kind)
+ 			ret = ep->ops->set_media(ep->ctx, ep->session, &safe.media,
+ 						buffer ? &registration : NULL);
+@@ -306,6 +325,7 @@ static int flame_audio_cal_dispatch(struct flame_audio_cal_endpoint *ep,
+ 			ret = -EOPNOTSUPP;
+ 		break;
+ 	default:
++		*phase = "unsupported";
+ 		ret = -ENOTTY;
+ 		break;
+ 	}
+@@ -322,35 +342,67 @@ static long flame_audio_cal_ioctl_common(struct file *file, unsigned int cmd,
+ 	struct flame_audio_cal_request r;
+ 	enum flame_audio_cal_op op;
+ 	u8 descriptor[FLAME_AUDIO_CAL_UAPI_MAX];
+-	s32 bytes;
++	s32 bytes, type;
++	const char *phase = "session";
+ 	int ret;
+ 
+ 	ret = flame_audio_cal_normal_cred(file->f_cred);
+-	if (ret)
++	if (ret) {
++		pr_info_ratelimited("Flame normal cal ioctl phase=credential ret=%d\n", ret);
+ 		return ret;
++	}
+ 	ret = flame_audio_cal_normal_cred(current_cred());
+-	if (ret || !(file->f_mode & FMODE_WRITE))
++	if (ret || !(file->f_mode & FMODE_WRITE)) {
++		pr_info_ratelimited("Flame normal cal ioctl phase=credential ret=%d\n", -EACCES);
+ 		return -EACCES;
++	}
+ 	ret = flame_audio_cal_decode_cmd(cmd, compat, &op);
+-	if (ret)
++	if (ret) {
++		pr_info_ratelimited("Flame normal cal ioctl phase=command ret=%d\n", ret);
+ 		return ret;
+-	if (copy_from_user(&bytes, arg, sizeof(bytes)))
++	}
++	if (copy_from_user(&bytes, arg, sizeof(bytes))) {
++		pr_info_ratelimited("Flame normal cal ioctl phase=length ret=%d\n", -EFAULT);
+ 		return -EFAULT;
++	}
+ 	if (bytes != 32 && bytes != 36 && bytes != 40 && bytes != 44 &&
+-	    bytes != 48 && bytes != 52)
++	    bytes != 48 && bytes != 52) {
++		pr_info_ratelimited("Flame normal cal ioctl phase=length ret=%d\n", -EINVAL);
+ 		return -EINVAL;
+-	if (copy_from_user(descriptor, arg, bytes))
++	}
++	if (copy_from_user(descriptor, arg, bytes)) {
++		pr_info_ratelimited("Flame normal cal ioctl phase=copy ret=%d\n", -EFAULT);
+ 		return -EFAULT;
++	}
+ 	/* Pure bounded metadata copy. Revalidate embedded size after copy. */
+ 	ret = flame_audio_cal_decode_request(op, descriptor, bytes, &r);
+-	if (ret)
++	if (ret) {
++		/* Header type is fixed public metadata. Never expose a raw
++		 * descriptor, variable payload, numeric FD or caller address.
++		 * Invalid header types outside the bounded public range collapse.
++		 */
++		memcpy(&type, descriptor + 2 * sizeof(type), sizeof(type));
++		if (type < 0 || type > 63)
++			type = -1;
++		pr_info_ratelimited("Flame normal cal request op=%d type=%d size=%d extent=-1 phase=decode ret=%d\n",
++				    op, type, bytes, ret);
+ 		return ret;
++	}
+ 	mutex_lock(&ep->lock);
+ 	if (!ep->registered || !ep->live || ep->poisoned || !ep->opened || !ep->session)
+ 		ret = -ENODEV;
+ 	else
+-		ret = flame_audio_cal_dispatch(ep, &r);
++		ret = flame_audio_cal_dispatch(ep, &r, &phase);
+ 	mutex_unlock(&ep->lock);
++	/* CORE initial registration has a separate rate limiter so the
++	 * many ordinary stock initial allocations cannot hide its result.
++	 */
++	if (r.type == FLAME_CORE_CUSTOM_TOPOLOGIES)
++		pr_info_ratelimited("Flame normal cal request op=%d type=%d size=%d extent=%d phase=%s ret=%d\n",
++				    op, r.type, bytes, r.extent, phase, ret);
++	else
++		pr_info_ratelimited("Flame normal cal request op=%d type=%d size=%d extent=%d phase=%s ret=%d\n",
++				    op, r.type, bytes, r.extent, phase, ret);
+ 	return ret;
+ }
+ 

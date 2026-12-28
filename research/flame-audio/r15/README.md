@@ -1,0 +1,9 @@
+# R15: normal audio boot ordering and accurate USB Health reporting
+
+Apply after exact R14 final source (98-file R14-final.sha256). R14-to-R15.patch then R15-metadata-final.patch. Final 98-file manifest and config fragment; AOD code retained but disabled per user. No changes to handoff/prepare/IOMMU protective settings, no CI.
+
+R14 hardware evidence: normal ALSA card, PCM42, both calibration misc devices, four running remoteprocs, USB physical online/present=1. Android Health could not read newly created sysfs type/online labels; original persist mountpoint intentionally contains other services' directories, so whole-mount preparation stopped. R15 keeps the entire audio chain; fixes probe/registration ordering, uses one-shot normal HAL initialization after boot and authentic readonly original audio subdirectory bind; USBIN uses true read-only polling with no IRQ ownership transfer. Normal HAL needs actual system DMA heap allocation, using normal DAC/SELinux checks.
+
+The engineering vendor delta has only 8 precise readonly Health leaf labels and 2 exact ordinary system-heap audio HAL permissions. Full actual Android 17 original and candidate CIL compiled using the original init options; strict checks on both have the same original unrelated 14 diagnostics; zero new violations. Compiled policy semantic delta consists of the ten intended rules only, no deletions. Enforcing retained, no secure heap/other domain grants. Original vendor files/private policy/images and calibration remain private. The complete owner-specific raw-image delta is provided in the private delivery, and the source statements are here. No vendor is automatically flashed.
+
+Actual physical output and charging indicator need owner's one-shot R15 validation. See R15-NORMAL-WINDOWS.md; ordinary system safety protections remain active.
