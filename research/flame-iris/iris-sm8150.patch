@@ -1,0 +1,554 @@
+diff --git a/drivers/media/platform/qcom/iris/Makefile b/drivers/media/platform/qcom/iris/Makefile
+index 13270cd6d..c2eb03021 100644
+--- a/drivers/media/platform/qcom/iris/Makefile
++++ b/drivers/media/platform/qcom/iris/Makefile
+@@ -29,4 +29,6 @@ ifeq ($(CONFIG_VIDEO_QCOM_VENUS),)
+ qcom-iris-objs += iris_platform_sm8250.o
+ endif
+ 
++qcom-iris-objs += iris_sm8150_regs.o
++
+ obj-$(CONFIG_VIDEO_QCOM_IRIS) += qcom-iris.o
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index 11eb205f8..e95129f16 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -284,6 +284,9 @@ static void iris_fill_internal_buf_info(struct iris_inst *inst,
+ {
+ 	struct iris_buffers *buffers = &inst->buffers[buffer_type];
+ 
++	if (inst->domain == DECODER && inst->core->iris_platform_data->query_gen1_requirements)
++		return;
++
+ 	buffers->size = inst->core->iris_platform_data->get_vpu_buffer_size(inst, buffer_type);
+ 	buffers->min_count = iris_vpu_buf_count(inst, buffer_type);
+ }
+diff --git a/drivers/media/platform/qcom/iris/iris_gen1_requirements.h b/drivers/media/platform/qcom/iris/iris_gen1_requirements.h
+new file mode 100644
+index 000000000..bd9120d34
+--- /dev/null
++++ b/drivers/media/platform/qcom/iris/iris_gen1_requirements.h
+@@ -0,0 +1,93 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef IRIS_GEN1_REQ_H
++#define IRIS_GEN1_REQ_H
++
++/* Gen1 property exchange. Never use firmware sizes to resize a live VB2 queue. */
++#define IRIS_REQ_GET 0x211009
++#define IRIS_REQ_INFO 0x221009
++
++struct iris_req_packet {
++	struct hfi_session_hdr_pkt shdr;
++	u32 count;
++	u32 property;
++};
++
++struct iris_req_snapshot {
++	u32 size[BUF_TYPE_MAX];
++	u32 minimum[BUF_TYPE_MAX];
++	u32 output_count;
++};
++
++static inline struct iris_req_packet iris_req_build(u32 id)
++{
++	return (struct iris_req_packet) {
++		.shdr.hdr.size = sizeof(struct iris_req_packet),
++		.shdr.hdr.pkt_type = IRIS_REQ_GET,
++		.shdr.session_id = id,
++		.count = 1,
++		.property = HFI_PROPERTY_CONFIG_BUFFER_REQUIREMENTS,
++	};
++}
++
++static inline int iris_req_decode(const void *data, size_t bytes, u32 session,
++				  bool split, struct iris_req_snapshot *result)
++{
++	const struct iris_req_packet *pkt = data;
++	const struct hfi_buffer_requirements *req;
++	struct iris_req_snapshot next = {};
++	u64 total = 0;
++	u32 seen = 0;
++	size_t n;
++
++	if (bytes < sizeof(*pkt) || bytes > IFACEQ_CORE_PKT_SIZE ||
++	    pkt->shdr.hdr.size != bytes || pkt->shdr.hdr.pkt_type != IRIS_REQ_INFO ||
++	    pkt->shdr.session_id != session || pkt->count != 1 ||
++	    pkt->property != HFI_PROPERTY_CONFIG_BUFFER_REQUIREMENTS)
++		return -EPROTO;
++
++	bytes -= sizeof(*pkt);
++	if (!bytes || bytes % sizeof(*req))
++		return -EPROTO;
++
++	req = (const void *)(pkt + 1);
++	for (n = bytes / sizeof(*req); n; n--, req++) {
++		enum iris_buffer_type type;
++		u32 count = req->hold_count; /* Gen1 firmware minimum on this path */
++
++		switch (req->type) {
++		case HFI_BUFFER_INPUT: type = BUF_INPUT; break;
++		case HFI_BUFFER_OUTPUT: type = split ? BUF_DPB : BUF_OUTPUT; break;
++		case HFI_BUFFER_OUTPUT2: type = split ? BUF_OUTPUT : BUF_DPB; break;
++		case HFI_BUFFER_INTERNAL_SCRATCH: type = BUF_BIN; break;
++		case HFI_BUFFER_INTERNAL_SCRATCH_1: type = BUF_SCRATCH_1; break;
++		case HFI_BUFFER_INTERNAL_SCRATCH_2: type = BUF_SCRATCH_2; break;
++		case HFI_BUFFER_INTERNAL_PERSIST: type = BUF_ARP; break;
++		case HFI_BUFFER_INTERNAL_PERSIST_1: type = BUF_PERSIST; break;
++		default: continue;
++		}
++		if (seen & BIT(type))
++			return -EPROTO;
++		seen |= BIT(type);
++		if (count > 32 || req->count_actual > 32 ||
++		    (count && !req->size) || req->size > SZ_128M ||
++		    req->alignment > SZ_4K ||
++		    (req->alignment && !is_power_of_2(req->alignment)))
++			return -ERANGE;
++		if (type == BUF_OUTPUT)
++			next.output_count = req->count_actual;
++		total += (u64)max(count, req->count_actual) * ALIGN(req->size, SZ_4K);
++		if (total > SZ_512M)
++			return -E2BIG;
++		next.size[type] = req->size;
++		next.minimum[type] = count;
++	}
++	if (!next.size[BUF_INPUT] || !next.size[BUF_OUTPUT] ||
++	    !next.output_count || next.output_count < next.minimum[BUF_OUTPUT] ||
++	    (split && (!next.size[BUF_DPB] || !next.minimum[BUF_DPB])) ||
++	    !(seen & BIT(BUF_BIN)) || !(seen & BIT(BUF_SCRATCH_1)) ||
++	    !(seen & BIT(BUF_PERSIST)))
++		return -ENODATA;
++	*result = next;
++	return 0;
++}
++#endif
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index aca8f540b..cb76d1920 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -7,6 +7,7 @@
+ #include "iris_hfi_gen1_defines.h"
+ #include "iris_instance.h"
+ #include "iris_vpu_buffer.h"
++#include "iris_gen1_requirements.h"
+ 
+ static u32 iris_hfi_gen1_buf_type_from_driver(enum iris_buffer_type buffer_type)
+ {
+@@ -905,15 +906,51 @@ static int iris_hfi_gen1_set_multistream(struct iris_inst *inst, u32 plane)
+ 	return ret;
+ }
+ 
++static int iris_gen1_query_requirements(struct iris_inst *inst)
++{
++	struct iris_req_packet pkt = iris_req_build(inst->session_id);
++	unsigned long timeout;
++	int ret;
++
++	lockdep_assert_held(&inst->lock);
++	if (inst->req_pending || inst->state == IRIS_INST_ERROR)
++		return -EBUSY;
++	timeout = msecs_to_jiffies(inst->core->iris_platform_data->hw_response_timeout);
++	reinit_completion(&inst->req_done);
++	inst->req_status = -EINPROGRESS;
++	inst->req_pending = true;
++	ret = iris_hfi_queue_cmd_write(inst->core, &pkt, sizeof(pkt));
++	if (!ret) {
++		mutex_unlock(&inst->lock);
++		ret = wait_for_completion_timeout(&inst->req_done, timeout) ? 0 : -ETIMEDOUT;
++		mutex_lock(&inst->lock);
++		if (!ret)
++			ret = inst->state == IRIS_INST_ERROR ? -EIO : inst->req_status;
++	}
++	inst->req_pending = false;
++	if (ret)
++		iris_inst_change_state(inst, IRIS_INST_ERROR);
++	return ret;
++}
++
+ static int iris_hfi_gen1_set_bufsize(struct iris_inst *inst, u32 plane)
+ {
+ 	const u32 ptype = HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL;
+ 	struct hfi_buffer_size_actual bufsz;
+ 	int ret;
+ 
++	if (inst->domain == DECODER && inst->core->iris_platform_data->query_gen1_requirements) {
++		ret = iris_gen1_query_requirements(inst);
++		if (ret)
++			return ret;
++	}
++
+ 	if (iris_split_mode_enabled(inst)) {
+ 		bufsz.type = HFI_BUFFER_OUTPUT;
+-		bufsz.size = inst->core->iris_platform_data->get_vpu_buffer_size(inst, BUF_DPB);
++		if (inst->core->iris_platform_data->query_gen1_requirements)
++			bufsz.size = inst->buffers[BUF_DPB].size;
++		else
++			bufsz.size = inst->core->iris_platform_data->get_vpu_buffer_size(inst, BUF_DPB);
+ 
+ 		ret = hfi_gen1_set_property(inst, ptype, &bufsz, sizeof(bufsz));
+ 		if (ret)
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 8e864c239..afb0748aa 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -11,6 +11,37 @@
+ #include "iris_instance.h"
+ #include "iris_vdec.h"
+ #include "iris_vpu_buffer.h"
++#include "iris_gen1_requirements.h"
++
++static int iris_gen1_accept_requirements(struct iris_inst *inst, struct hfi_pkt_hdr *hdr)
++{
++	struct iris_req_snapshot r;
++	int ret, i;
++
++	lockdep_assert_held(&inst->lock);
++	ret = iris_req_decode(hdr, hdr->size, inst->session_id,
++			      iris_split_mode_enabled(inst), &r);
++	if (ret)
++		return ret;
++	if (r.size[BUF_OUTPUT] > inst->buffers[BUF_OUTPUT].size ||
++	    r.size[BUF_INPUT] > inst->buffers[BUF_INPUT].size)
++		return -ENOSPC;
++	for (i = BUF_BIN; i < BUF_TYPE_MAX; i++) {
++		struct iris_buffers *buf = &inst->buffers[i];
++
++		if (!list_empty(&buf->list) &&
++		    (r.size[i] > buf->size || r.minimum[i] > buf->min_count))
++			return -EBUSY;
++	}
++	for (i = BUF_BIN; i < BUF_TYPE_MAX; i++) {
++		if (!list_empty(&inst->buffers[i].list))
++			continue;
++		inst->buffers[i].size = r.size[i];
++		inst->buffers[i].min_count = r.minimum[i];
++	}
++	inst->fw_min_count = r.output_count;
++	return 0;
++}
+ 
+ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
+ 					      struct hfi_msg_event_notify_pkt *pkt)
+@@ -551,6 +582,10 @@ static const struct iris_hfi_gen1_response_pkt_info pkt_infos[] = {
+ 	 .pkt = HFI_MSG_SYS_PROPERTY_INFO,
+ 	 .pkt_sz = sizeof(struct hfi_msg_sys_property_info_pkt),
+ 	},
++	{
++	 .pkt = IRIS_REQ_INFO,
++	 .pkt_sz = sizeof(struct iris_req_packet),
++	},
+ 	{
+ 	 .pkt = HFI_MSG_SYS_SESSION_INIT,
+ 	 .pkt_sz = sizeof(struct hfi_msg_session_init_done_pkt),
+@@ -648,7 +683,12 @@ static void iris_hfi_gen1_handle_response(struct iris_core *core, void *response
+ 		}
+ 
+ 		mutex_lock(&inst->lock);
+-		if (hdr->pkt_type == HFI_MSG_SESSION_EMPTY_BUFFER) {
++		if (hdr->pkt_type == IRIS_REQ_INFO) {
++			if (inst->req_pending && inst->req_status == -EINPROGRESS) {
++				inst->req_status = iris_gen1_accept_requirements(inst, hdr);
++				complete(&inst->req_done);
++			}
++		} else if (hdr->pkt_type == HFI_MSG_SESSION_EMPTY_BUFFER) {
+ 			iris_hfi_gen1_session_etb_done(inst, hdr);
+ 		} else if (hdr->pkt_type == HFI_MSG_SESSION_FILL_BUFFER) {
+ 			iris_hfi_gen1_session_ftb_done(inst, hdr);
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index 5982d7ade..8190f26ff 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -67,6 +67,9 @@ struct iris_fmt {
+  */
+ 
+ struct iris_inst {
++	struct completion req_done;
++	bool req_pending;
++	int req_status;
+ 	struct list_head		list;
+ 	struct iris_core		*core;
+ 	u32				session_id;
+diff --git a/drivers/media/platform/qcom/iris/iris_platform_common.h b/drivers/media/platform/qcom/iris/iris_platform_common.h
+index 58d05e0a1..9ca6d3a74 100644
+--- a/drivers/media/platform/qcom/iris/iris_platform_common.h
++++ b/drivers/media/platform/qcom/iris/iris_platform_common.h
+@@ -191,6 +191,7 @@ enum platform_pm_domain_type {
+ };
+ 
+ struct iris_platform_data {
++	bool query_gen1_requirements;
+ 	void (*init_hfi_command_ops)(struct iris_core *core);
+ 	void (*init_hfi_response_ops)(struct iris_core *core);
+ 	struct iris_inst *(*get_instance)(void);
+diff --git a/drivers/media/platform/qcom/iris/iris_probe.c b/drivers/media/platform/qcom/iris/iris_probe.c
+index 00e99be16..3b3baf7d8 100644
+--- a/drivers/media/platform/qcom/iris/iris_probe.c
++++ b/drivers/media/platform/qcom/iris/iris_probe.c
+@@ -12,6 +12,7 @@
+ #include <linux/reset.h>
+ 
+ #include "iris_core.h"
++#include "iris_vpu_common.h"
+ #include "iris_ctrls.h"
+ #include "iris_vidc.h"
+ 
+@@ -247,6 +248,15 @@ static int iris_probe(struct platform_device *pdev)
+ 		return core->irq;
+ 
+ 	core->iris_platform_data = of_device_get_match_data(core->dev);
++	if (!core->iris_platform_data || !core->iris_platform_data->vpu_ops)
++		return -EINVAL;
++	if (core->iris_platform_data->vpu_ops->regs) {
++		const struct iris_register_ops *regs = core->iris_platform_data->vpu_ops->regs;
++
++		if (!regs->boot_firmware || !regs->interrupt_init || !regs->raise_interrupt ||
++		    !regs->clear_interrupt || !regs->prepare_pc || !regs->watchdog_mask)
++			return -EINVAL;
++	}
+ 
+ 	ret = devm_request_threaded_irq(core->dev, core->irq, iris_hfi_isr,
+ 					iris_hfi_isr_handler, IRQF_TRIGGER_HIGH, "iris", core);
+diff --git a/drivers/media/platform/qcom/iris/iris_sm8150_regs.c b/drivers/media/platform/qcom/iris/iris_sm8150_regs.c
+new file mode 100644
+index 000000000..9f47ad09b
+--- /dev/null
++++ b/drivers/media/platform/qcom/iris/iris_sm8150_regs.c
+@@ -0,0 +1,119 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* SM8150 v2 non-CVP register interface. No match entry or power votes.
++ * Reference: Google android-msm-coral-4.14-android13, msm/vidc
++ * vidc_hfi_io.h and venus_hfi.c, VPU_VERSION_5.
++ */
++#include <linux/iopoll.h>
++#include "iris_core.h"
++#include "iris_vpu_common.h"
++
++#define V1_CPU_ACK	0xd201c
++#define V1_DSP_QUEUE	0xd2034
++#define V1_DSP_BASE	0xd2038
++#define V1_DSP_LEN	0xd203c
++#define V1_START	0xd2048
++#define V1_STATE	0xd204c
++#define V1_QUEUE_EN	0xd2050
++#define V1_QUEUE	0xd2054
++#define V1_SFR		0xd205c
++#define V1_UC_BASE	0xd2064
++#define V1_UC_LEN	0xd2068
++#define V1_KICK		0xdf018
++#define V1_IRQ		0xe000c
++#define V1_MASK		0xe0010
++#define V1_ACK		0xe0014
++#define V1_CPU_STATE	0xe2014
++#define V1_WD		BIT(4)
++#define V1_CPU		BIT(2)
++#define V1_IDLE		BIT(30)
++#define V1_PC_READY	BIT(8)
++
++static void sm8150_irq_init(struct iris_core *core)
++{
++	void __iomem *mask = core->reg_base + V1_MASK;
++
++	writel(readl(mask) & ~(V1_CPU | V1_WD), mask);
++}
++
++static void sm8150_kick(struct iris_core *core)
++{
++	writel(BIT(15), core->reg_base + V1_KICK);
++}
++
++static void sm8150_ack(struct iris_core *core)
++{
++	void __iomem *base = core->reg_base;
++	u32 status = readl(base + V1_IRQ);
++
++	if (status & (V1_WD | V1_CPU | V1_IDLE))
++		core->intr_status |= status;
++	/* The wrapper is a second latch. Acknowledge the original snapshot. */
++	writel(1, base + V1_CPU_ACK);
++	writel(status, base + V1_ACK);
++}
++
++static bool sm8150_range(dma_addr_t addr, u32 len)
++{
++	return IS_ALIGNED(addr, SZ_4K) && addr >= 0x25800000ULL &&
++	       addr < 0xe0000000ULL && len <= 0xe0000000ULL - addr;
++}
++
++static int sm8150_boot(struct iris_core *core)
++{
++	void __iomem *base = core->reg_base;
++	dma_addr_t queue = core->iface_q_table_daddr;
++	dma_addr_t sfr = core->sfr_daddr;
++	u32 bytes, span, status;
++	int ret;
++
++	bytes = ALIGN(sizeof(struct iris_hfi_queue_table_header) +
++		      IFACEQ_QUEUE_SIZE * IFACEQ_NUMQ, SZ_4K);
++	span = ALIGN(bytes + SFR_SIZE, SZ_1M);
++	if (!sm8150_range(queue, span) || !sm8150_range(sfr, SFR_SIZE) ||
++	    (sfr < queue + bytes && queue < sfr + SFR_SIZE))
++		return -ERANGE;
++
++	dma_wmb();
++	writel(lower_32_bits(queue), base + V1_UC_BASE);
++	writel(span, base + V1_UC_LEN);
++	writel(lower_32_bits(queue), base + V1_QUEUE);
++	writel(1, base + V1_QUEUE_EN);
++	writel(lower_32_bits(sfr), base + V1_SFR);
++	/* VPU5 uses the same queues for both interfaces when CVP is absent. */
++	writel(lower_32_bits(queue), base + V1_DSP_QUEUE);
++	writel(lower_32_bits(queue), base + V1_DSP_BASE);
++	writel(span, base + V1_DSP_LEN);
++	writel(BIT(0), base + V1_START);
++	ret = readl_poll_timeout(base + V1_STATE, status, status & 0xff, 50, 100000);
++	if (ret)
++		return ret;
++	return status & 0xfe ? -EIO : 0;
++}
++
++static int sm8150_prepare_pc(struct iris_core *core)
++{
++	void __iomem *base = core->reg_base;
++	u32 state = readl(base + V1_STATE);
++	int ret;
++
++	if (!(state & V1_PC_READY)) {
++		if (!(state & V1_IDLE) || !(readl(base + V1_CPU_STATE) & BIT(0)))
++			return -EAGAIN;
++		ret = core->hfi_ops->sys_pc_prep(core);
++		if (ret)
++			return ret;
++	}
++	ret = readl_poll_timeout(base + V1_STATE, state,
++				 (state & V1_PC_READY) &&
++				 (readl(base + V1_CPU_STATE) & BIT(0)), 150, 5000);
++	return ret ? -EAGAIN : 0;
++}
++
++const struct iris_register_ops iris_sm8150_regs = {
++	.boot_firmware = sm8150_boot,
++	.interrupt_init = sm8150_irq_init,
++	.raise_interrupt = sm8150_kick,
++	.clear_interrupt = sm8150_ack,
++	.prepare_pc = sm8150_prepare_pc,
++	.watchdog_mask = V1_WD,
++};
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+index 07682400d..fbcbed23e 100644
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -180,6 +180,7 @@ int iris_open(struct file *filp)
+ 	INIT_LIST_HEAD(&inst->buffers[BUF_VPSS].list);
+ 	init_completion(&inst->completion);
+ 	init_completion(&inst->flush_completion);
++	init_completion(&inst->req_done);
+ 
+ 	iris_v4l2_fh_init(inst, filp);
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_vpu_common.c b/drivers/media/platform/qcom/iris/iris_vpu_common.c
+index bb98950e0..30ed77a4b 100644
+--- a/drivers/media/platform/qcom/iris/iris_vpu_common.c
++++ b/drivers/media/platform/qcom/iris/iris_vpu_common.c
+@@ -75,6 +75,13 @@ static void iris_vpu_interrupt_init(struct iris_core *core)
+ {
+ 	u32 mask_val;
+ 
++	const struct iris_register_ops *regs = core->iris_platform_data->vpu_ops->regs;
++
++	if (regs) {
++		regs->interrupt_init(core);
++		return;
++	}
++
+ 	mask_val = readl(core->reg_base + WRAPPER_INTR_MASK);
+ 	mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BMSK |
+ 		      WRAPPER_INTR_MASK_A2HCPU_BMSK);
+@@ -115,6 +122,11 @@ int iris_vpu_boot_firmware(struct iris_core *core)
+ {
+ 	u32 ctrl_init = BIT(0), ctrl_status = 0, count = 0, max_tries = 1000;
+ 
++	const struct iris_register_ops *regs = core->iris_platform_data->vpu_ops->regs;
++
++	if (regs)
++		return regs->boot_firmware(core);
++
+ 	iris_vpu_setup_ucregion_memory_map(core);
+ 
+ 	writel(ctrl_init, core->reg_base + CTRL_INIT);
+@@ -144,6 +156,13 @@ int iris_vpu_boot_firmware(struct iris_core *core)
+ 
+ void iris_vpu_raise_interrupt(struct iris_core *core)
+ {
++	const struct iris_register_ops *regs = core->iris_platform_data->vpu_ops->regs;
++
++	if (regs) {
++		regs->raise_interrupt(core);
++		return;
++	}
++
+ 	writel(1 << CPU_IC_SOFTINT_H2A_SHFT, core->reg_base + CPU_IC_SOFTINT);
+ }
+ 
+@@ -151,6 +170,13 @@ void iris_vpu_clear_interrupt(struct iris_core *core)
+ {
+ 	u32 intr_status, mask;
+ 
++	const struct iris_register_ops *regs = core->iris_platform_data->vpu_ops->regs;
++
++	if (regs) {
++		regs->clear_interrupt(core);
++		return;
++	}
++
+ 	intr_status = readl(core->reg_base + WRAPPER_INTR_STATUS);
+ 	mask = (WRAPPER_INTR_STATUS_A2H_BMSK |
+ 		WRAPPER_INTR_STATUS_A2HWD_BMSK |
+@@ -164,7 +190,10 @@ void iris_vpu_clear_interrupt(struct iris_core *core)
+ 
+ int iris_vpu_watchdog(struct iris_core *core, u32 intr_status)
+ {
+-	if (intr_status & WRAPPER_INTR_STATUS_A2HWD_BMSK) {
++	const struct iris_register_ops *regs = core->iris_platform_data->vpu_ops->regs;
++	u32 mask = regs ? regs->watchdog_mask : WRAPPER_INTR_STATUS_A2HWD_BMSK;
++
++	if (intr_status & mask) {
+ 		dev_err(core->dev, "received watchdog interrupt\n");
+ 		return -ETIME;
+ 	}
+@@ -178,6 +207,11 @@ int iris_vpu_prepare_pc(struct iris_core *core)
+ 	u32 ctrl_status, val = 0;
+ 	int ret;
+ 
++	const struct iris_register_ops *regs = core->iris_platform_data->vpu_ops->regs;
++
++	if (regs)
++		return regs->prepare_pc(core);
++
+ 	ctrl_status = readl(core->reg_base + CTRL_STATUS);
+ 	pc_ready = ctrl_status & CTRL_STATUS_PC_READY;
+ 	idle_status = ctrl_status & BIT(30);
+diff --git a/drivers/media/platform/qcom/iris/iris_vpu_common.h b/drivers/media/platform/qcom/iris/iris_vpu_common.h
+index d636e2874..2ca530ca7 100644
+--- a/drivers/media/platform/qcom/iris/iris_vpu_common.h
++++ b/drivers/media/platform/qcom/iris/iris_vpu_common.h
+@@ -13,7 +13,20 @@ extern const struct vpu_ops iris_vpu3_ops;
+ extern const struct vpu_ops iris_vpu33_ops;
+ extern const struct vpu_ops iris_vpu35_ops;
+ 
++/* Optional all-or-nothing override for earlier hardware register layouts. */
++struct iris_register_ops {
++	int (*boot_firmware)(struct iris_core *core);
++	void (*interrupt_init)(struct iris_core *core);
++	void (*raise_interrupt)(struct iris_core *core);
++	void (*clear_interrupt)(struct iris_core *core);
++	int (*prepare_pc)(struct iris_core *core);
++	u32 watchdog_mask;
++};
++
++extern const struct iris_register_ops iris_sm8150_regs;
++
+ struct vpu_ops {
++	const struct iris_register_ops *regs;
+ 	void (*power_off_hw)(struct iris_core *core);
+ 	int (*power_on_hw)(struct iris_core *core);
+ 	int (*power_off_controller)(struct iris_core *core);
