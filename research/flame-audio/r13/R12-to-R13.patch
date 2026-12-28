@@ -1,0 +1,2348 @@
+diff --git a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+index 8fe8b7a..34a16c4 100644
+--- a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
++++ b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+@@ -1825,7 +1825,7 @@
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 
+-			service@3 {
++			flame_avcs_core: service@3 {
+ 				reg = <APR_SVC_ADSP_CORE>;
+ 				compatible = "qcom,q6core";
+ 				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+@@ -1851,6 +1851,16 @@
+ 						qcom,tdm-data-delay = <1>;
+ 						qcom,tdm-data-align = <0>;
+ 					};
++
++					dai@39 {
++						reg = <TERTIARY_TDM_TX_0>;
++						qcom,tdm-sync-mode = <0>;
++						qcom,tdm-sync-src = <1>;
++						qcom,tdm-data-out = <0>;
++						qcom,tdm-invert-sync = <0>;
++						qcom,tdm-data-delay = <1>;
++						qcom,tdm-data-align = <0>;
++					};
+ 				};
+ 
+ 				q6afecc: clock-controller {
+@@ -1901,9 +1911,17 @@
+ };
+ 
+ / {
++	flame_audio_cal_owner: audio-calibration {
++		compatible = "google,flame-audio-calibration";
++		iommus = <&apps_smmu 0x1b21 0>;
++		google,apr-core = <&flame_avcs_core>;
++		status = "okay";
++	};
++
+ 	sound {
+ 		compatible = "qcom,sm8150-sndcard";
+ 		model = "Google-Pixel-4";
++		google,calibration-owner = <&flame_audio_cal_owner>;
+ 		widgets = "Speaker", "Bottom Speaker", "Speaker", "Top Speaker";
+ 		pin-switches = "Bottom Speaker", "Top Speaker";
+ 		audio-routing = "Bottom Speaker", "Bottom SPK",
+diff --git a/drivers/power/supply/max1720x_battery.c b/drivers/power/supply/max1720x_battery.c
+index e2bd54e..078c98d 100644
+--- a/drivers/power/supply/max1720x_battery.c
++++ b/drivers/power/supply/max1720x_battery.c
+@@ -9,10 +9,12 @@
+ 
+ #include <linux/bitfield.h>
+ #include <linux/i2c.h>
++#include <linux/jiffies.h>
+ #include <linux/module.h>
+ #include <linux/nvmem-provider.h>
+ #include <linux/power_supply.h>
+ #include <linux/regmap.h>
++#include <linux/workqueue.h>
+ 
+ #include <linux/unaligned.h>
+ 
+@@ -41,10 +43,12 @@
+ #define MAX172XX_AVG_CURRENT		0x0B	/* Average current */
+ #define MAX172XX_FULL_CAP		0x10	/* Calculated full capacity */
+ #define MAX172XX_TTE			0x11	/* Time to empty */
++#define MAX172XX_FULLSOC_THR		0x13	/* Full SOC threshold */
+ #define MAX172XX_AVG_TA			0x16	/* Average temperature */
+ #define MAX172XX_CYCLES			0x17
+ #define MAX172XX_DESIGN_CAP		0x18	/* Design capacity */
+ #define MAX172XX_AVG_VCELL		0x19
++#define MAX172XX_ICHGTERM		0x1E	/* Charge termination current */
+ #define MAX172XX_TTF			0x20	/* Time to full */
+ #define MAX172XX_DEV_NAME		0x21	/* Device name */
+ #define MAX172XX_DEV_NAME_TYPE_MASK	GENMASK(3, 0)
+@@ -63,6 +67,9 @@ struct max1720x_device_info {
+ 	struct regmap *regmap_nv;
+ 	struct i2c_client *ancillary;
+ 	int rsense;
++	struct power_supply *bat;
++	struct delayed_work status_work;
++	int last_status;
+ };
+ 
+ /*
+@@ -255,6 +262,7 @@ static const struct nvmem_cell_info max1720x_nvmem_cells[] = {
+ };
+ 
+ static const enum power_supply_property max1720x_battery_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
+ 	POWER_SUPPLY_PROP_HEALTH,
+ 	POWER_SUPPLY_PROP_PRESENT,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+@@ -358,6 +366,109 @@ static int max172xx_battery_health(struct max1720x_device_info *info,
+ 	return 0;
+ }
+ 
++/*
++ * Report the gauge's charge state using its existing programmed thresholds.
++ * ModelGauge CURRENT/AVG_CURRENT are signed: positive represents current
++ * into the battery.  The termination register has the same LSB, so compare
++ * raw readings without overflowing the current conversion or changing units.
++ * This is a telemetry-only classification, not a charger control decision.
++ */
++static int max1720x_classify_charge_state(s16 current_now, s16 current_avg,
++					 s16 termination, int soc, int fullsoc)
++{
++	if (termination <= 0 || fullsoc <= 0 || fullsoc > 100 ||
++	    soc < 0 || soc > 100)
++		return -ERANGE;
++
++	if (current_avg >= 0 && current_avg < termination)
++		return soc >= fullsoc ? POWER_SUPPLY_STATUS_FULL :
++					 POWER_SUPPLY_STATUS_NOT_CHARGING;
++
++	if (current_now <= termination)
++		return POWER_SUPPLY_STATUS_DISCHARGING;
++
++	return POWER_SUPPLY_STATUS_CHARGING;
++}
++
++static int max1720x_battery_status(struct max1720x_device_info *info,
++				   union power_supply_propval *val)
++{
++	unsigned int present, current_now, current_avg, termination, soc, fullsoc;
++	int ret;
++
++	ret = regmap_read(info->regmap, MAX172XX_STATUS, &present);
++	if (ret)
++		return ret;
++	if (present & MAX172XX_STATUS_BAT_ABSENT) {
++		val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
++		return 0;
++	}
++
++	ret = regmap_read(info->regmap, MAX172XX_CURRENT, &current_now);
++	if (ret)
++		return ret;
++	ret = regmap_read(info->regmap, MAX172XX_AVG_CURRENT, &current_avg);
++	if (ret)
++		return ret;
++	ret = regmap_read(info->regmap, MAX172XX_ICHGTERM, &termination);
++	if (ret)
++		return ret;
++	ret = regmap_read(info->regmap, MAX172XX_REPSOC, &soc);
++	if (ret)
++		return ret;
++	ret = regmap_read(info->regmap, MAX172XX_FULLSOC_THR, &fullsoc);
++	if (ret)
++		return ret;
++
++	ret = max1720x_classify_charge_state((s16)current_now, (s16)current_avg,
++						(s16)termination,
++						max172xx_percent_to_ps(soc),
++						max172xx_percent_to_ps(fullsoc));
++	if (ret < 0)
++		return ret;
++	val->intval = ret;
++
++	return 0;
++}
++
++/*
++ * No battery/charger change IRQ is registered by this driver. Publish a
++ * real gauge STATUS transition while awake. The timer is deferrable and
++ * its workqueue is freezable; charging control and alert configuration
++ * remain unchanged.
++ */
++#define MAX1720X_STATUS_POLL_MS	5000
++
++static void max1720x_queue_status_work(struct max1720x_device_info *info)
++{
++	unsigned long delay = msecs_to_jiffies(MAX1720X_STATUS_POLL_MS);
++
++	queue_delayed_work(system_freezable_wq, &info->status_work,
++			   round_jiffies_relative(delay));
++}
++
++static void max1720x_status_work(struct work_struct *work)
++{
++	struct max1720x_device_info *info =
++		container_of(to_delayed_work(work), struct max1720x_device_info,
++			     status_work);
++	union power_supply_propval val;
++
++	if (!max1720x_battery_status(info, &val) &&
++	    val.intval != info->last_status) {
++		info->last_status = val.intval;
++		power_supply_changed(info->bat);
++	}
++	max1720x_queue_status_work(info);
++}
++
++static void max1720x_stop_status_work(void *data)
++{
++	struct max1720x_device_info *info = data;
++
++	disable_delayed_work_sync(&info->status_work);
++}
++
+ static int max1720x_battery_get_property(struct power_supply *psy,
+ 					 enum power_supply_property psp,
+ 					 union power_supply_propval *val)
+@@ -367,6 +478,8 @@ static int max1720x_battery_get_property(struct power_supply *psy,
+ 	int ret = 0;
+ 
+ 	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		return max1720x_battery_status(info, val);
+ 	case POWER_SUPPLY_PROP_HEALTH:
+ 		ret = max172xx_battery_health(info, &reg_val);
+ 		val->intval = reg_val;
+@@ -611,6 +724,17 @@ static int max1720x_probe(struct i2c_client *client)
+ 		return dev_err_probe(dev, PTR_ERR(bat),
+ 				     "Failed to register power supply\n");
+ 
++	info->bat = bat;
++	info->last_status = -1;
++	INIT_DEFERRABLE_WORK(&info->status_work, max1720x_status_work);
++	/* Unwind in reverse order: stop self-rescheduling work before the
++	 * registered power supply or regmap is released.
++	 */
++	ret = devm_add_action_or_reset(dev, max1720x_stop_status_work, info);
++	if (ret)
++		return ret;
++	max1720x_queue_status_work(info);
++
+ 	return 0;
+ }
+ 
+diff --git a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
+index 9d02dbe..b35c294 100644
+--- a/sound/soc/qcom/Kconfig
++++ b/sound/soc/qcom/Kconfig
+@@ -171,6 +171,18 @@ config SND_SOC_QDSP6_FLAME_RESEARCH
+ 	  outputs and user-triggered, typed DSP transactions. No playback
+ 	  permission, automatic audio test, or feedback emulation.
+ 
++config SND_SOC_QDSP6_FLAME_CALIBRATION_DMA
++	bool "Private Flame dedicated calibration DMA owner (local-only)"
++	depends on SND_SOC_QDSP6_FLAME_RESEARCH
++	depends on IOMMU_API && IOMMU_DMA && DMA_SHARED_BUFFER && DMABUF_HEAPS
++	default n
++	help
++	  Compile the isolated platform supplier and private ordinary DMA-BUF
++	  attachment lifetime candidate. This option is disabled by default. An explicitly enabled internal
++	  board node can exercise verified private local attachment lifetime.
++	  A successful probe proves only local device ownership; no DSP
++	  command, calibration endpoint, playback or firmware access.
++
+ config SND_SOC_MSM8996
+ 	tristate "SoC Machine driver for MSM8996 and APQ8096 boards"
+ 	depends on QCOM_APR
+diff --git a/sound/soc/qcom/qdsp6/Makefile b/sound/soc/qcom/qdsp6/Makefile
+index e285ec3..fa5dabc 100644
+--- a/sound/soc/qcom/qdsp6/Makefile
++++ b/sound/soc/qcom/qdsp6/Makefile
+@@ -22,7 +22,11 @@ obj-$(CONFIG_SND_SOC_QDSP6_USB) += q6usb.o
+ # Private research and opt-in stopped-port exercise. All provider dependencies must be built in.
+ obj-$(CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH) += flame-global-topology.o \
+ 	flame-cal-metadata.o flame-afe-inline.o flame-afe-topology.o \
+-	flame-fixed-global-lease.o flame-afe-lease.o flame-audio-cal-uapi.o \
++	flame-fixed-global-lease.o flame-afe-custom-lease.o flame-afe-lease.o flame-audio-cal-uapi.o \
+ 	flame-audio-cal-ledger.o flame-audio-cal-endpoint.o \
+ 	flame-cirrus-config.o flame-media-cal-metadata.o flame-audio-owner.o \
+ 	flame-provider-pair.o flame-media.o
++
++# Independent, default-off local-only calibration owner candidate.
++obj-$(CONFIG_SND_SOC_QDSP6_FLAME_CALIBRATION_DMA) += flame-core-calibration-dma.o
++flame-core-calibration-dma-y := flame-core-cal-dma-provider.o flame-core-cal-dma.o
+diff --git a/sound/soc/qcom/qdsp6/flame-afe-custom-lease.c b/sound/soc/qcom/qdsp6/flame-afe-custom-lease.c
+new file mode 100644
+index 0000000..d7b5950
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-afe-custom-lease.c
+@@ -0,0 +1,237 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Validate the exact independently pinned AFE custom topology asset
++ * (stock ACDB property 0x130de) on a CPU-only immutable snapshot. A
++ * successful provenance check never authorizes a DSP map or send.
++ */
++#include <crypto/sha2.h>
++#include <linux/dma-buf.h>
++#include <linux/errno.h>
++#include <linux/iosys-map.h>
++#include <linux/lockdep.h>
++#include <linux/mutex.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/flame-audio-heap-identity.h>
++#include "flame-afe-custom-lease.h"
++
++static bool afe_custom_same(const struct flame_afe_custom_lease *l,
++			     const void *owner, u64 epoch)
++{
++	if (!l || !l->lock || !owner || l->owner != owner ||
++	    !epoch || l->epoch != epoch)
++		return false;
++	lockdep_assert_held(l->lock);
++	return true;
++}
++
++static bool afe_custom_provider(const struct flame_afe_custom_lease *l,
++				 u64 binding_epoch, const struct apr_device *afe)
++{
++	return afe && binding_epoch && l->afe == afe &&
++	       l->binding_epoch == binding_epoch;
++}
++
++static bool afe_custom_registration(const struct flame_audio_cal_registration *r,
++				     u64 epoch)
++{
++	size_t extent;
++
++	return r && r->session_epoch == epoch && r->type == FLAME_AFE_CUSTOM_TOPOLOGY &&
++	       r->number == 0 && !r->body_version && r->extent == 4096 &&
++	       flame_audio_system_uncached_buffer(r->object, &extent) &&
++	       extent == r->extent;
++}
++
++int flame_afe_custom_open(struct flame_afe_custom_lease *l, struct mutex *lock,
++			  const void *owner, u64 epoch, u64 binding_epoch,
++			  const struct apr_device *afe)
++{
++	if (!l || !lock || !owner || !epoch || !binding_epoch || !afe)
++		return -EINVAL;
++	lockdep_assert_held(lock);
++	if (l->accepting || l->buffer || l->verified || epoch <= l->epoch)
++		return -EBUSY;
++	l->lock = lock;
++	l->owner = owner;
++	l->epoch = epoch;
++	l->binding_epoch = binding_epoch;
++	l->afe = afe;
++	l->accepting = true;
++	return 0;
++}
++
++int flame_afe_custom_adopt(struct flame_afe_custom_lease *l, const void *owner,
++			   u64 epoch, const struct flame_audio_cal_registration *r)
++{
++	if (!afe_custom_same(l, owner, epoch) || !l->accepting)
++		return -ESTALE;
++	if (l->buffer)
++		return -EBUSY;
++	if (!afe_custom_registration(r, epoch))
++		return -EACCES;
++	get_dma_buf(r->object);
++	l->buffer = r->object;
++	return 0;
++}
++
++int flame_afe_custom_revalidate(struct flame_afe_custom_lease *l,
++				const void *owner, u64 epoch,
++				const struct flame_audio_cal_registration *r)
++{
++	if (!afe_custom_same(l, owner, epoch) || !l->accepting)
++		return -ESTALE;
++	if (!afe_custom_registration(r, epoch) || r->object != l->buffer)
++		return -EACCES;
++	/* A subsequent SET must recheck source bytes, never reuse a verified
++	 * snapshot after the user may have changed the ordinary buffer. */
++	l->verified = false;
++	return 0;
++}
++
++static int afe_custom_copy(struct dma_buf *buffer, u8 *copy)
++{
++	struct iosys_map map = { };
++	int ret, end;
++
++	ret = dma_buf_begin_cpu_access(buffer, DMA_FROM_DEVICE);
++	if (ret)
++		return ret > 0 ? -EPROTO : ret;
++	ret = dma_buf_vmap_unlocked(buffer, &map);
++	if (ret)
++		goto out;
++	if (iosys_map_is_null(&map))
++		ret = -EIO;
++	else if (map.is_iomem)
++		ret = -EOPNOTSUPP;
++	else
++		iosys_map_memcpy_from(copy, &map, 0, FLAME_AFE_CUSTOM_BYTES);
++	/* A successful vmap call must be balanced even if the returned
++	 * mapping is unusable. No DMA attachment or DSP mapping is made. */
++	dma_buf_vunmap_unlocked(buffer, &map);
++out:
++	end = dma_buf_end_cpu_access(buffer, DMA_FROM_DEVICE);
++	if (!ret && end)
++		ret = end;
++	return ret > 0 ? -EPROTO : ret;
++}
++
++static int afe_custom_verify(const u8 *copy, size_t bytes)
++{
++	/* Digest only, no proprietary calibration material is included. */
++	static const u8 expected[SHA256_DIGEST_SIZE] = {
++		0x7a, 0xb4, 0xb5, 0x91, 0x9f, 0x11, 0x6b, 0x0e,
++		0xe4, 0x30, 0x12, 0x9f, 0x52, 0x82, 0xc4, 0xb8,
++		0xdc, 0x64, 0x05, 0xcc, 0x28, 0xbc, 0xbd, 0x99,
++		0x2e, 0x96, 0x08, 0x43, 0x7b, 0xf5, 0xc5, 0xff,
++	};
++	u8 actual[SHA256_DIGEST_SIZE];
++
++	if (!copy || bytes != FLAME_AFE_CUSTOM_BYTES)
++		return -EINVAL;
++	sha256(copy, bytes, actual);
++	return memcmp(actual, expected, sizeof(actual)) ? -EKEYREJECTED : 0;
++}
++
++int flame_afe_custom_set(struct flame_afe_custom_lease *l, const void *owner,
++			 u64 epoch, u64 binding_epoch, const struct apr_device *afe,
++			 const struct flame_audio_cal_request *r, struct dma_buf *buffer)
++{
++	u8 *copy;
++	size_t extent;
++	int ret;
++
++	if (!afe_custom_same(l, owner, epoch) || !l->accepting ||
++	    !afe_custom_provider(l, binding_epoch, afe))
++		return -ESTALE;
++	l->verified = false;
++	if (!r || !buffer || buffer != l->buffer || r->op != FLAME_CAL_SET ||
++	    r->type != FLAME_AFE_CUSTOM_TOPOLOGY || r->fd != -1 ||
++	    r->buffer_number || r->body_version || r->extent != FLAME_AFE_CUSTOM_BYTES ||
++	    r->afe.type != FLAME_AFE_CUSTOM_TOPOLOGY ||
++	    r->afe.kind != FLAME_CAL_MAPPED_DATA || r->afe.dma_buf_fd != -1 ||
++	    r->afe.buffer_number || r->afe.payload_bytes != FLAME_AFE_CUSTOM_BYTES ||
++	    !flame_audio_system_uncached_buffer(buffer, &extent) || extent != 4096)
++		return -EACCES;
++	copy = kmalloc(FLAME_AFE_CUSTOM_BYTES, GFP_KERNEL);
++	if (!copy)
++		return -ENOMEM;
++	ret = afe_custom_copy(buffer, copy);
++	if (!ret)
++		ret = afe_custom_verify(copy, FLAME_AFE_CUSTOM_BYTES);
++	kfree_sensitive(copy);
++	if (ret)
++		return ret;
++	l->verified = true;
++	/* Proven CPU bytes are not a true stock AFE registration ACK.
++	 * This candidate has no transmitting or map-creating path. */
++	return -EOPNOTSUPP;
++}
++
++int flame_afe_topology_require_ack(struct flame_afe_custom_lease *l, const void *owner,
++				 u64 epoch, u64 binding_epoch, const struct apr_device *afe)
++{
++	if (!afe_custom_same(l, owner, epoch) || !l->accepting ||
++	    !afe_custom_provider(l, binding_epoch, afe))
++		return -ESTALE;
++	/* A common V3 success must not require legacy AFE24 verification.
++	 * Both routes require their own real, current provider proof. */
++	return flame_afe_topology_provider_ack(afe);
++}
++
++int flame_afe_topology_provider_ack(const struct apr_device *afe)
++{
++	/* Stock loader selects either common V3 with exact required AFE
++	 * topology coverage and a matching live ACK, or an explicitly
++	 * selected legacy AFE24 fallback with its own real ACK. It does
++	 * NOT send both after common success. Neither proof exists in
++	 * this revision. A generic CORE ticket or CPU snapshot is not proof. */
++	return afe ? -EOPNOTSUPP : -ENODEV;
++}
++
++int flame_afe_custom_fallback_selected(const struct apr_device *afe)
++{
++	/* No proven live fallback selector exists. No normal HAL type24
++	 * SET may acquire/inspect a buffer or try an AFE transaction. */
++	return afe ? -EOPNOTSUPP : -ENODEV;
++}
++
++int flame_afe_custom_dealloc(struct flame_afe_custom_lease *l, const void *owner,
++			     u64 epoch, const struct flame_audio_cal_request *r)
++{
++	if (!afe_custom_same(l, owner, epoch) || !l->buffer || !r ||
++	    r->op != FLAME_CAL_DEALLOC || r->type != FLAME_AFE_CUSTOM_TOPOLOGY ||
++	    r->buffer_number || r->body_version || r->fd != -1)
++		return -EINVAL;
++	dma_buf_put(l->buffer);
++	l->buffer = NULL;
++	l->verified = false;
++	return 0;
++}
++
++void flame_afe_custom_invalidate(struct flame_afe_custom_lease *l,
++				  const void *owner, u64 epoch)
++{
++	if (!afe_custom_same(l, owner, epoch))
++		return;
++	l->accepting = false;
++	l->verified = false;
++}
++
++int flame_afe_custom_close(struct flame_afe_custom_lease *l, const void *owner,
++			   u64 epoch)
++{
++	if (!afe_custom_same(l, owner, epoch))
++		return -ESTALE;
++	/* The owner holds the real pair and has closed the physical path.
++	 * This lease never sent a DSP operation, so release our CPU-only ref. */
++	if (l->buffer)
++		dma_buf_put(l->buffer);
++	l->buffer = NULL;
++	l->accepting = false;
++	l->verified = false;
++	l->owner = NULL;
++	l->afe = NULL;
++	l->binding_epoch = 0;
++	return 0;
++}
+diff --git a/sound/soc/qcom/qdsp6/flame-afe-custom-lease.h b/sound/soc/qcom/qdsp6/flame-afe-custom-lease.h
+new file mode 100644
+index 0000000..e8ea8e4
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-afe-custom-lease.h
+@@ -0,0 +1,50 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef FLAME_AFE_CUSTOM_LEASE_H
++#define FLAME_AFE_CUSTOM_LEASE_H
++
++#include "flame-audio-cal-ledger.h"
++
++struct mutex;
++struct apr_device;
++
++/*
++ * Private AFE type24 provenance lease. Distinct from CORE39 and ordinary
++ * AFE port topology ID23. The stock AFE registration transport is not yet
++ * available, so this interface NEVER creates an ACK ticket or DSP mapping.
++ */
++struct flame_afe_custom_lease {
++	struct mutex *lock;
++	const void *owner;
++	const struct apr_device *afe;
++	struct dma_buf *buffer;
++	u64 epoch, binding_epoch;
++	bool accepting, verified;
++};
++
++int flame_afe_custom_open(struct flame_afe_custom_lease *l, struct mutex *lock,
++			  const void *owner, u64 epoch, u64 binding_epoch,
++			  const struct apr_device *afe);
++int flame_afe_custom_adopt(struct flame_afe_custom_lease *l, const void *owner,
++			   u64 epoch, const struct flame_audio_cal_registration *r);
++int flame_afe_custom_revalidate(struct flame_afe_custom_lease *l,
++				const void *owner, u64 epoch,
++				const struct flame_audio_cal_registration *r);
++int flame_afe_custom_set(struct flame_afe_custom_lease *l, const void *owner,
++			 u64 epoch, u64 binding_epoch, const struct apr_device *afe,
++			 const struct flame_audio_cal_request *r, struct dma_buf *buffer);
++int flame_afe_topology_require_ack(struct flame_afe_custom_lease *l, const void *owner,
++				 u64 epoch, u64 binding_epoch, const struct apr_device *afe);
++int flame_afe_custom_dealloc(struct flame_afe_custom_lease *l, const void *owner,
++			     u64 epoch, const struct flame_audio_cal_request *r);
++int flame_afe_custom_close(struct flame_afe_custom_lease *l, const void *owner,
++			   u64 epoch);
++void flame_afe_custom_invalidate(struct flame_afe_custom_lease *l,
++				  const void *owner, u64 epoch);
++
++/* Defense in depth at the old lower-level AFE send paths. No actual AFE
++ * registration-ACK producer exists in this revision. */
++int flame_afe_topology_provider_ack(const struct apr_device *afe);
++/* Gate the live legacy type24 SET before obtaining a user buffer. */
++int flame_afe_custom_fallback_selected(const struct apr_device *afe);
++
++#endif
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c b/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
+index ef4c987..3c79f5e 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
+@@ -204,7 +204,8 @@ static int flame_audio_cal_borrow_buffer(const struct flame_audio_cal_request *r
+ 	 * decode. SET is still restricted to the currently real types.
+ 	 */
+ 	data_type = r->op == FLAME_CAL_ALLOC || r->type == FLAME_AFE_COMMON_RX ||
+-		    r->type == FLAME_AFE_COMMON_TX || r->type == FLAME_CORE_CUSTOM_TOPOLOGIES;
++		    r->type == FLAME_AFE_COMMON_TX || r->type == FLAME_CORE_CUSTOM_TOPOLOGIES ||
++		    r->type == FLAME_AFE_CUSTOM_TOPOLOGY;
+ 	if (!data_type || (r->op != FLAME_CAL_ALLOC && r->op != FLAME_CAL_SET) ||
+ 	    r->fd < 0 || r->extent < 0 || (r->op == FLAME_CAL_SET && !r->extent))
+ 		return -EINVAL;
+@@ -240,6 +241,13 @@ static int flame_audio_cal_dispatch(struct flame_audio_cal_endpoint *ep,
+ 	/* Current and opening creds, exact UAPI, active real owner and per-file
+ 	 * lifetime were checked by the caller. Do not forward an FD number.
+ 	 */
++	if (r->op == FLAME_CAL_SET && r->type == FLAME_AFE_CUSTOM_TOPOLOGY) {
++		if (!ep->ops->set_afe_custom || !ep->ops->afe_custom_preflight)
++			return -EOPNOTSUPP;
++		ret = flame_audio_cal_result(ep->ops->afe_custom_preflight(ep->ctx, ep->session));
++		if (ret)
++			return ret;
++	}
+ 	if (r->op == FLAME_CAL_ALLOC ||
+ 	    (r->op == FLAME_CAL_SET && r->type != FLAME_AFE_TOPOLOGY)) {
+ 		ret = flame_audio_cal_borrow_buffer(r, &buffer, &actual_extent);
+@@ -280,6 +288,8 @@ static int flame_audio_cal_dispatch(struct flame_audio_cal_endpoint *ep,
+ 		}
+ 		if (r->type == FLAME_CORE_CUSTOM_TOPOLOGIES)
+ 			ret = ep->ops->set_global(ep->ctx, ep->session, &safe, &registration);
++		else if (r->type == FLAME_AFE_CUSTOM_TOPOLOGY)
++			ret = ep->ops->set_afe_custom(ep->ctx, ep->session, &safe, &registration);
+ 		else if (r->type == FLAME_AFE_TOPOLOGY)
+ 			ret = ep->ops->set_topology(ep->ctx, ep->session, &safe.afe);
+ 		else if (r->type == FLAME_AFE_COMMON_RX || r->type == FLAME_AFE_COMMON_TX)
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.h b/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.h
+index 3bc59a1..b7e508e 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.h
++++ b/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.h
+@@ -64,6 +64,11 @@ struct flame_audio_cal_endpoint_ops {
+ 	int (*deallocate)(void *ctx, void *session, const struct flame_audio_cal_request *r);
+ 	int (*set_global)(void *ctx, void *session, const struct flame_audio_cal_request *r,
+ 			  const struct flame_audio_cal_registration *registration);
++	/* Separate legacy AFE type24 fallback only: preflight must prove
++	 * stock fallback selection before borrowing a typed user buffer. */
++	int (*afe_custom_preflight)(void *ctx, void *session);
++	int (*set_afe_custom)(void *ctx, void *session, const struct flame_audio_cal_request *r,
++				      const struct flame_audio_cal_registration *registration);
+ 	int (*set_common)(void *ctx, void *session, const struct flame_cal_desc *r,
+ 			  const struct flame_audio_cal_registration *registration);
+ 	int (*set_topology)(void *ctx, void *session, const struct flame_cal_desc *r);
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c b/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c
+index d9fb567..1a3f9f3 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c
+@@ -137,6 +137,15 @@ int flame_audio_cal_decode_request(enum flame_audio_cal_op op,
+ 				return -EINVAL;
+ 			break;
+ 		}
++		if (h.type == FLAME_AFE_CUSTOM_TOPOLOGY) {
++			if (len != sizeof(h) || h.extent != FLAME_AFE_CUSTOM_BYTES ||
++			    h.buffer_number || h.fd < 0)
++				return -EINVAL;
++			ret = flame_cal_decode_afe_set(data, len, &r.afe);
++			if (ret)
++				return ret;
++			break;
++		}
+ 		if (h.type != FLAME_AFE_COMMON_RX && h.type != FLAME_AFE_COMMON_TX &&
+ 		    h.type != FLAME_AFE_TOPOLOGY)
+ 			return -EOPNOTSUPP;
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.h b/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.h
+index 42650b6..9412af1 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.h
++++ b/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.h
+@@ -8,6 +8,7 @@
+ enum flame_audio_cal_op { FLAME_CAL_ALLOC = 200, FLAME_CAL_DEALLOC = 201, FLAME_CAL_SET = 203 };
+ #define FLAME_CORE_CUSTOM_TOPOLOGIES 39
+ #define FLAME_GLOBAL_FIXED_BYTES 1304U
++#define FLAME_AFE_CUSTOM_BYTES 1964U
+ #define FLAME_AUDIO_CAL_COMMON_LIMIT (4096U - 40U)
+ #define FLAME_AUDIO_CAL_UAPI_MAX 48U
+ struct flame_audio_cal_request {
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-owner.c b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+index 4403110..0c69fd4 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -17,6 +17,7 @@
+ #include "flame-afe-lease.h"
+ #include "flame-cirrus-guard.h"
+ #include "flame-fixed-global-lease.h"
++#include "flame-afe-custom-lease.h"
+ #include "flame-protected-afe.h"
+ #include "q6afe.h"
+ #include "../flame-vi-machine.h"
+@@ -31,6 +32,7 @@ struct flame_audio_owner_session {
+ 	struct flame_audio_provider_pair *pair;
+ 	u64 session_epoch, binding_epoch, dsp_epoch, guard_generation;
+ 	struct flame_fixed_global_lease global;
++	struct flame_afe_custom_lease custom;
+ 	struct flame_afe_lease_session afe;
+ 	struct q6afe_instance_id_lease format;
+ 	struct flame_cirrus_guard guard;
+@@ -326,6 +328,8 @@ static int flame_owner_open(void *ctx, const struct cred *cred, u64 epoch, void
+ 	s->session_epoch = epoch;
+ 	s->binding_epoch = v.binding_epoch;
+ 	ret = flame_fixed_global_open(&s->global, o->lock, o, epoch);
++	if (!ret)
++		ret = flame_afe_custom_open(&s->custom, o->lock, o, epoch, v.binding_epoch, v.afe);
+ 	if (!ret)
+ 		ret = flame_afe_lease_open(&s->afe, o->lock, o->card, o, epoch);
+ 	if (!ret) {
+@@ -362,6 +366,8 @@ static int flame_owner_adopt(void *ctx, void *session, const struct flame_audio_
+ 	if (!ret) {
+ 		if (reg->type == FLAME_CORE_CUSTOM_TOPOLOGIES)
+ 			ret = flame_fixed_global_adopt(&s->global, o, s->session_epoch, reg);
++		else if (reg->type == FLAME_AFE_CUSTOM_TOPOLOGY)
++			ret = flame_afe_custom_adopt(&s->custom, o, s->session_epoch, reg);
+ 		else
+ 			ret = flame_afe_lease_adopt_registered(&s->afe, o, s->session_epoch, reg);
+ 	}
+@@ -393,6 +399,10 @@ static int flame_owner_revalidate(void *ctx, void *session, const struct flame_a
+ 	ret = flame_owner_view_locked(o, s, &v);
+ 	if (ret)
+ 		goto out;
++	if (reg->type == FLAME_AFE_CUSTOM_TOPOLOGY) {
++		ret = flame_afe_custom_revalidate(&s->custom, o, s->session_epoch, reg);
++		goto out;
++	}
+ 	if (reg->type == FLAME_CORE_CUSTOM_TOPOLOGIES) {
+ 		ret = flame_fixed_global_revalidate(&s->global, o, s->session_epoch, reg);
+ 		goto out;
+@@ -428,6 +438,40 @@ static int flame_owner_set_global(void *ctx, void *session, const struct flame_a
+ 	mutex_unlock(o->lock);
+ 	return ret;
+ }
++static int flame_owner_afe_custom_preflight(void *ctx, void *session)
++{
++	struct flame_audio_owner *o = ctx;
++	struct flame_audio_provider_view v;
++	int ret;
++
++	mutex_lock(o->lock);
++	ret = flame_owner_view_locked(o, session, &v);
++	if (!ret)
++		ret = flame_afe_custom_fallback_selected(v.afe);
++	mutex_unlock(o->lock);
++	return ret;
++}
++
++static int flame_owner_set_afe_custom(void *ctx, void *session,
++				      const struct flame_audio_cal_request *r,
++				      const struct flame_audio_cal_registration *reg)
++{
++	struct flame_audio_owner *o = ctx;
++	struct flame_audio_owner_session *s = session;
++	struct flame_audio_provider_view v;
++	int ret;
++
++	mutex_lock(o->lock);
++	ret = flame_owner_view_locked(o, s, &v);
++	if (!ret)
++		ret = flame_afe_custom_fallback_selected(v.afe);
++	if (!ret)
++		ret = flame_afe_custom_set(&s->custom, o, s->session_epoch, v.binding_epoch,
++					  v.afe, r, reg->object);
++	mutex_unlock(o->lock);
++	return ret;
++}
++
+ static int flame_owner_format_locked(struct flame_audio_owner_session *s)
+ {
+ 	struct flame_audio_owner *o = s->owner;
+@@ -578,6 +622,9 @@ int flame_audio_owner_apply_port_locked(struct flame_audio_owner *o, enum flame_
+ 	if (!ret)
+ 		ret = flame_afe_lease_check_set(&s->afe, o, s->session_epoch, s->dsp_epoch,
+ 						&route->common, s->afe.slot[i].buffer, bytes, instance_id);
++	if (ret)
++		return ret;
++	ret = flame_afe_topology_require_ack(&s->custom, o, s->session_epoch, v.binding_epoch, v.afe);
+ 	if (ret)
+ 		return ret;
+ 	/* An earlier complete result in this exact live owner/format/port
+@@ -647,6 +694,10 @@ static int flame_owner_deallocate(void *ctx, void *session, const struct flame_a
+ 	ret = flame_owner_view_locked(o, s, &v);
+ 	if (ret)
+ 		goto out;
++	if (r->type == FLAME_AFE_CUSTOM_TOPOLOGY) {
++		ret = flame_afe_custom_dealloc(&s->custom, o, s->session_epoch, r);
++		goto out;
++	}
+ 	if (r->type == FLAME_CORE_CUSTOM_TOPOLOGIES) {
+ 		ret = flame_fixed_global_dealloc(&s->global, o, s->session_epoch, r);
+ 		goto out;
+@@ -716,6 +767,8 @@ static int flame_owner_close(void *ctx, void *session)
+ 		ret = flame_afe_lease_close_quiescent(&s->afe, o, s->session_epoch);
+ 	if (!ret)
+ 		ret = flame_fixed_global_close_known(&s->global, o, s->session_epoch);
++	if (!ret)
++		ret = flame_afe_custom_close(&s->custom, o, s->session_epoch);
+ 	if (!ret) {
+ 		/* Real machine must not retain pointers into a closed session. */
+ 		if (o->machine->guard == &s->guard) {
+@@ -750,6 +803,7 @@ static void flame_owner_invalidate(void *ctx, void *session)
+ 		if (o->machine_live)
+ 			flame_owner_close_output_locked(o, s);
+ 		flame_afe_lease_invalidate(&s->afe, o, s->session_epoch);
++		flame_afe_custom_invalidate(&s->custom, o, s->session_epoch);
+ 		/* Preserve all unknown references; no release/renewal here. */
+ 	}
+ 	mutex_unlock(o->lock);
+@@ -767,6 +821,7 @@ void flame_audio_owner_machine_disconnected_locked(struct flame_audio_owner *o)
+ 	lockdep_assert_held(o->lock);
+ 	if (o->session) {
+ 		o->session->accepting = false;
++		flame_afe_custom_invalidate(&o->session->custom, o, o->session->session_epoch);
+ 		flame_cirrus_guard_invalidate(&o->session->guard);
+ 	}
+ 	o->machine_live = false;
+@@ -779,6 +834,8 @@ const struct flame_audio_cal_endpoint_ops flame_audio_owner_endpoint_ops = {
+ 	.ready = flame_owner_ready, .open = flame_owner_open,
+ 	.adopt_registered = flame_owner_adopt, .revalidate_set = flame_owner_revalidate,
+ 	.deallocate = flame_owner_deallocate, .set_global = flame_owner_set_global,
++	.afe_custom_preflight = flame_owner_afe_custom_preflight,
++	.set_afe_custom = flame_owner_set_afe_custom,
+ 	.set_common = flame_owner_set_common, .set_topology = flame_owner_set_topology,
+ 	.close = flame_owner_close, .invalidate = flame_owner_invalidate,
+ 	.recover_quiescent = flame_owner_recover,
+diff --git a/sound/soc/qcom/qdsp6/flame-avcs-wire-fixture.c b/sound/soc/qcom/qdsp6/flame-avcs-wire-fixture.c
+new file mode 100644
+index 0000000..effc792
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-avcs-wire-fixture.c
+@@ -0,0 +1,111 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Pixel 4 offline AVCS wire fixture. The actual vendor ACDB loader names the
++ * instance-aware property "V3"; each of its 65 records carries version 2.
++ * Stock q6core.h uses the same AVCS_CMD_REGISTER_TOPOLOGIES opcode (0x12923)
++ * for its topology buffer, with an in-band handle of zero. No separate V3
++ * REGISTER opcode is defined there. The original stock q6core.c actually
++ * chooses mapped transport; this fixture does not establish that the DSP
++ * accepts the in-band variant or that a calibration DMA owner exists.
++ *
++ * Keep this file out of the runtime Kbuild sender. A separate stock AFE
++ * custom-topology block (AFE_CMD_ADD_TOPOLOGIES 0x100f8, mapped stock
++ * transport) cannot be replaced or attested by this CORE fixture.
++ */
++#include <linux/build_bug.h>
++#include <linux/errno.h>
++#include <linux/string.h>
++#include <linux/unaligned.h>
++#include <crypto/sha2.h>
++#include <linux/soc/qcom/apr.h>
++#include <dt-bindings/soc/qcom,apr.h>
++#include "flame-avcs-wire-fixture.h"
++
++#define AVCS_FIXTURE_REGISTER	0x00012923U
++#define AVCS_FIXTURE_HEAD	36U
++#define AVCS_FIXTURE_HANDLE	28U
++#define AVCS_FIXTURE_SIZE	32U
++
++static_assert(sizeof(struct apr_hdr) == 20);
++static_assert(AVCS_FIXTURE_HEAD + FLAME_AVCS_V3_DATA_BYTES ==
++	      FLAME_AVCS_V3_WIRE_BYTES);
++static_assert(FLAME_AVCS_V3_WIRE_BYTES <= 0xffffU);
++
++static int v3_property_identity(const u8 *blob, size_t bytes)
++{
++	static const u8 wanted[SHA256_DIGEST_SIZE] = {
++		0x47, 0x1c, 0xfd, 0xf6, 0x90, 0xde, 0x27, 0x05,
++		0xb6, 0xd0, 0xee, 0x64, 0x3b, 0x25, 0xca, 0xd7,
++		0x20, 0x48, 0xc7, 0x1e, 0xba, 0x9c, 0xcc, 0x8e,
++		0xf5, 0x04, 0xa8, 0x4f, 0x89, 0x3d, 0x95, 0xbf,
++	};
++	u8 digest[SHA256_DIGEST_SIZE];
++
++	if (!blob)
++		return -EINVAL;
++	if (bytes != FLAME_AVCS_V3_DATA_BYTES)
++		return -EMSGSIZE;
++	sha256(blob, bytes, digest);
++	if (memcmp(digest, wanted, sizeof(digest)))
++		return -EKEYREJECTED;
++	return 0;
++}
++
++int flame_avcs_v3_wire_fixture_build(const u8 *blob, size_t bytes,
++				    u8 *packet, size_t capacity)
++{
++	int ret;
++
++	if (!packet)
++		return -EINVAL;
++	if (capacity < FLAME_AVCS_V3_WIRE_BYTES)
++		return -EMSGSIZE;
++	ret = v3_property_identity(blob, bytes);
++	if (ret)
++		return ret;
++
++	/* Keep the asset exactly as selected, including unknown upper halfwords.
++	 * Move first to handle overlapping fixture buffers safely. All address,
++	 * handle, ports and stock fixture token are explicitly zero, with no
++	 * inferred DMA addresses or user-selected transport fields.
++	 */
++	memmove(packet + AVCS_FIXTURE_HEAD, blob, bytes);
++	memset(packet, 0, AVCS_FIXTURE_HEAD);
++	put_unaligned_le16(APR_SEQ_CMD_HDR_FIELD, packet);
++	put_unaligned_le16(FLAME_AVCS_V3_WIRE_BYTES, packet + 2);
++	packet[4] = APR_SVC_ADSP_CORE;
++	packet[5] = APR_DOMAIN_APPS;
++	packet[8] = APR_SVC_ADSP_CORE;
++	packet[9] = APR_DOMAIN_ADSP;
++	put_unaligned_le32(AVCS_FIXTURE_REGISTER, packet + 16);
++	put_unaligned_le32(bytes, packet + AVCS_FIXTURE_SIZE);
++	return FLAME_AVCS_V3_WIRE_BYTES;
++}
++
++int flame_avcs_v3_wire_fixture_check(const u8 *packet, size_t bytes)
++{
++	if (!packet)
++		return -EINVAL;
++	if (bytes != FLAME_AVCS_V3_WIRE_BYTES)
++		return -EMSGSIZE;
++	/* Reparse field-by-field, independent of native struct alignment. */
++	if (get_unaligned_le16(packet) != APR_SEQ_CMD_HDR_FIELD ||
++	    get_unaligned_le16(packet + 2) != bytes ||
++	    packet[4] != APR_SVC_ADSP_CORE ||
++	    packet[5] != APR_DOMAIN_APPS ||
++	    get_unaligned_le16(packet + 6) ||
++	    packet[8] != APR_SVC_ADSP_CORE ||
++	    packet[9] != APR_DOMAIN_ADSP ||
++	    get_unaligned_le16(packet + 10) ||
++	    get_unaligned_le32(packet + 12) ||
++	    get_unaligned_le32(packet + 16) != AVCS_FIXTURE_REGISTER ||
++	    get_unaligned_le32(packet + 20) ||
++	    get_unaligned_le32(packet + 24) ||
++	    get_unaligned_le32(packet + AVCS_FIXTURE_HANDLE) ||
++	    get_unaligned_le32(packet + AVCS_FIXTURE_SIZE) !=
++			FLAME_AVCS_V3_DATA_BYTES)
++		return -EPROTO;
++
++	return v3_property_identity(packet + AVCS_FIXTURE_HEAD,
++				    FLAME_AVCS_V3_DATA_BYTES);
++}
+diff --git a/sound/soc/qcom/qdsp6/flame-avcs-wire-fixture.h b/sound/soc/qcom/qdsp6/flame-avcs-wire-fixture.h
+new file mode 100644
+index 0000000..97bc0fc
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-avcs-wire-fixture.h
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef FLAME_AVCS_WIRE_FIXTURE_H
++#define FLAME_AVCS_WIRE_FIXTURE_H
++
++#include <linux/types.h>
++
++/* Offline fixture for the actual instance-aware, version-2 record property.
++ * This is not a runtime transport API and must not be linked to an APR send
++ * path. No DMA address, map handle, token or opcode can be supplied by caller.
++ */
++#define FLAME_AVCS_V3_DATA_BYTES	4060U
++#define FLAME_AVCS_V3_WIRE_BYTES	4096U
++
++int flame_avcs_v3_wire_fixture_build(const u8 *blob, size_t bytes,
++				    u8 *packet, size_t capacity);
++int flame_avcs_v3_wire_fixture_check(const u8 *packet, size_t bytes);
++
++#endif
+diff --git a/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.c b/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.c
+new file mode 100644
+index 0000000..71fcaed
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.c
+@@ -0,0 +1,293 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Standalone, opt-in local candidate for the dedicated Flame calibration
++ * context. Stock msm_audio_ion's verified stream declaration is distinct
++ * from ASM. Use normal platform OF/IOMMU DMA configuration, never manually
++ * attach, change domain, guess physical addresses, or submit DSP commands.
++ * Probe establishes only a real LOCAL DMA owner, not firmware readability.
++ */
++#include <dt-bindings/soc/qcom,apr.h>
++#include <linux/device/bus.h>
++#include <linux/iommu.h>
++#include <linux/kref.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include "flame-core-cal-dma-provider.h"
++#include "flame-provider-pair.h"
++
++struct flame_core_cal_supplier {
++	struct kref refs;
++	struct mutex lock;
++	struct device *dev, *core_dev;
++	struct q6core *core;
++	struct iommu_group *group;
++	struct iommu_domain *domain;
++	bool live;
++};
++
++static struct platform_driver fl_core_cal_supplier_driver;
++
++static void fl_core_cal_supplier_release(struct kref *ref)
++{
++	struct flame_core_cal_supplier *p =
++		container_of(ref, struct flame_core_cal_supplier, refs);
++
++	if (p->core)
++		q6core_flame_provider_put(p->core);
++	if (p->group)
++		iommu_group_put(p->group);
++	put_device(p->core_dev);
++	put_device(p->dev);
++	kfree(p);
++}
++
++struct fl_cal_group_scan {
++	struct device *dev;
++	struct iommu_domain *domain;
++	bool found;
++};
++
++static int fl_cal_group_member(struct device *dev, void *opaque)
++{
++	struct fl_cal_group_scan *s = opaque;
++	struct iommu_domain *domain;
++
++	if (s->found || s->dev != dev)
++		return -EXDEV;
++	domain = iommu_get_domain_for_dev(dev);
++	if (!domain || !iommu_is_dma_domain(domain))
++		return -ENXIO;
++	s->found = true;
++	s->domain = domain;
++	return 0;
++}
++
++static int fl_cal_domain_check(struct flame_core_cal_supplier *p)
++{
++	struct fl_cal_group_scan scan = { .dev = p->dev };
++	struct iommu_group *group = iommu_group_get(p->dev);
++	int ret;
++
++	if (!group)
++		return -ENXIO;
++	if (group != p->group) {
++		ret = -ESTALE;
++		goto put;
++	}
++	ret = iommu_group_for_each_dev(group, &scan, fl_cal_group_member);
++	if (!ret && !scan.found)
++		ret = -ENXIO;
++	if (!ret && p->domain && p->domain != scan.domain)
++		ret = -ESTALE;
++	if (!ret)
++		p->domain = scan.domain;
++put:
++	iommu_group_put(group);
++	return ret;
++}
++
++static int fl_cal_dt_check(struct device_node *np)
++{
++	struct device_node *parent;
++	struct of_phandle_args args;
++	bool valid;
++
++	if (!of_machine_is_compatible("google,floral-sm8150") ||
++	    !of_device_is_compatible(np, "google,flame-audio-calibration") ||
++	    !of_device_is_available(np))
++		return -ENODEV;
++	parent = of_get_parent(np);
++	valid = parent && of_node_is_root(parent);
++	of_node_put(parent);
++	if (!valid)
++		return -EXDEV;
++	if (of_count_phandle_with_args(np, "iommus", "#iommu-cells") != 1 ||
++	    of_parse_phandle_with_args(np, "iommus", "#iommu-cells", 0, &args))
++		return -ENXIO;
++	/*
++	 * Identity CHECK ONLY: exact official Google Coral/Flame
++	 * msm-audio-lpass.dtsi and sm8150-audio.dtsi declaration.
++	 * Do not program SID, fall back to ASM, or attach a new domain here.
++	 */
++	valid = args.args_count == 2 && args.args[0] == 0x1b21 && !args.args[1] &&
++		of_device_is_compatible(args.np, "qcom,sm8150-smmu-500");
++	of_node_put(args.np);
++	return valid ? 0 : -EXDEV;
++}
++
++static int fl_cal_bind_core(struct flame_core_cal_supplier *p)
++{
++	struct device_node *np, *router;
++	struct apr_device *adev;
++	struct device_link *link;
++	u32 reg, domain;
++	int ret = -EXDEV;
++
++	if (of_property_count_u32_elems(p->dev->of_node, "google,apr-core") != 1)
++		return -EINVAL;
++	np = of_parse_phandle(p->dev->of_node, "google,apr-core", 0);
++	if (!np)
++		return -ENODEV;
++	router = of_get_parent(np);
++	if (!router || !of_device_is_compatible(np, "qcom,q6core") ||
++	    of_property_read_u32(np, "reg", &reg) || reg != APR_SVC_ADSP_CORE ||
++	    !of_device_is_compatible(router, "qcom,apr-v2") ||
++	    of_property_read_u32(router, "qcom,domain", &domain) ||
++	    domain != APR_DOMAIN_ADSP)
++		goto out;
++	p->core_dev = bus_find_device_by_of_node(&aprbus, np);
++	if (!p->core_dev) {
++		ret = -EPROBE_DEFER;
++		goto out;
++	}
++	if (!p->core_dev->parent ||
++	    p->core_dev->parent->of_node != router ||
++	    p->core_dev->bus != &aprbus)
++		goto out;
++	adev = to_apr_device(p->core_dev);
++	if (adev->domain_id != APR_DOMAIN_ADSP ||
++	    adev->svc_id != APR_SVC_ADSP_CORE ||
++	    adev->svc.id != APR_SVC_ADSP_CORE || !adev->svc.pr)
++		goto out;
++	link = device_link_add(p->dev, p->core_dev, DL_FLAG_AUTOREMOVE_CONSUMER);
++	if (!flame_provider_link_bound(p->dev, p->core_dev, link)) {
++		ret = -EPROBE_DEFER;
++		goto out;
++	}
++	p->core = q6core_flame_provider_get(p->dev, p->core_dev, link);
++	if (IS_ERR(p->core)) {
++		ret = PTR_ERR(p->core);
++		p->core = NULL;
++		goto out;
++	}
++	ret = 0;
++out:
++	of_node_put(router);
++	of_node_put(np);
++	return ret;
++}
++
++static int fl_cal_supplier_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct flame_core_cal_supplier *p;
++	int ret;
++
++	ret = fl_cal_dt_check(dev->of_node);
++	if (ret)
++		return ret;
++	if (!device_iommu_mapped(dev))
++		return -EPROBE_DEFER;
++	p = kzalloc(sizeof(*p), GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++	kref_init(&p->refs);
++	mutex_init(&p->lock);
++	p->dev = get_device(dev);
++	p->group = iommu_group_get(dev);
++	if (!p->group) {
++		ret = -EPROBE_DEFER;
++		goto fail;
++	}
++	ret = fl_cal_domain_check(p);
++	if (!ret)
++		ret = fl_cal_bind_core(p);
++	if (ret)
++		goto fail;
++	platform_set_drvdata(pdev, p);
++	p->live = true;
++	dev_info(dev, "Flame local calibration owner group=%d exclusive DMA; no DSP access\n",
++		 iommu_group_id(p->group));
++	return 0;
++fail:
++	kref_put(&p->refs, fl_core_cal_supplier_release);
++	return ret;
++}
++
++struct flame_core_cal_supplier *
++flame_core_cal_supplier_get(struct device *consumer, struct device *supplier,
++			    const struct device_link *link)
++{
++	struct flame_core_cal_supplier *p;
++	int ret;
++
++	if (!flame_provider_link_bound(consumer, supplier, link))
++		return ERR_PTR(-EPROBE_DEFER);
++	if (READ_ONCE(supplier->driver) != &fl_core_cal_supplier_driver.driver)
++		return ERR_PTR(-ENODEV);
++	p = dev_get_drvdata(supplier);
++	if (!p || p->dev != supplier)
++		return ERR_PTR(-ENODEV);
++	if (!try_module_get(THIS_MODULE))
++		return ERR_PTR(-ENODEV);
++	mutex_lock(&p->lock);
++	ret = p->live ? fl_cal_domain_check(p) : -ENODEV;
++	if (!ret)
++		kref_get(&p->refs);
++	mutex_unlock(&p->lock);
++	if (ret) {
++		module_put(THIS_MODULE);
++		return ERR_PTR(ret);
++	}
++	return p;
++}
++
++int flame_core_cal_supplier_live(struct flame_core_cal_supplier *p,
++				 struct q6core *core)
++{
++	int ret;
++
++	if (!p || !core)
++		return -EINVAL;
++	mutex_lock(&p->lock);
++	if (!p->live || p->core != core || !device_is_bound(p->dev) ||
++	    READ_ONCE(p->dev->driver) != &fl_core_cal_supplier_driver.driver ||
++	    !device_is_bound(p->core_dev))
++		ret = -ESTALE;
++	else
++		ret = fl_cal_domain_check(p);
++	mutex_unlock(&p->lock);
++	return ret;
++}
++
++void flame_core_cal_supplier_put(struct flame_core_cal_supplier *p)
++{
++	if (p) {
++		kref_put(&p->refs, fl_core_cal_supplier_release);
++		module_put(THIS_MODULE);
++	}
++}
++
++static void fl_cal_supplier_remove(struct platform_device *pdev)
++{
++	struct flame_core_cal_supplier *p = platform_get_drvdata(pdev);
++
++	mutex_lock(&p->lock);
++	p->live = false;
++	mutex_unlock(&p->lock);
++	platform_set_drvdata(pdev, NULL);
++	/* Never release retained local DMA-BUF attachments here. Consumer's
++	 * true retained owner handles its attachment lifetime, fail closed.
++	 */
++	kref_put(&p->refs, fl_core_cal_supplier_release);
++}
++
++static const struct of_device_id fl_cal_supplier_of[] = {
++	{ .compatible = "google,flame-audio-calibration" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, fl_cal_supplier_of);
++static struct platform_driver fl_core_cal_supplier_driver = {
++	.probe = fl_cal_supplier_probe,
++	.remove = fl_cal_supplier_remove,
++	.driver = {
++		.name = "flame-core-calibration-owner",
++		.of_match_table = fl_cal_supplier_of,
++	},
++};
++module_platform_driver(fl_core_cal_supplier_driver);
++MODULE_DESCRIPTION("Flame private local CORE calibration owner candidate");
++MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("DMA_BUF");
+diff --git a/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.h b/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.h
+new file mode 100644
+index 0000000..f5f87a5
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef FLAME_CORE_CAL_DMA_PROVIDER_H
++#define FLAME_CORE_CAL_DMA_PROVIDER_H
++struct device;
++struct device_link;
++struct q6core;
++struct flame_core_cal_supplier;
++/* Internal typed platform supplier, no public endpoint or DMA address. */
++struct flame_core_cal_supplier *
++flame_core_cal_supplier_get(struct device *consumer, struct device *supplier,
++			    const struct device_link *link);
++int flame_core_cal_supplier_live(struct flame_core_cal_supplier *p,
++				 struct q6core *core);
++void flame_core_cal_supplier_put(struct flame_core_cal_supplier *p);
++#endif
+diff --git a/sound/soc/qcom/qdsp6/flame-core-cal-dma.c b/sound/soc/qcom/qdsp6/flame-core-cal-dma.c
+new file mode 100644
+index 0000000..13f9c78
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-core-cal-dma.c
+@@ -0,0 +1,467 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Private, local-only research candidate. Google stock
++ * msm_audio_ion_import() attaches the genuine ordinary calibration allocation
++ * to msm_audio_ion's context-bank device, not the ASM PCM front-end.
++ * The dedicated provider must be genuinely bound before local mapping.
++ * The opt-in local exercise never sends a DSP command.
++ */
++#include <linux/dma-buf.h>
++#include <linux/dma-heap.h>
++#include <linux/dma-mapping.h>
++#include <linux/err.h>
++#include <linux/flame-audio-heap-identity.h>
++#include <linux/firmware.h>
++#include <linux/fs.h>
++#include <linux/iommu.h>
++#include <linux/iosys-map.h>
++#include <linux/lockdep.h>
++#include <linux/of.h>
++#include <linux/overflow.h>
++#include <linux/scatterlist.h>
++#include <linux/slab.h>
++#include "flame-core-cal-dma.h"
++#include "flame-core-cal-dma-provider.h"
++#include "flame-fixed-global-lease.h"
++#include "flame-provider-pair.h"
++
++enum flame_core_cal_dma_state {
++	FL_CORE_DMA_EMPTY,
++	FL_CORE_DMA_LOCAL_ONLY,
++	FL_CORE_DMA_QUARANTINED,
++};
++
++struct flame_core_cal_dma {
++	struct flame_audio_provider_pair *pair;
++	struct flame_core_cal_supplier *provider;
++	struct mutex *lock;
++	struct device *consumer, *supplier;
++	const struct device_driver *driver;
++	struct iommu_group *group;
++	struct iommu_domain *domain; /* identity only; never dereferenced unlocked */
++	u64 binding_epoch;
++	struct dma_buf *snapshot; /* kernel-owned, no exported fd or mmap */
++	struct dma_buf_attachment *attach;
++	struct sg_table *sgt;
++	enum flame_core_cal_dma_state state;
++};
++
++struct fl_core_dma_group_check {
++	struct device *supplier;
++	struct iommu_domain *domain;
++	bool found;
++};
++
++static int fl_core_dma_check_member(struct device *dev, void *opaque)
++{
++	struct fl_core_dma_group_check *s = opaque;
++	struct iommu_domain *domain;
++
++	if (s->found || s->supplier != dev)
++		return -EXDEV;
++	domain = iommu_get_domain_for_dev(dev);
++	if (!domain || !iommu_is_dma_domain(domain))
++		return -ENXIO;
++	s->domain = domain;
++	s->found = true;
++	return 0;
++}
++
++static int fl_core_dma_group_current(struct flame_core_cal_dma *m)
++{
++	struct fl_core_dma_group_check s = { .supplier = m->supplier };
++	struct iommu_group *group;
++	int ret;
++
++	group = iommu_group_get(m->supplier);
++	if (!group)
++		return -ENXIO;
++	if (group != m->group) {
++		ret = -ESTALE;
++		goto put;
++	}
++	/* The group mutex is held during callback. No manual IOMMU operation. */
++	ret = iommu_group_for_each_dev(group, &s, fl_core_dma_check_member);
++	if (!ret && !s.found)
++		ret = -ENXIO;
++	if (!ret && m->domain && m->domain != s.domain)
++		ret = -ESTALE;
++	if (!ret)
++		m->domain = s.domain;
++put:
++	iommu_group_put(group);
++	return ret;
++}
++
++static int fl_core_dma_owner_current(struct flame_core_cal_dma *m)
++{
++	struct flame_audio_provider_view v;
++	int ret;
++
++	lockdep_assert_held(m->lock);
++	if (!device_is_registered(m->supplier) ||
++	    !device_is_bound(m->supplier) ||
++	    READ_ONCE(m->supplier->driver) != m->driver)
++		return -ESTALE;
++	ret = flame_audio_provider_pair_view_locked(m->pair, &v);
++	if (ret)
++		return ret;
++	if (m->binding_epoch != v.binding_epoch || !v.binding_epoch)
++		return -ESTALE;
++	ret = flame_core_cal_supplier_live(m->provider, v.core);
++	return ret ?: fl_core_dma_group_current(m);
++}
++
++struct flame_core_cal_dma *
++flame_core_cal_dma_bind(struct flame_audio_provider_pair *pair,
++			struct device *consumer, struct device *supplier,
++			const struct device_link *link)
++{
++	struct flame_audio_provider_view view;
++	struct flame_core_cal_dma *m;
++	struct flame_core_cal_supplier *provider;
++	struct mutex *lock;
++	int ret;
++
++	if (!pair || !consumer || !supplier || !link || consumer == supplier)
++		return ERR_PTR(-EINVAL);
++	if (!of_machine_is_compatible("google,floral-sm8150"))
++		return ERR_PTR(-ENODEV);
++	if (!flame_provider_link_bound(consumer, supplier, link))
++		return ERR_PTR(-EPROBE_DEFER);
++	/* A genuinely bound typed dedicated driver, never an OF name match. */
++	provider = flame_core_cal_supplier_get(consumer, supplier, link);
++	if (IS_ERR(provider))
++		return ERR_CAST(provider);
++	lock = flame_audio_provider_pair_lock(pair);
++	m = kzalloc(sizeof(*m), GFP_KERNEL);
++	if (!m) {
++		flame_core_cal_supplier_put(provider);
++		return ERR_PTR(-ENOMEM);
++	}
++	m->lock = lock;
++	m->pair = pair;
++	m->provider = provider;
++	m->consumer = get_device(consumer);
++	m->supplier = get_device(supplier);
++	m->driver = READ_ONCE(supplier->driver);
++	m->group = iommu_group_get(supplier);
++	if (!m->driver || !m->group) {
++		ret = -ENXIO;
++		goto free;
++	}
++	mutex_lock(lock);
++	ret = flame_audio_provider_pair_view_locked(pair, &view);
++	if (!ret) {
++		m->binding_epoch = view.binding_epoch;
++		ret = fl_core_dma_owner_current(m);
++	}
++	if (!ret)
++		ret = flame_audio_provider_pair_get_locked(pair);
++	mutex_unlock(lock);
++	if (!ret)
++		return m;
++free:
++	if (m->group)
++		iommu_group_put(m->group);
++	put_device(m->supplier);
++	put_device(m->consumer);
++	flame_core_cal_supplier_put(m->provider);
++	kfree(m);
++	return ERR_PTR(ret);
++}
++
++static int fl_core_dma_cpu_copy(struct dma_buf *buffer, u8 *copy, bool fill)
++{
++	struct iosys_map map = {};
++	enum dma_data_direction direction = fill ? DMA_TO_DEVICE : DMA_FROM_DEVICE;
++	int ret, end;
++
++	ret = dma_buf_begin_cpu_access(buffer, direction);
++	if (ret)
++		return ret > 0 ? -EPROTO : ret;
++	ret = dma_buf_vmap_unlocked(buffer, &map);
++	if (ret)
++		goto end;
++	if (iosys_map_is_null(&map)) {
++		ret = -EIO;
++		goto end;
++	}
++	if (map.is_iomem) {
++		ret = -EOPNOTSUPP;
++	} else if (fill) {
++		iosys_map_memset(&map, 0, 0, PAGE_SIZE);
++		iosys_map_memcpy_to(&map, 0, copy, FLAME_ACDB_TOPOLOGY_V3_BYTES);
++	} else {
++		iosys_map_memcpy_from(copy, &map, 0, FLAME_ACDB_TOPOLOGY_V3_BYTES);
++	}
++	dma_buf_vunmap_unlocked(buffer, &map);
++end:
++	end = dma_buf_end_cpu_access(buffer, direction);
++	if (!ret && end)
++		ret = end;
++	return ret > 0 ? -EPROTO : ret;
++}
++
++static struct dma_buf *fl_core_dma_snapshot(struct dma_buf *genuine,
++					     const struct firmware *factory_global)
++{
++	struct flame_global_blob blob;
++	struct dma_heap *heap;
++	struct dma_buf *buf = NULL;
++	size_t extent;
++	u8 *file, *copy = NULL;
++	u32 coverage = 0;
++	int ret;
++
++	if (PAGE_SIZE != 4096 || !factory_global || !factory_global->data ||
++	    factory_global->size != FLAME_ACDB_GLOBAL_BYTES)
++		return ERR_PTR(-EACCES);
++	if (genuine && (!flame_audio_system_uncached_buffer(genuine, &extent) ||
++			extent != PAGE_SIZE))
++		return ERR_PTR(-EACCES);
++	/* Never attach a mutable user-shared source directly after validation.
++	 * Copy the exact complete installed factory asset first. The selector
++	 * requires the whole file digest, exact instance-aware V3 property
++	 * digest and real ADM/ASM/AFE topology records. No legacy fallback.
++	 */
++	file = kmemdup(factory_global->data, factory_global->size, GFP_KERNEL);
++	if (!file)
++		return ERR_PTR(-ENOMEM);
++	ret = flame_global_topology_select(file, factory_global->size,
++					   FLAME_TOPOLOGY_INSTANCE_V3, &blob, &coverage);
++	if (ret)
++		goto fail;
++	if (!blob.data || blob.size != FLAME_ACDB_TOPOLOGY_V3_BYTES ||
++	    coverage != (FLAME_TOPOLOGY_ADM | FLAME_TOPOLOGY_ASM |
++			 FLAME_TOPOLOGY_AFE_RX | FLAME_TOPOLOGY_AFE_TX)) {
++		ret = -EKEYREJECTED;
++		goto fail;
++	}
++	copy = kzalloc(FLAME_ACDB_TOPOLOGY_V3_BYTES, GFP_KERNEL);
++	if (!copy) {
++		ret = -ENOMEM;
++		goto fail;
++	}
++	if (genuine) {
++		ret = fl_core_dma_cpu_copy(genuine, copy, false);
++		if (!ret && memcmp(copy, blob.data, FLAME_ACDB_TOPOLOGY_V3_BYTES))
++			ret = -EKEYREJECTED;
++		if (ret)
++			goto fail;
++	} else {
++		/* Separate internal local-only factory asset exercise. This is
++		 * not an imported userspace allocation or a calibration lease.
++		 */
++		memcpy(copy, blob.data, FLAME_ACDB_TOPOLOGY_V3_BYTES);
++	}
++	heap = dma_heap_find("system-uncached");
++	if (IS_ERR_OR_NULL(heap)) {
++		ret = heap ? PTR_ERR(heap) : -ENODEV;
++		goto fail;
++	}
++	buf = dma_heap_buffer_alloc(heap, PAGE_SIZE, O_RDWR | O_CLOEXEC, 0);
++	dma_heap_put(heap);
++	if (IS_ERR_OR_NULL(buf)) {
++		ret = buf ? PTR_ERR(buf) : -ENOMEM;
++		buf = NULL;
++		goto fail;
++	}
++	if (buf == genuine ||
++	    !flame_audio_system_uncached_buffer(buf, &extent) ||
++	    extent != PAGE_SIZE) {
++		ret = -EACCES;
++		goto fail;
++	}
++	ret = fl_core_dma_cpu_copy(buf, copy, true);
++	if (ret)
++		goto fail;
++	kfree_sensitive(copy);
++	kfree_sensitive(file);
++	return buf;
++fail:
++	if (buf)
++		dma_buf_put(buf);
++	kfree_sensitive(copy);
++	kfree_sensitive(file);
++	return ERR_PTR(ret);
++}
++
++/* Native mapped SG, never physical address translation or a tagged APR
++ * address. Exactly one normal page, no larger scatterlist, no raw address
++ * exposed even internally outside this file.
++ */
++static int fl_core_dma_extent(struct flame_core_cal_dma *m)
++{
++	struct scatterlist *sg;
++	u64 first, last;
++
++	if (!m->sgt || m->sgt->nents != 1 || !m->sgt->sgl)
++		return -EMSGSIZE;
++	sg = m->sgt->sgl;
++	first = sg_dma_address(sg);
++	if (sg_dma_len(sg) != PAGE_SIZE || !IS_ALIGNED(first, PAGE_SIZE) ||
++	    check_add_overflow(first, (u64)PAGE_SIZE - 1, &last) ||
++	    last > dma_get_mask(m->supplier))
++		return -ERANGE;
++	return 0;
++}
++
++int flame_core_cal_dma_release_locked(struct flame_core_cal_dma *m)
++{
++	int ret;
++
++	if (!m)
++		return -EINVAL;
++	lockdep_assert_held(m->lock);
++	if (m->state == FL_CORE_DMA_QUARANTINED)
++		return -ESTALE;
++	if ((m->sgt && !m->attach) || (m->attach && !m->snapshot)) {
++		m->state = FL_CORE_DMA_QUARANTINED;
++		return -ESTALE;
++	}
++	/* No DSP/AVCS operation exists in this candidate; attachment references
++	 * can be dropped only under their original live normal local owner.
++	 */
++	if (m->attach) {
++		ret = fl_core_dma_owner_current(m);
++		if (ret) {
++			m->state = FL_CORE_DMA_QUARANTINED;
++			return ret;
++		}
++		if (m->sgt)
++			dma_buf_unmap_attachment_unlocked(m->attach, m->sgt,
++							 DMA_TO_DEVICE);
++		dma_buf_detach(m->snapshot, m->attach);
++	}
++	if (m->snapshot)
++		dma_buf_put(m->snapshot);
++	m->sgt = NULL;
++	m->attach = NULL;
++	m->snapshot = NULL;
++	m->state = FL_CORE_DMA_EMPTY;
++	return 0;
++}
++
++static int fl_core_dma_attach_snapshot_locked(struct flame_core_cal_dma *m)
++{
++	int ret, cleanup;
++
++	ret = fl_core_dma_owner_current(m);
++	if (ret)
++		goto out;
++	m->attach = dma_buf_attach(m->snapshot, m->supplier);
++	if (IS_ERR_OR_NULL(m->attach)) {
++		ret = m->attach ? PTR_ERR(m->attach) : -ENODEV;
++		m->attach = NULL;
++		goto out;
++	}
++	ret = fl_core_dma_owner_current(m);
++	if (ret) {
++		/* Do not retry the identity check after any attachment loss. */
++		m->state = FL_CORE_DMA_QUARANTINED;
++		return ret;
++	}
++	m->sgt = dma_buf_map_attachment_unlocked(m->attach, DMA_TO_DEVICE);
++	if (IS_ERR_OR_NULL(m->sgt)) {
++		ret = m->sgt ? PTR_ERR(m->sgt) : -EIO;
++		m->sgt = NULL;
++		goto out;
++	}
++	ret = fl_core_dma_owner_current(m);
++	if (ret) {
++		m->state = FL_CORE_DMA_QUARANTINED;
++		return ret;
++	}
++	ret = fl_core_dma_extent(m);
++	if (!ret) {
++		m->state = FL_CORE_DMA_LOCAL_ONLY;
++		return 0;
++	}
++out:
++	cleanup = flame_core_cal_dma_release_locked(m);
++	return cleanup ?: ret;
++}
++
++int flame_core_cal_dma_prepare_locked(struct flame_core_cal_dma *m,
++				      struct flame_fixed_global_lease *source,
++				      const void *owner, u64 epoch,
++				      const struct flame_audio_cal_registration *reg,
++				      const struct firmware *factory_global)
++{
++	int ret;
++
++	if (!m || !source || source->lock != m->lock || !reg || !reg->object)
++		return -EINVAL;
++	lockdep_assert_held(m->lock);
++	if (m->state != FL_CORE_DMA_EMPTY || m->snapshot || m->attach || m->sgt)
++		return -EBUSY;
++	ret = fl_core_dma_owner_current(m);
++	if (ret)
++		return ret;
++	ret = flame_fixed_global_revalidate(source, owner, epoch, reg);
++	if (ret)
++		return ret;
++
++	m->snapshot = fl_core_dma_snapshot(reg->object, factory_global);
++	if (IS_ERR(m->snapshot)) {
++		ret = PTR_ERR(m->snapshot);
++		m->snapshot = NULL;
++		return ret;
++	}
++	return fl_core_dma_attach_snapshot_locked(m);
++}
++
++int flame_core_cal_dma_check_local_locked(struct flame_core_cal_dma *m,
++					 const struct firmware *factory_global)
++{
++	int ret;
++
++	if (!m)
++		return -EINVAL;
++	lockdep_assert_held(m->lock);
++	if (m->state != FL_CORE_DMA_EMPTY || m->snapshot || m->attach || m->sgt)
++		return -EBUSY;
++	ret = fl_core_dma_owner_current(m);
++	if (ret)
++		return ret;
++	/* Actual dedicated typed owner plus pinned original instance-aware
++	 * factory file. No dummy user fd, no synthetic source/lease.
++	 */
++	m->snapshot = fl_core_dma_snapshot(NULL, factory_global);
++	if (IS_ERR(m->snapshot)) {
++		ret = PTR_ERR(m->snapshot);
++		m->snapshot = NULL;
++		return ret;
++	}
++	ret = fl_core_dma_attach_snapshot_locked(m);
++	if (ret)
++		return ret;
++	/* No address is returned and no DSP command can consume this mapping.
++	 * Release the same actual local attachment before reporting success.
++	 */
++	return flame_core_cal_dma_release_locked(m);
++}
++
++int flame_core_cal_dma_destroy(struct flame_core_cal_dma **slot)
++{
++	struct flame_core_cal_dma *m;
++	int ret;
++
++	if (!slot || !*slot)
++		return -EINVAL;
++	m = *slot;
++	mutex_lock(m->lock);
++	ret = flame_core_cal_dma_release_locked(m);
++	mutex_unlock(m->lock);
++	if (ret)
++		return ret;
++	*slot = NULL;
++	iommu_group_put(m->group);
++	put_device(m->supplier);
++	put_device(m->consumer);
++	flame_core_cal_supplier_put(m->provider);
++	flame_audio_provider_pair_put(m->pair);
++	kfree(m);
++	return 0;
++}
+diff --git a/sound/soc/qcom/qdsp6/flame-core-cal-dma.h b/sound/soc/qcom/qdsp6/flame-core-cal-dma.h
+new file mode 100644
+index 0000000..eaabf03
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-core-cal-dma.h
+@@ -0,0 +1,45 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef FLAME_CORE_CAL_DMA_H
++#define FLAME_CORE_CAL_DMA_H
++#include <linux/types.h>
++struct device;
++struct device_link;
++struct firmware;
++struct flame_audio_provider_pair;
++struct flame_fixed_global_lease;
++struct flame_audio_cal_registration;
++struct flame_core_cal_dma;
++
++/*
++ * Internal local-only candidate: no DSP operation or raw address accessor.
++ * The actual supplier driver must have a genuinely live normal dedicated CORE calibration attachment before
++ * bind can return an object. This is local DMA only; firmware readership is
++ * not established. Matching a stock DT string is insufficient.
++ *
++ * The actual machine creates a managed link at probe and must retain the
++ * returned object across provider loss and hold its pair lock throughout
++ * prepare/release. The source registration must be the real current typed
++ * V3 allocation, verified against the exact complete factory_global asset.
++ * There is no legacy fallback. A retained/quarantined object cannot be
++ * discarded.
++ */
++struct flame_core_cal_dma *
++flame_core_cal_dma_bind(struct flame_audio_provider_pair *pair,
++			struct device *consumer, struct device *supplier,
++			const struct device_link *link);
++int flame_core_cal_dma_prepare_locked(struct flame_core_cal_dma *m,
++				      struct flame_fixed_global_lease *source,
++				      const void *owner, u64 epoch,
++				      const struct flame_audio_cal_registration *reg,
++				      const struct firmware *factory_global);
++/* Independent local-only normal DMA-BUF attachment exercise from exact
++ * immutable V3 factory data. No userspace fd intake is implied. Success
++ * requires both local mapping and matching local release to finish.
++ */
++int flame_core_cal_dma_check_local_locked(struct flame_core_cal_dma *m,
++					 const struct firmware *factory_global);
++int flame_core_cal_dma_release_locked(struct flame_core_cal_dma *m);
++/* Exclusive caller-owned pointer, outside the pair lock. On failure keep
++ * the object and all references; never call kfree/force detach on it. */
++int flame_core_cal_dma_destroy(struct flame_core_cal_dma **m);
++#endif
+diff --git a/sound/soc/qcom/qdsp6/flame-global-topology.c b/sound/soc/qcom/qdsp6/flame-global-topology.c
+index 709e921..61a70ce 100644
+--- a/sound/soc/qcom/qdsp6/flame-global-topology.c
++++ b/sound/soc/qcom/qdsp6/flame-global-topology.c
+@@ -18,6 +18,7 @@
+ #define ACDB_SECTION_GPROPLUT 0x54554c504f525047ULL
+ #define ACDB_SECTION_DATAPOOL 0x4c4f4f5041544144ULL
+ #define ACDB_TOPOLOGIES_BLOB 0x000131a7U
++#define ACDB_TOPOLOGIES_BLOB_V3 0x000132acU
+ #define ACDB_MAX_SECTIONS 32U
+ #define ACDB_MAX_PROPERTIES 128U
+ 
+@@ -25,8 +26,8 @@ static_assert(sizeof(struct flame_avcs_topology_header) == 36);
+ static_assert(sizeof(struct flame_avcs_topology_header) +
+ 	      FLAME_ACDB_TOPOLOGY_BLOB_BYTES < FLAME_AVCS_INBAND_PACKET_LIMIT);
+ 
+-int flame_global_topology_find(const u8 *data, size_t size,
+-			       struct flame_global_blob *out)
++static int flame_global_property_find(const u8 *data, size_t size, u32 property,
++				      size_t expected, struct flame_global_blob *out)
+ {
+ 	const u8 *lut = NULL, *pool = NULL;
+ 	size_t lut_size = 0, pool_size = 0, pos, start, end, target_len = 0;
+@@ -93,20 +94,27 @@ int flame_global_topology_find(const u8 *data, size_t size,
+ 		}
+ 		props[i] = prop;
+ 		offsets[i] = off;
+-		if (prop == ACDB_TOPOLOGIES_BLOB) {
++		if (prop == property) {
+ 			target = pool + off + 4;
+ 			target_len = len;
+ 		}
+ 	}
+ 	if (!target)
+ 		return -ENOENT;
+-	if (target_len != FLAME_ACDB_TOPOLOGY_BLOB_BYTES)
++	if (target_len != expected)
+ 		return -EINVAL;
+ 	out->data = target;
+ 	out->size = target_len;
+ 	return 0;
+ }
+ 
++int flame_global_topology_find(const u8 *data, size_t size,
++			       struct flame_global_blob *out)
++{
++	return flame_global_property_find(data, size, ACDB_TOPOLOGIES_BLOB,
++					 FLAME_ACDB_TOPOLOGY_BLOB_BYTES, out);
++}
++
+ int flame_global_topology_blob_verify(const u8 *data, size_t size,
+ 				      struct flame_global_blob *out)
+ {
+@@ -135,8 +143,7 @@ int flame_global_topology_blob_verify(const u8 *data, size_t size,
+ 	return 0;
+ }
+ 
+-int flame_global_topology_verify(const u8 *data, size_t size,
+-				 struct flame_global_blob *out)
++static int flame_global_asset_verify(const u8 *data, size_t size)
+ {
+ 	/* Exact authorized original vendor file, never a substitute. */
+ 	static const u8 digest[SHA256_DIGEST_SIZE] = {
+@@ -145,24 +152,196 @@ int flame_global_topology_verify(const u8 *data, size_t size,
+ 		0x64, 0x16, 0xb2, 0x25, 0x0e, 0x4b, 0xea, 0xc3,
+ 		0xd3, 0x7c, 0x8d, 0x31, 0xf0, 0xf0, 0xad, 0xc9,
+ 	};
+-	struct flame_global_blob found;
+ 	u8 actual[SHA256_DIGEST_SIZE];
+-	int ret;
+ 
+-	if (!out)
+-		return -EINVAL;
+-	memset(out, 0, sizeof(*out));
+ 	if (!data || size != FLAME_ACDB_GLOBAL_BYTES)
+ 		return -EINVAL;
+ 	sha256(data, size, actual);
+ 	if (memcmp(actual, digest, sizeof(actual)))
+ 		return -EKEYREJECTED;
++	return 0;
++}
++
++int flame_global_topology_verify(const u8 *data, size_t size,
++				 struct flame_global_blob *out)
++{
++	struct flame_global_blob found;
++	int ret;
++
++	if (!out)
++		return -EINVAL;
++	memset(out, 0, sizeof(*out));
++	ret = flame_global_asset_verify(data, size);
++	if (ret)
++		return ret;
+ 	ret = flame_global_topology_find(data, size, &found);
+ 	if (ret)
+ 		return ret;
+ 	return flame_global_topology_blob_verify(found.data, found.size, out);
+ }
+ 
++/* Read-only structural audit of the two observed, hash-pinned factory
++ * properties. The exact loader selects 0x131a7 without instance IDs and
++ * 0x132ac via GET_AVCS_CUSTOM_TOPO_INFO_V3 with instance ID support.
++ * Never substitute one for the other or treat declarations as DSP ACKs.
++ * V3 records have four little-endian u32 header words followed by pairs;
++ * the low half of the second module word matches the instance-zero
++ * calibration schema. Its upper half is not interpreted or modified.
++ */
++static bool flame_has_modules(const u8 *modules, size_t count, size_t stride,
++			      const u32 *required, size_t needed)
++{
++	size_t i, j;
++
++	for (i = 0; i < needed; i++) {
++		for (j = 0; j < count; j++) {
++			const u8 *m = modules + j * stride;
++
++			if (get_unaligned_le32(m) == required[i] &&
++			    (stride == 4 || !get_unaligned_le16(m + 4)))
++				break;
++		}
++		if (j == count)
++			return false;
++	}
++	return true;
++}
++
++int flame_global_topology_records_audit(const struct flame_global_blob *blob,
++					enum flame_topology_variant variant, u32 *coverage)
++{
++	static const u32 adm[] = { 0x1000d011 };
++	static const u32 asm_mods[] = {
++		0x10719, 0x108a1, 0x108a5, 0x108aa,
++		0x108ba, 0x10910, 0x10bfe, 0x10c2a,
++	};
++	static const u32 afe[] = { 0x10027053 };
++	u32 ids[65], count, i, j, flags = 0;
++	size_t pos = 4, stride, expected;
++	u32 version, max_modules, max_records;
++	const u8 *data;
++
++	if (!coverage)
++		return -EINVAL;
++	*coverage = 0;
++	if (!blob || !blob->data)
++		return -EINVAL;
++	if (variant == FLAME_TOPOLOGY_LEGACY) {
++		expected = FLAME_ACDB_TOPOLOGY_BLOB_BYTES;
++		version = 0;
++		stride = 4;
++		max_records = 35;
++		max_modules = 15;
++	} else if (variant == FLAME_TOPOLOGY_INSTANCE_V3) {
++		expected = FLAME_ACDB_TOPOLOGY_V3_BYTES;
++		version = 2;
++		stride = 8;
++		max_records = 65;
++		max_modules = 16;
++	} else {
++		return -EINVAL;
++	}
++	if (blob->size != expected)
++		return -EINVAL;
++	data = blob->data;
++	count = get_unaligned_le32(data);
++	if (count != max_records)
++		return -EINVAL;
++	for (i = 0; i < count; i++) {
++		u32 id, config, n;
++		const u8 *modules;
++
++		if (blob->size - pos < 16 || get_unaligned_le32(data + pos) != version)
++			return -EINVAL;
++		id = get_unaligned_le32(data + pos + 4);
++		config = get_unaligned_le32(data + pos + 8);
++		n = get_unaligned_le32(data + pos + 12);
++		pos += 16;
++		/* A pinned V3 record has zero modules; do not invent one. */
++		if (!id || (config != 1 && config != 2 && config != 4 &&
++			    config != 8 && config != 9) || n > max_modules ||
++		    (!version && !n) || n > (blob->size - pos) / stride)
++			return -EINVAL;
++		for (j = 0; j < i; j++)
++			if (ids[j] == id)
++				return -EINVAL;
++		ids[i] = id;
++		modules = data + pos;
++		for (j = 0; j < n; j++)
++			if (!get_unaligned_le32(modules + j * stride))
++				return -EINVAL;
++		if (id == 0x10000aaa && config == 1 &&
++		    flame_has_modules(modules, n, stride, adm, sizeof(adm)/sizeof(*adm)))
++			flags |= FLAME_TOPOLOGY_ADM;
++		if (id == 0x1000ffff && config == 1 &&
++		    flame_has_modules(modules, n, stride, asm_mods,
++				      sizeof(asm_mods)/sizeof(*asm_mods)))
++			flags |= FLAME_TOPOLOGY_ASM;
++		if (config == 2 && flame_has_modules(modules, n, stride, afe, 1)) {
++			if (id == 0x10000ccc)
++				flags |= FLAME_TOPOLOGY_AFE_RX;
++			if (id == 0x10001ccc)
++				flags |= FLAME_TOPOLOGY_AFE_TX;
++		}
++		pos += n * stride;
++	}
++	if (pos != blob->size)
++		return -EINVAL;
++	*coverage = flags;
++	return 0;
++}
++
++int flame_global_topology_select(const u8 *data, size_t size,
++				 enum flame_topology_variant variant,
++				 struct flame_global_blob *out, u32 *coverage)
++{
++	/* Fixed original V3 property only. The public AVCS ABI does not
++	 * itself imply that the running DSP accepts this command. */
++	static const u8 v3_digest[SHA256_DIGEST_SIZE] = {
++		0x47, 0x1c, 0xfd, 0xf6, 0x90, 0xde, 0x27, 0x05,
++		0xb6, 0xd0, 0xee, 0x64, 0x3b, 0x25, 0xca, 0xd7,
++		0x20, 0x48, 0xc7, 0x1e, 0xba, 0x9c, 0xcc, 0x8e,
++		0xf5, 0x04, 0xa8, 0x4f, 0x89, 0x3d, 0x95, 0xbf,
++	};
++	struct flame_global_blob found;
++	u8 actual[SHA256_DIGEST_SIZE];
++	u32 flags, required = FLAME_TOPOLOGY_ADM | FLAME_TOPOLOGY_ASM |
++			      FLAME_TOPOLOGY_AFE_TX;
++	int ret;
++
++	if (!out || !coverage)
++		return -EINVAL;
++	memset(out, 0, sizeof(*out));
++	*coverage = 0;
++	if (variant == FLAME_TOPOLOGY_LEGACY) {
++		ret = flame_global_topology_verify(data, size, &found);
++		if (ret)
++			return ret;
++	} else if (variant == FLAME_TOPOLOGY_INSTANCE_V3) {
++		ret = flame_global_asset_verify(data, size);
++		if (ret)
++			return ret;
++		ret = flame_global_property_find(data, size, ACDB_TOPOLOGIES_BLOB_V3,
++						 FLAME_ACDB_TOPOLOGY_V3_BYTES, &found);
++		if (ret)
++			return ret;
++		sha256(found.data, found.size, actual);
++		if (memcmp(actual, v3_digest, sizeof(actual)))
++			return -EKEYREJECTED;
++		required |= FLAME_TOPOLOGY_AFE_RX;
++	} else {
++		return -EINVAL;
++	}
++	ret = flame_global_topology_records_audit(&found, variant, &flags);
++	if (ret)
++		return ret;
++	if (flags != required)
++		return -EINVAL;
++	*out = found;
++	*coverage = flags;
++	return 0;
++}
++
+ int flame_avcs_topology_packet(const struct flame_global_blob *blob,
+ 			      void *buffer, size_t capacity)
+ {
+diff --git a/sound/soc/qcom/qdsp6/flame-global-topology.h b/sound/soc/qcom/qdsp6/flame-global-topology.h
+index a6a533a..a46f4b6 100644
+--- a/sound/soc/qcom/qdsp6/flame-global-topology.h
++++ b/sound/soc/qcom/qdsp6/flame-global-topology.h
+@@ -7,6 +7,7 @@
+ 
+ #define FLAME_AVCS_REGISTER_TOPOLOGIES 0x00012923U
+ #define FLAME_ACDB_TOPOLOGY_BLOB_BYTES 1304U
++#define FLAME_ACDB_TOPOLOGY_V3_BYTES 4060U
+ #define FLAME_ACDB_GLOBAL_BYTES 39588U
+ /* Conservative maximum for one normal in-band APR message, never fragmented
+  * by this code. A real GLINK transport can still reject a smaller message.
+@@ -29,6 +30,26 @@ int flame_global_topology_verify(const u8 *data, size_t size,
+ int flame_global_topology_blob_verify(const u8 *data, size_t size,
+ 				      struct flame_global_blob *out);
+ 
++/* Explicit selection using the original ACDB loader's observed instance
++ * ID capability. A declared topology is not an ACK or a route proof. */
++enum flame_topology_variant {
++	FLAME_TOPOLOGY_LEGACY = 0,
++	FLAME_TOPOLOGY_INSTANCE_V3 = 1,
++};
++enum flame_topology_coverage {
++	FLAME_TOPOLOGY_ADM = 1U << 0,
++	FLAME_TOPOLOGY_ASM = 1U << 1,
++	FLAME_TOPOLOGY_AFE_RX = 1U << 2,
++	FLAME_TOPOLOGY_AFE_TX = 1U << 3,
++};
++/* Strict structure only: selection below additionally requires both
++ * exact immutable file/property digests. No transport or state change. */
++int flame_global_topology_records_audit(const struct flame_global_blob *blob,
++					enum flame_topology_variant variant, u32 *coverage);
++int flame_global_topology_select(const u8 *data, size_t size,
++				 enum flame_topology_variant variant,
++				 struct flame_global_blob *out, u32 *coverage);
++
+ struct flame_avcs_topology_header {
+ 	struct apr_hdr hdr;
+ 	u32 payload_addr_lsw;
+diff --git a/sound/soc/qcom/qdsp6/flame-media.c b/sound/soc/qcom/qdsp6/flame-media.c
+index ea435c6..15fb496 100644
+--- a/sound/soc/qcom/qdsp6/flame-media.c
++++ b/sound/soc/qcom/qdsp6/flame-media.c
+@@ -1,9 +1,10 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * Pixel 4 non-XL, private one-shot read-only AVCS ownership preflight.
++ * Pixel 4 non-XL, private one-shot local calibration-owner exercise.
+  * No firmware shipped. Use only exact, read-only factory inputs. Pin the
+  * fixed factory input, actual service devices, and both live codecs.
+- * No DMA allocation, MAP/UNMAP, REGISTER, PCM RUN or speaker unmute.
++ * Only an ordinary private DMA-BUF mapping and release through the
++ * verified dedicated owner; no DSP MAP/UNMAP, REGISTER, PCM RUN or unmute.
+  */
+ #include <dt-bindings/sound/qcom,q6asm.h>
+ #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+@@ -18,6 +19,7 @@
+ #include <sound/soc.h>
+ #include <sound/cs35l36-flame-gate.h>
+ #include "flame-global-topology.h"
++#include "flame-core-cal-dma.h"
+ #include "flame-provider-pair.h"
+ #include "flame-media.h"
+ #include "q6afe-instance-id.h"
+@@ -25,7 +27,7 @@
+ #include "q6adm.h"
+ 
+ #define FM_PATH "/vendor/etc/acdbdata/OEM/sm8150-iaxxx-flame-snd-card/"
+-#define FM_VERSION 12
++#define FM_VERSION 13
+ #define FM_PRIMARY MSM_FRONTEND_DAI_MULTIMEDIA5
+ #define FM_DEEP MSM_FRONTEND_DAI_MULTIMEDIA1
+ #define FM_RX TERTIARY_TDM_RX_0
+@@ -41,6 +43,10 @@ enum fm_field {
+ struct flame_media {
+ 	struct snd_soc_card *card;
+ 	struct flame_audio_provider_pair *pair;
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_CALIBRATION_DMA
++	struct flame_core_cal_dma *cal_dma;
++#endif
++	int calibration_error;
+ 	struct device *stream, *routing;
+ 	struct snd_soc_component *top, *bottom;
+ 	struct q6afe_instance_id_state instance;
+@@ -105,24 +111,49 @@ static int fm_files_check(struct fm_profile *p, int mode, void **global, int *st
+ 	return ret;
+ }
+ 
+-static int fm_transaction(struct flame_media *m, const struct flame_audio_provider_view *v,
+-			  const void *global)
++static int fm_transaction(struct flame_media *m, const void *global)
+ {
+-	const struct firmware fw = { .data = global, .size = FM_GLOBAL_SIZE };
++	struct flame_global_blob blob;
++	u32 coverage = 0;
+ 	int *r = m->report;
+ 	int ret;
+ 
+-	/* Never acquire a global topology ACK ticket or program AFE/ASM/ADM.
+-	 * Stock GET_STATE + local owner checks never establish cross-context DMA.
+-	 */
+-	r[F_STEP] = 39;
+-	ret = q6core_flame_require_adsp_ready(v->core);
++	/* Validate exact installed V3, not the old version-zero table, and
++	 * record coverage only as local data proof. No DSP ACK is created. */
++	r[F_STEP] = 41;
++	ret = flame_global_topology_select(global, FM_GLOBAL_SIZE,
++				   FLAME_TOPOLOGY_INSTANCE_V3, &blob, &coverage);
+ 	if (ret)
+ 		return ret;
+-	r[F_STEP] = 33;
+-	ret = q6core_flame_register_mapped(v->core, m->stream, &fw, &r[F_STEP]);
+-	/* No successful data-plane operation is permitted in this revision. */
+-	return ret ?: -EPROTO;
++	if (!blob.data || blob.size != FLAME_ACDB_TOPOLOGY_V3_BYTES ||
++	    coverage != (FLAME_TOPOLOGY_ADM | FLAME_TOPOLOGY_ASM |
++			 FLAME_TOPOLOGY_AFE_RX | FLAME_TOPOLOGY_AFE_TX))
++		return -EKEYREJECTED;
++	r[F_FLAGS] = coverage;
++	dev_info(m->card->dev, "Flame Media R13 V3 coverage=%#x bytes=%zu\n",
++		 coverage, blob.size);
++	r[F_STEP] = 42;
++	if (m->calibration_error)
++		return m->calibration_error;
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_CALIBRATION_DMA
++	{
++		const struct firmware fw = { .data = global, .size = FM_GLOBAL_SIZE };
++
++		if (!m->cal_dma)
++			return -ENODEV;
++		r[F_STEP] = 43;
++		/* Private allocation + verified normal local mapping and matched
++		 * release, no borrowed user buffer or DSP command. */
++		ret = flame_core_cal_dma_check_local_locked(m->cal_dma, &fw);
++		if (ret)
++			return ret;
++		r[F_SESSION] = 2;
++		r[F_STEP] = 45;
++		dev_info(m->card->dev, "Flame Media R13 LOCAL-CHECK complete; kernel snapshot released; no DSP access\n");
++	}
++#endif
++	/* Even perfect local ownership/lifetime is not remote readability. */
++	return -EOPNOTSUPP;
+ }
+ 
+ static int fm_run(struct flame_media *m, const void *global)
+@@ -157,7 +188,7 @@ static int fm_run(struct flame_media *m, const void *global)
+ 	if (ret)
+ 		goto close;
+ 	r[F_GATE] = 1;
+-	ret = fm_transaction(m, &v, global);
++	ret = fm_transaction(m, global);
+ close:
+ 	err = cs35l36_flame_output_close(m->card, m->top, m->bottom);
+ 	r[F_GATE] = err ? 1000 + abs(err) : 2;
+@@ -223,7 +254,7 @@ static int fm_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *value)
+ 	r[F_STEP] = 1;
+ 	/* One attempt per card binding, including local preflight failure. */
+ 	m->frozen = true;
+-	dev_info(m->card->dev, "Flame Media R12 ISOLATE-BEGIN mode=1 attempt=%d\n", r[F_COUNT]);
++	dev_info(m->card->dev, "Flame Media R13 LOCAL-BEGIN mode=1 attempt=%d\n", r[F_COUNT]);
+ 	ret = m->binding_error;
+ 	if (ret)
+ 		goto out;
+@@ -242,16 +273,16 @@ static int fm_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *value)
+ out:
+ 	r[F_ERROR] = abs(ret);
+ 	r[F_FROZEN] = m->frozen;
+-	dev_info(m->card->dev, "Flame Media R12 ISOLATE-END mode=%ld step=%d errno=%d flags=%#x close=%d/%d gate=%d\n",
++	dev_info(m->card->dev, "Flame Media R13 LOCAL-END mode=%ld step=%d errno=%d flags=%#x close=%d/%d gate=%d\n",
+ 		 mode, r[F_STEP], r[F_ERROR], r[F_FLAGS], r[F_ASM_CLOSE], r[F_ADM_CLOSE], r[F_GATE]);
+ 	mutex_unlock(&m->lock);
+ 	return ret ?: 1;
+ }
+ 
+ static const struct snd_kcontrol_new fm_controls[] = {
+-	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "Flame AVCS R12 Command",
++	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "Flame AVCS R13 Command",
+ 	  .info = fm_info, .get = fm_get, .put = fm_put },
+-	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "Flame AVCS R12 Result",
++	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "Flame AVCS R13 Result",
+ 	  .access = SNDRV_CTL_ELEM_ACCESS_READ, .private_value = 1,
+ 	  .info = fm_info, .get = fm_get },
+ };
+@@ -260,6 +291,12 @@ static void fm_drop(void *data)
+ {
+ 	struct flame_media *m = data;
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_CALIBRATION_DMA
++	if (m->cal_dma && flame_core_cal_dma_destroy(&m->cal_dma))
++		/* Quarantine: underlying object retains its own refs. Never
++		 * free/detach an attachment whose owner has become stale. */
++		dev_err(m->card->dev, "Flame Media R13 local owner cleanup quarantined\n");
++#endif
+ 	if (m->pair) {
+ 		struct mutex *lock = flame_audio_provider_pair_lock(m->pair);
+ 
+@@ -296,6 +333,54 @@ static int fm_pin(struct device *consumer, struct device_node *np,
+ 	return 0;
+ }
+ 
++/* Optional internal experiment; an absent or failed dedicated owner must
++ * never take an otherwise valid sound card away. Acquire a managed link
++ * only while the actual card probes and the real supplier is already bound.
++ * Do not guess a different owner, force reprobe or defer the whole card. */
++static int fm_bind_calibration_owner(struct flame_media *m)
++{
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_CALIBRATION_DMA
++	struct device *consumer = m->card->dev;
++	struct device_node *np;
++	struct platform_device *pdev;
++	struct device_link *link;
++	int ret;
++
++	if (of_property_count_u32_elems(consumer->of_node, "google,calibration-owner") != 1)
++		return -ENODEV;
++	np = of_parse_phandle(consumer->of_node, "google,calibration-owner", 0);
++	if (!np)
++		return -ENODEV;
++	if (!of_device_is_available(np) ||
++	    !of_device_is_compatible(np, "google,flame-audio-calibration")) {
++		of_node_put(np);
++		return -EXDEV;
++	}
++	pdev = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!pdev)
++		return -EPROBE_DEFER;
++	if (!device_is_bound(&pdev->dev)) {
++		ret = -EPROBE_DEFER;
++		goto put;
++	}
++	link = device_link_add(consumer, &pdev->dev, DL_FLAG_AUTOREMOVE_CONSUMER);
++	if (!flame_provider_link_bound(consumer, &pdev->dev, link)) {
++		ret = -EPROBE_DEFER;
++		goto put;
++	}
++	m->cal_dma = flame_core_cal_dma_bind(m->pair, consumer, &pdev->dev, link);
++	ret = PTR_ERR_OR_ZERO(m->cal_dma);
++	if (ret)
++		m->cal_dma = NULL;
++put:
++	put_device(&pdev->dev);
++	return ret;
++#else
++	return -EOPNOTSUPP;
++#endif
++}
++
+ struct flame_media *flame_media_bind(struct snd_soc_card *card)
+ {
+ 	struct snd_soc_dai_link *link;
+@@ -333,7 +418,11 @@ struct flame_media *flame_media_bind(struct snd_soc_card *card)
+ 	if (IS_ERR(m->pair)) {
+ 		ret = PTR_ERR(m->pair);
+ 		m->pair = NULL;
++		goto out;
+ 	}
++	m->calibration_error = fm_bind_calibration_owner(m);
++	dev_info(card->dev, "Flame Media R13 dedicated owner bind ret=%d\n",
++		 m->calibration_error);
+ out:
+ 	if (ret == -EPROBE_DEFER)
+ 		return ERR_PTR(ret);
+diff --git a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
+index c3bbf1e..866d10a 100644
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -27,6 +27,7 @@
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
+ #include "flame-media.h"
+ #include "flame-afe-topology.h"
++#include "flame-afe-custom-lease.h"
+ #include "flame-protected-afe.h"
+ #include "flame-cirrus-real.h"
+ #include <linux/unaligned.h>
+@@ -1413,6 +1414,9 @@ int q6afe_flame_apply_topology_common_with_hw_delay(struct q6afe_port *port, str
+ 	else
+ 		return -EINVAL;
+ 	afe = port->afe;
++	ret = flame_afe_topology_provider_ack(afe->apr);
++	if (ret)
++		return ret;
+ 	ret = q6core_flame_global_ack_check(core, afe->apr, global);
+ 	if (ret)
+ 		return ret;
+@@ -1514,6 +1518,9 @@ int q6afe_flame_static_prepare(struct device *dai, struct q6core *core,
+ 	afe = dev_get_drvdata(dai->parent);
+ 	if (!afe || !q6afe_flame_provider_live(afe, ack->afe))
+ 		return -ENODEV;
++	ret = flame_afe_topology_provider_ack(afe->apr);
++	if (ret)
++		return ret;
+ 	memcpy(msg.body, tx ? p->tx : p->rx, sizeof(msg.body));
+ 	ret = fm_check(msg.body, sizeof(msg.body), schema->bytes, schema->digest);
+ 	if (ret)
