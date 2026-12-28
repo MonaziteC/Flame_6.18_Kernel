@@ -1,0 +1,278 @@
+diff --git a/hal/audio_extn/flame_native_cirrus_playback.c b/hal/audio_extn/flame_native_cirrus_playback.c
+--- a/hal/audio_extn/flame_native_cirrus_playback.c
++++ b/hal/audio_extn/flame_native_cirrus_playback.c
+@@ -22,6 +22,7 @@
+ #include <log/log.h>
+ #include <fcntl.h>
+ #include "../audio_hw.h"
++#include "../flame_native_safe_gate.h"
+ #include "platform.h"
+ #include "platform_api.h"
+ #include <sys/stat.h>
+@@ -928,8 +929,13 @@
+ 
+     if (!adev || !handle.mutex_initialized)
+         return -ENODEV;
+-    if (snd_device != SND_DEVICE_OUT_SPEAKER)
+-        return -EOPNOTSUPP; /* only the actual reviewed native playback route */
++    const bool safe = snd_device == SND_DEVICE_OUT_SPEAKER_SAFE;
++    if (safe) {
++        ret = flame_safe_speaker_abi(adev->mixer);
++        if (ret) return ret;
++    } else if (snd_device != SND_DEVICE_OUT_SPEAKER) {
++        return -EOPNOTSUPP;
++    }
+     if (!fp_platform_get_snd_device_name || !fp_platform_get_pcm_device_id ||
+         !fp_enable_snd_device || !fp_disable_snd_device ||
+         !fp_enable_audio_route || !fp_disable_audio_route ||
+@@ -944,7 +950,7 @@
+     }
+     protected_path = fp_platform_get_snd_device_name(
+         get_spkr_prot_snd_device(snd_device));
+-    if (!protected_path || !protected_path[0] ||
++    if (!protected_path || strcmp(protected_path,safe ? "speaker-safe" : "speaker-protected") ||
+         audio_route_supports_path(adev->audio_route, protected_path) != 0) {
+         ret = -ENODEV;
+         goto exit;
+diff --git a/hal/audio_hw.c b/hal/audio_hw.c
+--- a/hal/audio_hw.c
++++ b/hal/audio_hw.c
+@@ -77,6 +77,7 @@
+ #include "audio_hw.h"
+ #include "audio_perf.h"
+ #include "flame_native_contract.h"
++#include "flame_native_safe_gate.h"
+ #include "platform_api.h"
+ #include <platform.h>
+ #include "audio_extn.h"
+@@ -1399,13 +1400,18 @@
+     }
+ 
+     const bool native = adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
++    const bool native_safe = native && snd_device == SND_DEVICE_OUT_SPEAKER_SAFE;
++    if (native_safe) {
++        int r = flame_safe_speaker_abi(adev->mixer);
++        if (r) return r;
++    }
+     /* Reject alternate built-in routes not supported by our Cirrus module.
+      * A stand-alone BT/USB/digital output is not an internal amp path. */
+     if (native && snd_device < SND_DEVICE_OUT_END &&
+         (platform_can_enable_spkr_prot_on_device(snd_device) ||
+          strstr(device_name, "speaker") || strstr(device_name, "handset") ||
+          strstr(device_name, "earpiece")) &&
+-        (snd_device != SND_DEVICE_OUT_SPEAKER || !audio_extn_spkr_prot_is_enabled()))
++        ((snd_device != SND_DEVICE_OUT_SPEAKER && !native_safe) || !audio_extn_spkr_prot_is_enabled()))
+         return -EOPNOTSUPP;
+     adev->snd_dev_ref_cnt[snd_device]++;
+ 
+@@ -1427,14 +1433,15 @@
+     if (audio_extn_spkr_prot_is_enabled())
+          audio_extn_spkr_prot_calib_cancel(adev);
+ 
+-    if (!native || snd_device != SND_DEVICE_OUT_SPEAKER) {
++    if (!native || (snd_device != SND_DEVICE_OUT_SPEAKER && !native_safe)) {
+         audio_extn_dsm_feedback_enable(adev, snd_device, true);
+         amplifier_enable_devices(snd_device, true);
+     }
+ 
+-    if (platform_can_enable_spkr_prot_on_device(snd_device) &&
++    if ((native_safe || platform_can_enable_spkr_prot_on_device(snd_device)) &&
+          audio_extn_spkr_prot_is_enabled()) {
+-        if (platform_get_spkr_prot_acdb_id(snd_device) < 0) {
++        if (native_safe ? platform_get_snd_device_acdb_id(snd_device) != 514 :
++                          platform_get_spkr_prot_acdb_id(snd_device) < 0) {
+             goto err;
+         }
+         audio_extn_dev_arbi_acquire(snd_device);
+@@ -1580,14 +1587,14 @@
+     if (adev->snd_dev_ref_cnt[snd_device] == 0) {
+         ALOGD("%s: snd_device(%d: %s)", __func__, snd_device, device_name);
+ 
+-        const bool native_speaker = snd_device == SND_DEVICE_OUT_SPEAKER &&
++        const bool native_speaker = (snd_device == SND_DEVICE_OUT_SPEAKER || snd_device == SND_DEVICE_OUT_SPEAKER_SAFE) &&
+             adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
+         if (!native_speaker) {
+             audio_extn_dsm_feedback_enable(adev, snd_device, false);
+             amplifier_enable_devices(snd_device, false);
+         }
+ 
+-        if (platform_can_enable_spkr_prot_on_device(snd_device) &&
++        if ((native_speaker || platform_can_enable_spkr_prot_on_device(snd_device)) &&
+              audio_extn_spkr_prot_is_enabled()) {
+             audio_extn_spkr_prot_stop_processing(snd_device);
+ 
+@@ -2918,25 +2925,20 @@
+         }
+     }
+ 
+-    if (adev->mixer && flame_native_name(mixer_get_name(adev->mixer))) {
+-        /* This profile owns precisely deep/low internal speaker and its
+-         * direct, hostless VI helper (the latter does not call select_devices).
+-         * Never interpret CAF's generic default entries as a second route. */
+-        if (usecase->type!=PCM_PLAYBACK ||
+-            (uc_id!=USECASE_AUDIO_PLAYBACK_DEEP_BUFFER && uc_id!=USECASE_AUDIO_PLAYBACK_LOW_LATENCY) ||
+-            !compare_device_type(&usecase->device_list,AUDIO_DEVICE_OUT_SPEAKER) ||
+-            list_length(&usecase->device_list)!=1 || in_snd_device!=SND_DEVICE_NONE ||
+-            out_snd_device!=SND_DEVICE_OUT_SPEAKER) return -EOPNOTSUPP;
+-    }
+-    /* Only the native internal media route is qualified here. A missing
+-     * mapping is an error, not an already-routed pair of NONE devices. */
+-    const bool native_speaker = usecase->type == PCM_PLAYBACK &&
+-        in_snd_device == SND_DEVICE_NONE && adev->mixer &&
+-        flame_native_name(mixer_get_name(adev->mixer)) &&
+-        (compare_device_type(&usecase->device_list, AUDIO_DEVICE_OUT_SPEAKER) ||
+-         compare_device_type(&usecase->device_list, AUDIO_DEVICE_OUT_SPEAKER_SAFE));
+-    if (native_speaker && out_snd_device != SND_DEVICE_OUT_SPEAKER)
+-        return -EOPNOTSUPP;
++    const bool native_speaker = adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
++    if (native_speaker) {
++        /* Exact singleton endpoint only. No SAFE/normal alias or compound
++         * route. Reject another protected stream before CAF can reroute it. */
++        bool safe = is_single_device_type_equal(&usecase->device_list,AUDIO_DEVICE_OUT_SPEAKER_SAFE);
++        if (usecase->type != PCM_PLAYBACK || in_snd_device != SND_DEVICE_NONE ||
++            (uc_id != USECASE_AUDIO_PLAYBACK_DEEP_BUFFER && uc_id != USECASE_AUDIO_PLAYBACK_LOW_LATENCY) ||
++            (!safe && !is_single_device_type_equal(&usecase->device_list,AUDIO_DEVICE_OUT_SPEAKER)) ||
++            out_snd_device != (safe ? SND_DEVICE_OUT_SPEAKER_SAFE : SND_DEVICE_OUT_SPEAKER))
++            return -EOPNOTSUPP;
++        if (safe) { int r=flame_safe_speaker_abi(adev->mixer); if (r) return r; }
++        snd_device_t other = safe ? SND_DEVICE_OUT_SPEAKER : SND_DEVICE_OUT_SPEAKER_SAFE;
++        if (adev->snd_dev_ref_cnt[other] != 0) return -EBUSY;
++    }
+     if (out_snd_device == usecase->out_snd_device &&
+         in_snd_device == usecase->in_snd_device) {
+ 
+@@ -4980,7 +4982,7 @@
+     return -ENODEV;
+ }
+ 
+-/* Only MM1/MM5 stereo media has an OEM-matched protected endpoint here.
++/* MM1/MM5 only: stereo 513 and paired-kernel right-only 514 are distinct.
+  * Never reinterpret Speaker Safe (514, single amp) as Speaker (media).
+  * A rejected or detached patch must not leave the old output running. */
+ static int flame_native_route_output(struct stream_out *out, struct listnode *devices)
+@@ -4989,9 +4991,16 @@
+     int ret = 0;
+     lock_output_stream(out);
+     const bool detached = list_empty(devices);
+-    if (!detached && !is_single_device_type_equal(devices, AUDIO_DEVICE_OUT_SPEAKER)) {
++    const bool safe = is_single_device_type_equal(devices, AUDIO_DEVICE_OUT_SPEAKER_SAFE);
++    if (!detached && !safe && !is_single_device_type_equal(devices, AUDIO_DEVICE_OUT_SPEAKER)) {
+         ret = -EOPNOTSUPP;
++    } else if (!detached && safe && (ret = flame_safe_speaker_abi(adev->mixer)) != 0) {
++        /* Never open a right-only path on an old or mismatched kernel. */
+     } else if (!detached) {
++        /* Fully tear down old PCM, output and VI before changing identities.
++         * Never change 513 to 514 or back beneath an active stream. */
++        if (!out->standby && !compare_devices(&out->device_list, devices))
++            out_standby_locked_by_stream(&out->stream.common);
+         ret = assign_devices(&out->device_list, devices);
+         if (!ret && !out->standby) {
+             pthread_mutex_lock(&adev->lock);
+@@ -8023,7 +8032,12 @@
+     if (native_output) {
+         *stream_out=NULL;
+         const bool deep=(flags&AUDIO_OUTPUT_FLAG_DEEP_BUFFER)!=0;
+-        if (devices!=AUDIO_DEVICE_OUT_SPEAKER ||
++        if (devices==AUDIO_DEVICE_OUT_SPEAKER_SAFE) {
++            int r = flame_safe_speaker_abi(adev->mixer);
++            if (r) { ALOGI("Flame Native playback open io=%d dev=%#x flags=%#x ret=%d",
++                           handle, (unsigned)devices, (unsigned)flags, r); return r; }
++        }
++        if ((devices!=AUDIO_DEVICE_OUT_SPEAKER && devices!=AUDIO_DEVICE_OUT_SPEAKER_SAFE) ||
+             (flags & ~(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST|AUDIO_OUTPUT_FLAG_DEEP_BUFFER)) ||
+             (deep && (flags&(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST))) ||
+             (config->channel_mask & AUDIO_CHANNEL_HAPTIC_ALL)) {
+diff --git a/hal/flame_native_profile.c b/hal/flame_native_profile.c
+--- a/hal/flame_native_profile.c
++++ b/hal/flame_native_profile.c
+@@ -75,8 +75,8 @@
+ int flame_native_config_files(void)
+ {
+     static const struct board_asset cfg[]={
+-        {"/vendor/etc/audio_platform_info_flame_native.xml",920,"dd4cf463b3d666cacf40667f03ac5550ec70a4fd9149dee021f2c561d28ec565"},
+-        {"/vendor/etc/mixer_paths_flame_native.xml",1861,"7a10d9de871a87f923a802b382ec890f65cf23f926bdb35eae71f0774a2cd7ef"},
++        {"/vendor/etc/audio_platform_info_flame_native.xml",1078,"695465a253e149431170141cfe0db65c3847b3ef63bab9db0dd5b37c3d304f10"},
++        {"/vendor/etc/mixer_paths_flame_native.xml",2152,"32900abd7397cc1d82c6bed6c5d4561ac1f6d5ee8ad474c853955f571acfee12"},
+         {"/vendor/etc/audio_io_policy.conf",4425,"b90e2df9fcb28a3c980265963417242075f7ee4b3e8c6f2575a2d962bc8473db"},
+     };
+     for(unsigned i=0;i<sizeof(cfg)/sizeof(cfg[0]);i++){
+diff --git a/hal/flame_native_safe_gate.h b/hal/flame_native_safe_gate.h
+new file mode 100644
+--- /dev/null
++++ b/hal/flame_native_safe_gate.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#ifndef FLAME_NATIVE_SAFE_GATE_H
++#define FLAME_NATIVE_SAFE_GATE_H
++#include <errno.h>
++#include <tinyalsa/asoundlib.h>
++/* Capability only. A true value never authorizes unmute; codec readback,
++ * current 514/512 generation and real shared VI are enforced in the kernel. */
++static inline int flame_safe_speaker_abi(struct mixer *m)
++{
++    if (!m) return -ENODEV;
++    struct mixer_ctl *c = mixer_get_ctl_by_name(m, "Flame Safe Speaker ABI");
++    if (!c || mixer_ctl_get_type(c) != MIXER_CTL_TYPE_BOOL ||
++        mixer_ctl_get_num_values(c) != 1) return -EOPNOTSUPP;
++    int v = mixer_ctl_get_value(c, 0);
++    return v == 1 ? 0 : (v < 0 ? v : -EAGAIN);
++}
++#endif
+diff --git a/hal/msm8974/platform.c b/hal/msm8974/platform.c
+--- a/hal/msm8974/platform.c
++++ b/hal/msm8974/platform.c
+@@ -5405,7 +5405,8 @@
+     if (my_data->adev->mixer && flame_native_name(mixer_get_name(my_data->adev->mixer))) {
+         const bool media = usecase->type == PCM_PLAYBACK &&
+             (usecase->id==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER || usecase->id==USECASE_AUDIO_PLAYBACK_LOW_LATENCY) &&
+-            usecase->out_snd_device==SND_DEVICE_OUT_SPEAKER;
++            (usecase->out_snd_device==SND_DEVICE_OUT_SPEAKER ||
++             usecase->out_snd_device==SND_DEVICE_OUT_SPEAKER_SAFE);
+         const bool vi = usecase->type==PCM_CAPTURE && usecase->id==USECASE_AUDIO_SPKR_CALIB_TX &&
+             usecase->in_snd_device==SND_DEVICE_IN_CAPTURE_VI_FEEDBACK;
+         if (!media&&!vi) return -EOPNOTSUPP;
+@@ -5521,7 +5522,8 @@
+ 
+         if (my_data->adev->mixer && flame_native_name(mixer_get_name(my_data->adev->mixer))) {
+             const bool vi=usecase->id==USECASE_AUDIO_SPKR_CALIB_TX;
+-            if (num_devices!=1 || acdb_dev_id!=(vi?512:513) || sample_rate!=48000 ||
++            const int expected_id = vi ? 512 : (usecase->out_snd_device==SND_DEVICE_OUT_SPEAKER_SAFE ? 514 : 513);
++            if (num_devices!=1 || acdb_dev_id!=expected_id || sample_rate!=48000 ||
+                 backend_cfg.sample_rate!=48000 || acdb_dev_type!=(vi?ACDB_DEV_TYPE_IN:ACDB_DEV_TYPE_OUT))
+                 return -EPROTO;
+         }
+diff --git a/profiles/audio_platform_info_flame_native.xml b/profiles/audio_platform_info_flame_native.xml
+--- a/profiles/audio_platform_info_flame_native.xml
++++ b/profiles/audio_platform_info_flame_native.xml
+@@ -3,6 +3,7 @@
+   <acdb_ids>
+     <device name="SND_DEVICE_OUT_SPEAKER_PROTECTED" acdb_id="513" />
+     <device name="SND_DEVICE_IN_CAPTURE_VI_FEEDBACK" acdb_id="512" />
++    <device name="SND_DEVICE_OUT_SPEAKER_SAFE" acdb_id="514" />
+   </acdb_ids>
+   <pcm_ids>
+     <usecase name="USECASE_AUDIO_PLAYBACK_DEEP_BUFFER" type="out" id="0" />
+@@ -13,6 +14,7 @@
+     <device name="SND_DEVICE_OUT_SPEAKER" backend="speaker" interface="TERT_TDM_RX_0" />
+     <device name="SND_DEVICE_OUT_SPEAKER_PROTECTED" backend="speaker" interface="TERT_TDM_RX_0" />
+     <device name="SND_DEVICE_IN_CAPTURE_VI_FEEDBACK" backend="vi-feedback" interface="TERT_TDM_TX_0" />
++    <device name="SND_DEVICE_OUT_SPEAKER_SAFE" backend="speaker" interface="TERT_TDM_RX_0" />
+   </backend_names>
+   <config_params>
+     <param key="snd_card_name" value="Google-Pixel-4" />
+diff --git a/profiles/mixer_paths_flame_native.xml b/profiles/mixer_paths_flame_native.xml
+--- a/profiles/mixer_paths_flame_native.xml
++++ b/profiles/mixer_paths_flame_native.xml
+@@ -22,6 +22,12 @@
+   <path name="low-latency-playback speaker">
+     <ctl name="TERT_TDM_RX_0 Audio Mixer MultiMedia5" value="1" />
+   </path>
++  <!-- SAFE uses the same TERT RX/VI, never the stereo protected output.
++       Paired codec gate owns verified gain 17 and left-off hardware readback. -->
++  <path name="speaker-safe">
++    <ctl name="AMP Enable Switch" value="0" />
++    <ctl name="R AMP Enable Switch" value="1" />
++  </path>
+   <path name="speaker-protected">
+     <ctl name="AMP Enable Switch" value="1" />
+     <ctl name="R AMP Enable Switch" value="1" />

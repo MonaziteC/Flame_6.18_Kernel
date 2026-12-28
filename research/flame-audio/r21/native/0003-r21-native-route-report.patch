@@ -1,0 +1,401 @@
+--- a/hal/audio_hw.c
++++ b/hal/audio_hw.c
+@@ -715,6 +715,15 @@
+     }
+ }
+ 
++/* HIDL may close an IO port or release/update a patch on another thread.
++ * Serialize map lifetime across the window where routing drops adev->lock.
++ * Lock order: this lock, then stream lock (when needed), then adev->lock. */
++static pthread_mutex_t flame_patch_lifetime = PTHREAD_MUTEX_INITIALIZER;
++static bool flame_native_hw(struct audio_device *adev)
++{
++    return adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
++}
++
+ static inline int io_streams_map_insert(struct audio_device *adev,
+                                     struct audio_stream *stream,
+                                     audio_io_handle_t handle,
+@@ -730,12 +739,15 @@
+     s_info->stream = stream;
+     s_info->patch_handle = patch_handle;
+ 
++    const bool native = flame_native_hw(adev);
++    if (native) pthread_mutex_lock(&flame_patch_lifetime);
+     pthread_mutex_lock(&adev->lock);
+     struct audio_stream_info *stream_info =
+             hashmapPut(adev->io_streams_map, (void *) (intptr_t) handle, (void *) s_info);
+     if (stream_info != NULL)
+         free(stream_info);
+     pthread_mutex_unlock(&adev->lock);
++    if (native) pthread_mutex_unlock(&flame_patch_lifetime);
+     ALOGD("%s: Added stream in io_streams_map with handle %d", __func__, handle);
+     return 0;
+ }
+@@ -743,6 +755,8 @@
+ static inline void io_streams_map_remove(struct audio_device *adev,
+                                      audio_io_handle_t handle)
+ {
++    const bool native = flame_native_hw(adev);
++    if (native) pthread_mutex_lock(&flame_patch_lifetime);
+     pthread_mutex_lock(&adev->lock);
+     struct audio_stream_info *s_info =
+             hashmapRemove(adev->io_streams_map, (void *) (intptr_t) handle);
+@@ -753,6 +767,7 @@
+     free(s_info);
+ done:
+     pthread_mutex_unlock(&adev->lock);
++    if (native) pthread_mutex_unlock(&flame_patch_lifetime);
+     return;
+ }
+ 
+@@ -4654,7 +4669,8 @@
+     return -ENOSYS;
+ }
+ 
+-static int out_standby(struct audio_stream *stream)
++/* stream lock held; never hold adev->lock on entry. */
++static int out_standby_locked_by_stream(struct audio_stream *stream)
+ {
+     struct stream_out *out = (struct stream_out *)stream;
+     struct audio_device *adev = out->dev;
+@@ -4663,8 +4679,12 @@
+     ALOGD("%s: enter: stream (%p) usecase(%d: %s)", __func__,
+           stream, out->usecase, use_case_table[out->usecase]);
+ 
+-    lock_output_stream(out);
+     if (!out->standby) {
++        if (out->flame_first_submit) {
++            out->flame_first_submit = false;
++            out->flame_first_write = false;
++            out->flame_start_seen = false;
++        }
+         if (adev->adm_deregister_stream)
+             adev->adm_deregister_stream(adev->adm_data, out->handle);
+ 
+@@ -4682,7 +4702,6 @@
+             voice_extn_compress_voip_close_output_stream(stream);
+             out->started = 0;
+             pthread_mutex_unlock(&adev->lock);
+-            pthread_mutex_unlock(&out->lock);
+             ALOGD("VOIP output entered standby");
+             return 0;
+         } else if (!is_offload_usecase(out->usecase)) {
+@@ -4733,11 +4752,20 @@
+         audio_extn_fm_route_on_selected_device(adev, &out->device_list);
+         pthread_mutex_unlock(&adev->lock);
+     }
+-    pthread_mutex_unlock(&out->lock);
+     ALOGD("%s: exit", __func__);
+     return 0;
+ }
+ 
++
++static int out_standby(struct audio_stream *stream)
++{
++    struct stream_out *out = (struct stream_out *)stream;
++    lock_output_stream(out);
++    int ret = out_standby_locked_by_stream(stream);
++    pthread_mutex_unlock(&out->lock);
++    return ret;
++}
++
+ static int out_on_error(struct audio_stream *stream)
+ {
+     struct stream_out *out = (struct stream_out *)stream;
+@@ -4952,6 +4980,46 @@
+     return -ENODEV;
+ }
+ 
++/* Only MM1/MM5 stereo media has an OEM-matched protected endpoint here.
++ * Never reinterpret Speaker Safe (514, single amp) as Speaker (media).
++ * A rejected or detached patch must not leave the old output running. */
++static int flame_native_route_output(struct stream_out *out, struct listnode *devices)
++{
++    struct audio_device *adev = out->dev;
++    int ret = 0;
++    lock_output_stream(out);
++    const bool detached = list_empty(devices);
++    if (!detached && !is_single_device_type_equal(devices, AUDIO_DEVICE_OUT_SPEAKER)) {
++        ret = -EOPNOTSUPP;
++    } else if (!detached) {
++        ret = assign_devices(&out->device_list, devices);
++        if (!ret && !out->standby) {
++            pthread_mutex_lock(&adev->lock);
++            ret = select_devices(adev, out->usecase);
++            pthread_mutex_unlock(&adev->lock);
++        }
++        if (ret > 0) ret = -EIO;
++    }
++    if (detached || ret) {
++        /* This function's callers do not hold either lock. Keep the stream
++         * lock across existing teardown and state transition to exclude a write. */
++        out_standby_locked_by_stream(&out->stream.common);
++        clear_devices(&out->device_list);
++        out->flame_route_error = ret ? ret : -ENODEV;
++    } else {
++        if (out->flame_route_error) {
++            out->flame_first_write = false;
++            out->flame_first_submit = false;
++            out->flame_start_seen = false;
++        }
++        out->flame_route_error = 0;
++    }
++    ALOGI("Flame Native playback route io=%d dev=%#x standby=%d ret=%d", out->handle,
++          (unsigned)get_device_types(devices), out->standby, ret);
++    pthread_mutex_unlock(&out->lock);
++    return ret;
++}
++
+ int route_output_stream(struct stream_out *out,
+                         struct listnode *devices)
+ {
+@@ -4965,6 +5033,9 @@
+     ALOGD("%s: enter: usecase(%d: %s) devices %x",
+           __func__, out->usecase, use_case_table[out->usecase], get_device_types(devices));
+ 
++    if (adev->mixer && flame_native_name(mixer_get_name(adev->mixer)))
++        return flame_native_route_output(out, devices);
++
+     list_init(&new_devices);
+     assign_devices(&new_devices, devices);
+ 
+@@ -5935,6 +6006,17 @@
+     ATRACE_BEGIN("out_write");
+     lock_output_stream(out);
+     const bool native_output=adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
++    if (native_output && bytes && !out->flame_first_write) {
++        out->flame_first_write = true;
++        ALOGI("Flame Native playback first-write io=%d dev=%#x usecase=%d bytes=%zu",
++              out->handle, (unsigned)get_device_types(&out->device_list), out->usecase, bytes);
++    }
++    if (native_output && bytes && out->flame_route_error) {
++        int err = out->flame_route_error;
++        pthread_mutex_unlock(&out->lock);
++        ATRACE_END();
++        return err;
++    }
+     if (native_output && (!bytes || !buffer || !frame_size || bytes%frame_size)) {
+         pthread_mutex_unlock(&out->lock);
+         ATRACE_END();
+@@ -6042,6 +6124,12 @@
+         else
+             ret = start_output_stream(out);
+ 
++        if (native_output && (!out->flame_start_seen || out->flame_start_ret != ret)) {
++            ALOGI("Flame Native playback start io=%d usecase=%d pcm=%d ret=%zd", out->handle,
++                  out->usecase, out->pcm_device_id, ret);
++            out->flame_start_seen = true;
++            out->flame_start_ret = ret;
++        }
+         if (ret == 0 && !native_output)
+             amplifier_output_stream_start(stream,
+                     is_offload_usecase(out->usecase));
+@@ -6327,6 +6415,13 @@
+                 }
+             }
+ 
++            if (native_output && !ret && !out->flame_first_submit &&
++                (out->usecase == USECASE_AUDIO_PLAYBACK_LOW_LATENCY ||
++                 out->usecase == USECASE_AUDIO_PLAYBACK_DEEP_BUFFER)) {
++                out->flame_first_submit = true;
++                ALOGI("Flame Native playback first-pcm-submit io=%d pcm=%d frames=%zu",
++                      out->handle, out->pcm_device_id, frames);
++            }
+             release_out_focus(out);
+ 
+             if (ret < 0 && !native_output)
+@@ -7931,7 +8026,11 @@
+         if (devices!=AUDIO_DEVICE_OUT_SPEAKER ||
+             (flags & ~(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST|AUDIO_OUTPUT_FLAG_DEEP_BUFFER)) ||
+             (deep && (flags&(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST))) ||
+-            (config->channel_mask & AUDIO_CHANNEL_HAPTIC_ALL)) return -EOPNOTSUPP;
++            (config->channel_mask & AUDIO_CHANNEL_HAPTIC_ALL)) {
++            ALOGI("Flame Native playback open io=%d dev=%#x flags=%#x ret=%d", handle,
++                  (unsigned)devices, (unsigned)flags, -EOPNOTSUPP);
++            return -EOPNOTSUPP;
++        }
+         const audio_format_t fmt=deep?AUDIO_FORMAT_PCM_24_BIT_PACKED:AUDIO_FORMAT_PCM_16_BIT;
+         if (!config->sample_rate) config->sample_rate=48000;
+         if (!config->channel_mask) config->channel_mask=AUDIO_CHANNEL_OUT_STEREO;
+@@ -8830,10 +8929,16 @@
+     list_add_tail(&adev->active_outputs_list, &out_ctxt->list);
+     pthread_mutex_unlock(&adev->lock);
+ 
++    if (native_output)
++        ALOGI("Flame Native playback open io=%d dev=%#x flags=%#x usecase=%d ret=0", handle,
++              (unsigned)devices, (unsigned)flags, out->usecase);
+     ALOGV("%s: exit", __func__);
+     return 0;
+ 
+ error_open:
++    if (native_output)
++        ALOGI("Flame Native playback open io=%d dev=%#x flags=%#x ret=%d",
++              handle, (unsigned)devices, (unsigned)flags, ret);
+     if (out->convert_buffer)
+         free(out->convert_buffer);
+     free(out);
+@@ -10247,7 +10352,11 @@
+     audio_devices_t device_type = AUDIO_DEVICE_NONE;
+     bool new_patch = false;
+     char addr[AUDIO_DEVICE_MAX_ADDRESS_LEN];
++    bool native_txn = false;
++    const bool native = flame_native_hw(adev);
++    if (native) pthread_mutex_lock(&flame_patch_lifetime);
+ 
++    list_init(&devices);
+     ALOGD("%s: enter: num sources %d, num_sinks %d, handle %d", __func__,
+            num_sources, num_sinks, *handle);
+ 
+@@ -10272,7 +10381,6 @@
+ 
+     ALOGV("%s: source role %d, source type %d", __func__,
+            sources[0].type, sources[0].role);
+-    list_init(&devices);
+ 
+     // Populate source/sink information and fetch stream info
+     switch (sources[0].type) {
+@@ -10313,9 +10421,12 @@
+ 
+     pthread_mutex_lock(&adev->lock);
+ 
++    native_txn = patch_type == PATCH_PLAYBACK && adev->mixer &&
++                 flame_native_name(mixer_get_name(adev->mixer));
+     // Generate patch info and update patch
+     if (*handle == AUDIO_PATCH_HANDLE_NONE) {
+         *handle = generate_patch_handle();
++        new_patch = true;
+         p_info = (struct audio_patch_info *)
+                       calloc(1, sizeof(struct audio_patch_info));
+         if (p_info == NULL) {
+@@ -10324,7 +10435,6 @@
+             ret = -ENOMEM;
+             goto done;
+         }
+-        new_patch = true;
+     } else {
+         p_info = fetch_patch_info_l(adev, *handle);
+         if (p_info == NULL) {
+@@ -10335,23 +10445,41 @@
+             goto done;
+         }
+     }
+-    update_patch(num_sources, sources, num_sinks, sinks,
+-             *handle, p_info, patch_type, new_patch);
++    /* An existing native patch stays immutable until routing succeeds.
++     * Its previous descriptors still identify the handle for retry/release
++     * if the hardware has to stop, but never authorize further PCM writes. */
++    if (native_txn && !new_patch &&
++        (!p_info->patch || p_info->patch_type != PATCH_PLAYBACK ||
++         p_info->patch->sources[0].ext.mix.handle != io_handle)) {
++        ret = -EINVAL;
++        pthread_mutex_unlock(&adev->lock);
++        goto done;
++    }
++    if (new_patch || !native_txn) {
++        ret = update_patch(num_sources, sources, num_sinks, sinks, *handle,
++                           p_info, patch_type, new_patch);
++        if (ret) {
++            if (new_patch) { free(p_info->patch); free(p_info); }
++            pthread_mutex_unlock(&adev->lock);
++            goto done;
++        }
++    }
+ 
+     // Fetch stream info of associated mix for playback or capture patches
+     if (p_info->patch_type == PATCH_PLAYBACK ||
+             p_info->patch_type == PATCH_CAPTURE) {
+         s_info = hashmapGet(adev->io_streams_map, (void *) (intptr_t) io_handle);
+-        if (s_info == NULL) {
++        if (s_info == NULL || (native_txn &&
++              (new_patch ? s_info->patch_handle != AUDIO_PATCH_HANDLE_NONE :
++                           s_info->patch_handle != *handle))) {
+             ALOGE("%s: Failed to obtain stream info", __func__);
+-            if (new_patch)
+-                free(p_info);
++            if (new_patch) { free(p_info->patch); free(p_info); }
+             pthread_mutex_unlock(&adev->lock);
+-            ret = -EINVAL;
++            ret = s_info == NULL ? -EINVAL : -EBUSY;
+             goto done;
+         }
+         ALOGV("%s: Fetched stream info with io_handle %d", __func__, io_handle);
+-        s_info->patch_handle = *handle;
++        if (!native_txn) s_info->patch_handle = *handle;
+         stream = s_info->stream;
+     }
+     pthread_mutex_unlock(&adev->lock);
+@@ -10364,9 +10492,8 @@
+             ret = route_input_stream((struct stream_in *) stream, &devices, input_source);
+         if (ret < 0) {
+             pthread_mutex_lock(&adev->lock);
+-            s_info->patch_handle = AUDIO_PATCH_HANDLE_NONE;
+-            if (new_patch)
+-                free(p_info);
++            if (!native_txn) s_info->patch_handle = AUDIO_PATCH_HANDLE_NONE;
++            if (new_patch) { free(p_info->patch); free(p_info); }
+             pthread_mutex_unlock(&adev->lock);
+             ALOGE("%s: Stream routing failed for io_handle %d", __func__, io_handle);
+             goto done;
+@@ -10374,14 +10501,29 @@
+     }
+ 
+     // Add new patch to patch map
+-    if (!ret && new_patch) {
++    if (!ret && (new_patch || native_txn)) {
+         pthread_mutex_lock(&adev->lock);
+-        hashmapPut(adev->patch_map, (void *) (intptr_t) *handle, (void *) p_info);
++        if (native_txn) {
++            /* Existing payload is already allocated; this operation cannot
++             * fail after the non-null precondition above. */
++            if (!new_patch)
++                update_patch(num_sources, sources, num_sinks, sinks, *handle,
++                             p_info, patch_type, false);
++            s_info->patch_handle = *handle;
++        }
++        if (new_patch)
++            hashmapPut(adev->patch_map, (void *) (intptr_t) *handle, (void *) p_info);
+         ALOGD("%s: Added a new patch with handle %d", __func__, *handle);
+         pthread_mutex_unlock(&adev->lock);
+     }
+ 
+ done:
++    clear_devices(&devices);
++    if (native) pthread_mutex_unlock(&flame_patch_lifetime);
++    if (native_txn && ret < 0) {
++        if (new_patch) *handle = AUDIO_PATCH_HANDLE_NONE;
++        return ret; /* no extension is allowed to turn a failed route on */
++    }
+     audio_extn_hw_loopback_create_audio_patch(dev,
+                                         num_sources,
+                                         sources,
+@@ -10404,6 +10546,8 @@
+     int ret = 0;
+     audio_source_t input_source = AUDIO_SOURCE_DEFAULT;
+     struct audio_stream *stream = NULL;
++    const bool native = flame_native_hw(adev);
++    if (native) pthread_mutex_lock(&flame_patch_lifetime);
+ 
+     if (handle == AUDIO_PATCH_HANDLE_NONE) {
+         ALOGE("%s: Invalid patch handle %d", __func__, handle);
+@@ -10473,6 +10617,7 @@
+         ALOGW("%s: Stream routing failed for io_handle %d", __func__, io_handle);
+ 
+ done:
++    if (native) pthread_mutex_unlock(&flame_patch_lifetime);
+     audio_extn_hw_loopback_release_audio_patch(dev, handle);
+     audio_extn_auto_hal_release_audio_patch(dev, handle);
+ 
+--- a/hal/audio_hw.h
++++ b/hal/audio_hw.h
+@@ -479,6 +479,10 @@
+ 
+     simple_stats_t fifo_underruns;  // TODO: keep a list of the last N fifo underrun times.
+     simple_stats_t start_latency_ms;
++    /* Native HAL private; append-only to preserve offsets of CAF members. */
++    int flame_route_error;
++    int flame_start_ret;
++    bool flame_first_write, flame_first_submit, flame_start_seen;
+ };
+ 
+ struct stream_in {

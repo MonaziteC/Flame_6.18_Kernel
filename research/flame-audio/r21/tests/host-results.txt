@@ -1,0 +1,5 @@
+PASS 55 candidate-C gate cases; every physical verification/write position fail-injected; no device audio result.
+real UAPI route/ASM-no-ID, stale owner, false ticket, no-output, bad-volume and guarded 513/514 checks PASS
+actual source: 13 live equal/rejected/cross-app/independent-route/ASM checks PASS
+PASS real HAL conversion, real q6asm_dai_hw_params, real kernel OPEN/FMT payloads; 65536 stereo vectors (Q31), MM5, capture, non-Flame; errors preserved
+PASS 2048 production type12 zero descriptor and negative cases

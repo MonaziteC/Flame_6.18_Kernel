@@ -1,0 +1,57 @@
+--- a/hal/audio_hw.c
++++ b/hal/audio_hw.c
+@@ -6366,10 +6366,10 @@
+                 size_t done=0;
+                 if (!out->convert_buffer || !max_in || out->config.channels!=2 ||
+                     out->hal_ip_format!=AUDIO_FORMAT_PCM_24_BIT_PACKED ||
+-                    out->hal_op_format!=AUDIO_FORMAT_PCM_8_24_BIT) ret=-EINVAL;
++                    out->hal_op_format!=AUDIO_FORMAT_PCM_32_BIT) ret=-EINVAL;
+                 else while (done<bytes) {
+                     size_t n=bytes-done<max_in?bytes-done:max_in;
+-                    ret=flame_native_expand_s24((const uint8_t*)buffer+done,n,out->convert_buffer,cap);
++                    ret=flame_native_s24_to_q31((const uint8_t*)buffer+done,n,out->convert_buffer,cap);
+                     if (ret) break;
+                     ret=pcm_write(out->pcm,out->convert_buffer,n/3*4);
+                     if (ret) { ret=ret==-1?(errno?-errno:-EIO):(ret>0?-EIO:ret); break; }
+@@ -8750,8 +8750,8 @@
+         }
+         out->hal_ip_format = format = out->format;
+         if (native_output && out->usecase==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER) {
+-            out->config.format=PCM_FORMAT_S24_LE;
+-            out->hal_op_format=AUDIO_FORMAT_PCM_8_24_BIT;
++            out->config.format=PCM_FORMAT_S32_LE;
++            out->hal_op_format=AUDIO_FORMAT_PCM_32_BIT;
+             out->bit_width=24; /* valid bits, not the 32-bit container size */
+         } else {
+             out->config.format = hal_format_to_pcm(out->hal_ip_format);
+--- a/hal/flame_native_contract.h
++++ b/hal/flame_native_contract.h
+@@ -27,9 +27,10 @@
+             return -EPROTO;
+     return 0;
+ }
+-/* Packed stereo signed 24-bit little-endian to the actual ALSA S24_LE
+- * (24 significant bits in a 32-bit little-endian slot). No scaling. */
+-static inline int flame_native_expand_s24(const void *packed, size_t bytes,
++/* Packed stereo S24 -> signed S32_LE with 24 significant MSBs.
++ * Re-express the identical normalized sample at Q31; no gain or rounding.
++ */
++static inline int flame_native_s24_to_q31(const void *packed, size_t bytes,
+                                           void *padded, size_t capacity)
+ {
+     const uint8_t *src = packed;
+@@ -38,10 +39,10 @@
+         bytes / 3 > capacity / 4)
+         return -EINVAL;
+     for (size_t i = 0, n = bytes / 3; i < n; ++i) {
+-        dst[4*i] = src[3*i];
+-        dst[4*i+1] = src[3*i+1];
+-        dst[4*i+2] = src[3*i+2];
+-        dst[4*i+3] = (src[3*i+2] & 0x80) ? 0xff : 0;
++        dst[4*i] = 0;
++        dst[4*i+1] = src[3*i];
++        dst[4*i+2] = src[3*i+1];
++        dst[4*i+3] = src[3*i+2];
+     }
+     return 0;
+ }

@@ -1,0 +1,7 @@
+# Flame R21 matched native audio source changes
+
+Apply 0003, 0004 and 0005 in order to the extracted and verified R17 HAL tree (hal/ and profiles/ at its root). Pair with the R21 ACK SAFE514 AFE/ADM/protection gate and the matching Q31 FE patches; do not use the HAL to enable output on an unmatched build. The HAL expects a single read-only BOOLEAN named "Flame Safe Speaker ABI"; normal 513, right-only SAFE514 and dual VI512 remain distinct.
+
+The Android17 platform policy already contains self-domain and cross-domain memfd permissions. Use the standard **policycap memfd_class** exactly once. For a source build include policy_capabilities from a proper device/vendor sepolicy build directory; for isolated exact R17 split vendor policy only, apply_policy_cap.py is the byte-preserving CIL equivalent. The system/odm inputs, labels and allow rules stay unchanged. Init must actually load the matched policy; R17 has no selected vendor or ODM precompiled binary on the observed ROM. Check the loaded policy capability node, SELinux Enforcing, and allocator/AudioTrack at runtime. Never replace a device policy, disable checks or copy generated CIL from another product.
+
+Run the tests against the patched source root using: python3 /path/to/tests/test-safe.py (host C compiler needed). These tests validate transaction rollback, legacy-stream errors and the gate's positive/negative cases. They do not assert playback.
