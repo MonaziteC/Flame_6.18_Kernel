@@ -1,0 +1,526 @@
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index abf959b..2e0bfee 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -23,6 +23,7 @@
+ #include <media/v4l2-mem2mem.h>
+ #include <media/v4l2-ioctl.h>
+ 
++#include <linux/iommu.h>
+ #include "core.h"
+ #include "firmware.h"
+ #include "pm_helpers.h"
+@@ -374,6 +375,85 @@ static int venus_add_dynamic_nodes(struct venus_core *core)
+ static void venus_remove_dynamic_nodes(struct venus_core *core) {}
+ #endif
+ 
++/* Fail before clock/reset, firmware or queue access. Never change the
++ * system SMMU configuration or bring up a non-authenticated firmware path.
++ */
++static bool flame_venus_window(struct device *dev, struct iommu_domain *domain)
++{
++	struct iommu_resv_region *r;
++	LIST_HEAD(regions);
++	bool low = false, high = false;
++
++	if (!domain || !iommu_is_dma_domain(domain) || !domain->geometry.force_aperture ||
++	    domain->geometry.aperture_start > 0x25800000 ||
++	    domain->geometry.aperture_end < 0xdfffffff)
++		return false;
++
++	/* DMA-IOMMU consumes these per-device reservations during setup.
++	 * Leave the shared SMMU and its domain geometry alone.
++	 */
++	iommu_get_resv_regions(dev, &regions);
++	list_for_each_entry(r, &regions, list) {
++		if (r->type != IOMMU_RESV_RESERVED)
++			continue;
++		if (!r->start && r->length == 0x25800000)
++			low = true;
++		if (r->start == 0xe0000000 && r->length == 0x20000000)
++			high = true;
++	}
++	iommu_put_resv_regions(dev, &regions);
++	return low && high;
++}
++
++static int flame_venus_check(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct device_node *np = dev->of_node, *child;
++	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
++	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	struct of_phandle_args args;
++	int ret;
++
++	if (!of_machine_is_compatible("google,floral-sm8150") ||
++	    !res || res->start != 0x0aa00000 || resource_size(res) != SZ_1M)
++		return -ENODEV;
++	if (!flame_venus_window(dev, domain))
++		return dev_err_probe(dev, -ERANGE, "Venus DMA aperture unavailable\n");
++	if (of_count_phandle_with_args(np, "iommus", "#iommu-cells") != 1)
++		return -EINVAL;
++	ret = of_parse_phandle_with_args(np, "iommus", "#iommu-cells", 0, &args);
++	if (ret)
++		return ret;
++	ret = args.args_count == 2 && args.args[0] == 0x2300 && args.args[1] == 0x60 &&
++	      !of_property_read_bool(args.np, "qcom,skip-init") ? 0 : -EINVAL;
++	of_node_put(args.np);
++	if (ret)
++		return ret;
++	child = of_get_child_by_name(np, "video-firmware");
++	if (child) {
++		of_node_put(child);
++		return -EINVAL;
++	}
++	for_each_available_child_of_node(np, child) {
++		if (!of_device_is_compatible(child, "venus-decoder") &&
++		    !of_device_is_compatible(child, "operating-points-v2")) {
++			of_node_put(child);
++			return -EINVAL;
++		}
++	}
++	child = of_get_child_by_name(np, "opp-table");
++	ret = child && of_device_is_available(child) &&
++	      of_device_is_compatible(child, "operating-points-v2") ? 0 : -EINVAL;
++	of_node_put(child);
++	if (ret || of_get_available_child_count(np) != 2)
++		return -EINVAL;
++	child = of_get_child_by_name(np, "video-decoder");
++	ret = child && of_device_is_available(child) &&
++	      of_device_is_compatible(child, "venus-decoder") ? 0 : -EINVAL;
++	of_node_put(child);
++	return ret;
++}
++
+ static int venus_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -406,6 +486,14 @@ static int venus_probe(struct platform_device *pdev)
+ 	if (!core->res)
+ 		return -ENODEV;
+ 
++	if (IS_SM8150(core)) {
++		if (!core->video_path || !core->cpucfg_path)
++			return -EINVAL;
++		ret = flame_venus_check(pdev);
++		if (ret)
++			return ret;
++	}
++
+ 	mutex_init(&core->pm_lock);
+ 
+ 	core->pm_ops = venus_pm_get(core->res->hfi_version);
+@@ -437,7 +525,7 @@ static int venus_probe(struct platform_device *pdev)
+ 					IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
+ 					"venus", core);
+ 	if (ret)
+-		goto err_core_put;
++		goto err_hfi_destroy;
+ 
+ 	venus_assign_register_offsets(core);
+ 
+@@ -974,6 +1062,45 @@ static const struct reg_val sm8250_reg_preset[] = {
+ 	{ 0xb0088, 0 },
+ };
+ 
++/* SM8150 v2 uses the later codec capability tables, but has the
++ * VPU5 register map, message conventions and its own OPP set.
++ */
++static const struct freq_tbl sm8150_freqs[] = {
++	{ 0, 533000000 }, { 0, 444000000 }, { 0, 365000000 },
++	{ 0, 338000000 }, { 0, 240000000 },
++};
++
++static const struct venus_resources sm8150_res = {
++	.sm8150 = true,
++	.freq_tbl = sm8150_freqs,
++	.freq_tbl_size = ARRAY_SIZE(sm8150_freqs),
++	.bw_tbl_dec = sm8250_bw_table_dec,
++	.bw_tbl_dec_size = ARRAY_SIZE(sm8250_bw_table_dec),
++	.clks = { "gcc_video_axic", "gcc_video_axi0", "gcc_video_axi1", "core" },
++	.clks_num = 4,
++	.resets = { "video_axi_reset", "video_core_reset", "video_axi0_reset", "video_axi1_reset" },
++	.resets_num = 4,
++	.vcodec0_clks = { "vcodec0_core" },
++	.vcodec1_clks = { "cvp_clk" },
++	.vcodec_clks_num = 1,
++	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0", "vcodec1" },
++	.vcodec_pmdomains_num = 3,
++	.opp_pmdomain = (const char *[]) { "mx", "mmcx", NULL },
++	.opp_pd_count = 2,
++	.vcodec_num = 1,
++	.max_load = 3888000,
++	.hfi_version = HFI_VERSION_6XX,
++	.vpu_version = VPU_VERSION_IRIS1,
++	.num_vpp_pipes = 2,
++	.vmem_id = VIDC_RESOURCE_NONE,
++	.dma_mask = DMA_BIT_MASK(32),
++	.cp_start = 0,
++	.cp_size = 0x25800000,
++	.cp_nonpixel_start = 0x01000000,
++	.cp_nonpixel_size = 0x24800000,
++	.fwname = "venus.mdt",
++};
++
+ static const struct venus_resources sm8250_res = {
+ 	.freq_tbl = sm8250_freq_table,
+ 	.freq_tbl_size = ARRAY_SIZE(sm8250_freq_table),
+@@ -1129,6 +1256,7 @@ static const struct of_device_id venus_dt_match[] = {
+ 	{ .compatible = "qcom,sdm660-venus", .data = &sdm660_res, },
+ 	{ .compatible = "qcom,sdm845-venus", .data = &sdm845_res, },
+ 	{ .compatible = "qcom,sdm845-venus-v2", .data = &sdm845_res_v2, },
++	{ .compatible = "qcom,sm8150-venus", .data = &sm8150_res },
+ 	{ .compatible = "qcom,sm8250-venus", .data = &sm8250_res, },
+ 	{ }
+ };
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+index 7506f5d..73c3415 100644
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -25,7 +25,7 @@
+ 
+ #define VIDC_CLKS_NUM_MAX		4
+ #define VIDC_VCODEC_CLKS_NUM_MAX	2
+-#define VIDC_RESETS_NUM_MAX		2
++#define VIDC_RESETS_NUM_MAX		4
+ #define VIDC_MAX_HIER_CODING_LAYER 6
+ 
+ #define VENUS_MAX_FPS			240
+@@ -83,6 +83,8 @@ struct venus_resources {
+ 	const char **vcodec_pmdomains;
+ 	unsigned int vcodec_pmdomains_num;
+ 	const char **opp_pmdomain;
++	unsigned int opp_pd_count;
++	bool sm8150;
+ 	unsigned int vcodec_num;
+ 	const char * const resets[VIDC_RESETS_NUM_MAX];
+ 	unsigned int resets_num;
+@@ -507,6 +509,7 @@ struct venus_inst {
+ 	struct v4l2_m2m_ctx *m2m_ctx;
+ 	struct mutex ctx_q_lock;
+ 	unsigned int state;
++	bool waiting_release;
+ 	struct completion done;
+ 	unsigned int error;
+ 	bool session_error;
+@@ -529,6 +532,7 @@ struct venus_inst {
+ 
+ #define IS_AR50(core)		((core)->res->vpu_version == VPU_VERSION_AR50)
+ #define IS_AR50_LITE(core)	((core)->res->vpu_version == VPU_VERSION_AR50_LITE)
++#define IS_SM8150(core)		((core)->res->sm8150)
+ #define IS_IRIS1(core)		((core)->res->vpu_version == VPU_VERSION_IRIS1)
+ #define IS_IRIS2(core)		((core)->res->vpu_version == VPU_VERSION_IRIS2)
+ #define IS_IRIS2_1(core)	((core)->res->vpu_version == VPU_VERSION_IRIS2_1)
+diff --git a/drivers/media/platform/qcom/venus/firmware.c b/drivers/media/platform/qcom/venus/firmware.c
+index af0ac40..63def30 100644
+--- a/drivers/media/platform/qcom/venus/firmware.c
++++ b/drivers/media/platform/qcom/venus/firmware.c
+@@ -60,7 +60,7 @@ int venus_set_hw_state(struct venus_core *core, bool resume)
+ 
+ 	if (core->use_tz) {
+ 		ret = qcom_scm_set_remote_state(resume, 0);
+-		if (resume && ret == -EINVAL)
++		if (!IS_SM8150(core) && resume && ret == -EINVAL)
+ 			ret = 0;
+ 		return ret;
+ 	}
+@@ -107,6 +107,10 @@ static int venus_load_fw(struct venus_core *core, const char *fwname,
+ 		return -EINVAL;
+ 	}
+ 
++	if (IS_SM8150(core) && (!core->use_tz || strcmp(fwname, "venus.mdt") ||
++				rmem->base != 0x99000000 || rmem->size != 5 * SZ_1M))
++		return -EINVAL;
++
+ 	ret = request_firmware(&mdt, fwname, dev);
+ 	if (ret < 0)
+ 		return ret;
+@@ -237,8 +241,7 @@ int venus_boot(struct venus_core *core)
+ 
+ 	ret = venus_load_fw(core, fwpath, &mem_phys, &mem_size);
+ 	if (ret) {
+-		dev_err(dev, "fail to load video firmware\n");
+-		return -EINVAL;
++		return dev_err_probe(dev, ret, "Venus MDT load failed\n");
+ 	}
+ 
+ 	core->fw.mem_size = mem_size;
+@@ -250,7 +253,7 @@ int venus_boot(struct venus_core *core)
+ 		ret = venus_boot_no_tz(core, mem_phys, mem_size);
+ 
+ 	if (ret)
+-		return ret;
++		return dev_err_probe(dev, ret, "Venus firmware boot failed\n");
+ 
+ 	if (core->use_tz && res->cp_size) {
+ 		/*
+diff --git a/drivers/media/platform/qcom/venus/helpers.c b/drivers/media/platform/qcom/venus/helpers.c
+index 2e4363f..e78e00a 100644
+--- a/drivers/media/platform/qcom/venus/helpers.c
++++ b/drivers/media/platform/qcom/venus/helpers.c
+@@ -678,7 +678,7 @@ int venus_helper_get_bufreq(struct venus_inst *inst, u32 type,
+ 	if (type == HFI_BUFFER_OUTPUT || type == HFI_BUFFER_OUTPUT2)
+ 		hfi_bufreq_set_count_min(req, ver, inst->fw_min_cnt);
+ 
+-	ret = platform_get_bufreq(inst, type, req);
++	ret = IS_SM8150(inst->core) ? -EOPNOTSUPP : platform_get_bufreq(inst, type, req);
+ 	if (!ret) {
+ 		if (type == HFI_BUFFER_OUTPUT || type == HFI_BUFFER_OUTPUT2)
+ 			inst->fw_min_cnt = hfi_bufreq_get_count_min(req, ver);
+diff --git a/drivers/media/platform/qcom/venus/hfi.c b/drivers/media/platform/qcom/venus/hfi.c
+index 675e6fd..a76c757 100644
+--- a/drivers/media/platform/qcom/venus/hfi.c
++++ b/drivers/media/platform/qcom/venus/hfi.c
+@@ -457,18 +457,14 @@ int hfi_session_unset_buffers(struct venus_inst *inst,
+ 
+ 	reinit_completion(&inst->done);
+ 
++	if (IS_SM8150(inst->core))
++		WRITE_ONCE(inst->waiting_release, bd->response_required);
+ 	ret = ops->session_unset_buffers(inst, bd);
+-	if (ret)
+-		return ret;
+-
+-	if (!bd->response_required)
+-		return 0;
+-
+-	ret = wait_session_msg(inst);
+-	if (ret)
+-		return ret;
+-
+-	return 0;
++	if (!ret && bd->response_required)
++		ret = wait_session_msg(inst);
++	if (IS_SM8150(inst->core))
++		WRITE_ONCE(inst->waiting_release, false);
++	return ret;
+ }
+ 
+ int hfi_session_get_property(struct venus_inst *inst, u32 ptype,
+diff --git a/drivers/media/platform/qcom/venus/hfi_msgs.c b/drivers/media/platform/qcom/venus/hfi_msgs.c
+index 47b99d5..1b5e9ea 100644
+--- a/drivers/media/platform/qcom/venus/hfi_msgs.c
++++ b/drivers/media/platform/qcom/venus/hfi_msgs.c
+@@ -450,6 +450,40 @@ session_get_prop_buf_req(struct hfi_msg_session_property_info_pkt *pkt,
+ 	return HFI_ERR_NONE;
+ }
+ 
++/* VPU5 wire words 3 and 4 are firmware and host minima respectively.
++ * Validate the whole reply before publishing any entries.
++ */
++static unsigned int sm8150_bufreq(const struct hfi_msg_session_property_info_pkt *pkt,
++				  struct hfi_buffer_requirements *out)
++{
++	struct hfi_buffer_requirements tmp[HFI_BUFFER_TYPE_MAX] = {};
++	u32 bytes, i, j;
++
++	if (pkt->num_properties != 1 || pkt->shdr.hdr.size <= sizeof(*pkt))
++		return HFI_ERR_SESSION_INVALID_PARAMETER;
++	bytes = pkt->shdr.hdr.size - sizeof(*pkt);
++	if (bytes > sizeof(tmp) || bytes % sizeof(tmp[0]))
++		return HFI_ERR_SESSION_INVALID_PARAMETER;
++	memcpy(tmp, pkt->data, bytes);
++	for (i = 0; i < bytes / sizeof(tmp[0]); i++) {
++		struct hfi_buffer_requirements *r = &tmp[i];
++
++		if (!r->type || r->size > SZ_256M || r->region_size > SZ_256M ||
++		    (r->alignment && !is_power_of_2(r->alignment)))
++			return HFI_ERR_SESSION_INVALID_PARAMETER;
++		for (j = 0; j < i; j++)
++			if (tmp[j].type == r->type)
++				return HFI_ERR_SESSION_INVALID_PARAMETER;
++
++		swap(r->hold_count, r->count_min);
++		r->count_actual = max3(r->count_min, r->hold_count, r->count_actual);
++		if (r->count_actual > 32)
++			return HFI_ERR_SESSION_INVALID_PARAMETER;
++	}
++	memcpy(out, tmp, sizeof(tmp));
++	return HFI_ERR_NONE;
++}
++
+ static void hfi_session_prop_info(struct venus_core *core,
+ 				  struct venus_inst *inst, void *packet)
+ {
+@@ -467,7 +501,10 @@ static void hfi_session_prop_info(struct venus_core *core,
+ 	switch (pkt->property) {
+ 	case HFI_PROPERTY_CONFIG_BUFFER_REQUIREMENTS:
+ 		memset(hprop->bufreq, 0, sizeof(hprop->bufreq));
+-		error = session_get_prop_buf_req(pkt, hprop->bufreq);
++		if (IS_SM8150(core))
++			error = sm8150_bufreq(pkt, hprop->bufreq);
++		else
++			error = session_get_prop_buf_req(pkt, hprop->bufreq);
+ 		break;
+ 	case HFI_PROPERTY_PARAM_PROFILE_LEVEL_CURRENT:
+ 		memset(&hprop->profile_level, 0, sizeof(hprop->profile_level));
+@@ -655,6 +692,9 @@ static void hfi_session_rel_buf_done(struct venus_core *core,
+ {
+ 	struct hfi_msg_session_release_buffers_done_pkt *pkt = packet;
+ 
++	if (IS_SM8150(core) && !READ_ONCE(inst->waiting_release))
++		return;
++
+ 	inst->error = pkt->error_type;
+ 	complete(&inst->done);
+ }
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+index d3da35f..6027c67 100644
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -353,6 +353,12 @@ static int venus_alloc(struct venus_hfi_device *hdev, struct mem_desc *desc,
+ 				    desc->attrs);
+ 	if (!desc->kva)
+ 		return -ENOMEM;
++	if (IS_SM8150(hdev->core) &&
++	    (!IS_ALIGNED(desc->da, SZ_4K) || desc->da < 0x25800000 ||
++	     desc->da > 0xe0000000ULL - desc->size)) {
++		dma_free_attrs(dev, desc->size, desc->kva, desc->da, desc->attrs);
++		return -ERANGE;
++	}
+ 
+ 	return 0;
+ }
+@@ -380,7 +386,8 @@ static void venus_soft_int(struct venus_hfi_device *hdev)
+ 	void __iomem *cpu_ic_base = hdev->core->cpu_ic_base;
+ 	u32 clear_bit;
+ 
+-	if (IS_V6(hdev->core) || (IS_V4(hdev->core) && is_lite(hdev->core)))
++	if ((IS_V6(hdev->core) && !IS_SM8150(hdev->core)) ||
++	    (IS_V4(hdev->core) && is_lite(hdev->core)))
+ 		clear_bit = BIT(CPU_IC_SOFTINT_H2A_SHIFT_V6);
+ 	else
+ 		clear_bit = BIT(CPU_IC_SOFTINT_H2A_SHIFT);
+@@ -473,7 +480,11 @@ static int venus_boot_core(struct venus_hfi_device *hdev)
+ 	void __iomem *wrapper_base = hdev->core->wrapper_base;
+ 	int ret = 0;
+ 
+-	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core)) {
++	if (IS_SM8150(hdev->core)) {
++		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
++		mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BASK |
++			      WRAPPER_INTR_MASK_A2HCPU_MASK);
++	} else if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core)) {
+ 		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
+ 		mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BASK_V6 |
+ 			      WRAPPER_INTR_MASK_A2HCPU_MASK);
+@@ -488,7 +499,13 @@ static int venus_boot_core(struct venus_hfi_device *hdev)
+ 	writel(BIT(VIDC_CTRL_INIT_CTRL_SHIFT), cpu_cs_base + VIDC_CTRL_INIT);
+ 	while (!ctrl_status && count < max_tries) {
+ 		ctrl_status = readl(cpu_cs_base + CPU_CS_SCIACMDARG0);
+-		if ((ctrl_status & CPU_CS_SCIACMDARG0_ERROR_STATUS_MASK) == 4) {
++		if (IS_SM8150(hdev->core)) {
++			if (ctrl_status & GENMASK(7, 1))
++				return dev_err_probe(dev, -EIO, "VPU5 boot status %#x\n", ctrl_status);
++			if (ctrl_status & BIT(0))
++				break;
++			ctrl_status = 0;
++		} else if ((ctrl_status & CPU_CS_SCIACMDARG0_ERROR_STATUS_MASK) == 4) {
+ 			dev_err(dev, "invalid setting for UC_REGION\n");
+ 			ret = -EINVAL;
+ 			break;
+@@ -542,6 +559,16 @@ static int venus_run(struct venus_hfi_device *hdev)
+ 	 */
+ 	venus_set_registers(hdev);
+ 
++	if (IS_SM8150(hdev->core)) {
++		void __iomem *halt = hdev->core->wrapper_base + WRAPPER_CPU_AXI_HALT;
++
++		writel(readl(halt) & ~WRAPPER_CPU_AXI_HALT_HALT, halt);
++		/* VPU5 without a separate CVP queue mirrors the host queue. */
++		writel(hdev->ifaceq_table.da, cpu_cs_base + 0x34);
++		writel(hdev->ifaceq_table.da, cpu_cs_base + 0x38);
++		writel(SHARED_QSIZE, cpu_cs_base + 0x3c);
++	}
++
+ 	writel(hdev->ifaceq_table.da, cpu_cs_base + UC_REGION_ADDR);
+ 	writel(SHARED_QSIZE, cpu_cs_base + UC_REGION_SIZE);
+ 	writel(hdev->ifaceq_table.da, cpu_cs_base + CPU_CS_SCIACMDARG2);
+@@ -607,7 +634,7 @@ skip_aon_mvp_noc:
+ 		return 0;
+ 	}
+ 
+-	if (IS_V4(hdev->core)) {
++	if (IS_V4(hdev->core) || IS_SM8150(hdev->core)) {
+ 		val = readl(wrapper_base + WRAPPER_CPU_AXI_HALT);
+ 		val |= WRAPPER_CPU_AXI_HALT_HALT;
+ 		writel(val, wrapper_base + WRAPPER_CPU_AXI_HALT);
+@@ -799,7 +826,8 @@ static int venus_interface_queues_init(struct venus_hfi_device *hdev)
+ 	unsigned int i;
+ 	int ret;
+ 
+-	ret = venus_alloc(hdev, &desc, ALIGNED_QUEUE_SIZE);
++	ret = venus_alloc(hdev, &desc, IS_SM8150(hdev->core) ?
++			  SHARED_QSIZE : ALIGNED_QUEUE_SIZE);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -844,6 +872,12 @@ static int venus_interface_queues_init(struct venus_hfi_device *hdev)
+ 
+ 	ret = venus_alloc(hdev, &desc, ALIGNED_SFR_SIZE);
+ 	if (ret) {
++		if (IS_SM8150(hdev->core)) {
++			venus_free(hdev, &hdev->ifaceq_table);
++			memset(&hdev->ifaceq_table, 0, sizeof(hdev->ifaceq_table));
++			memset(hdev->queues, 0, sizeof(hdev->queues));
++			return ret;
++		}
+ 		hdev->sfr.da = 0;
+ 	} else {
+ 		hdev->sfr = desc;
+@@ -960,6 +994,9 @@ static int venus_sys_set_default_properties(struct venus_hfi_device *hdev)
+ 			dev_warn(dev, "setting idle response ON failed (%d)\n", ret);
+ 	}
+ 
++	if (IS_SM8150(hdev->core))
++		return 0;
++
+ 	ret = venus_sys_set_power_control(hdev, venus_fw_low_power_mode);
+ 	if (ret)
+ 		dev_warn(dev, "setting hw power collapse ON failed (%d)\n",
+diff --git a/drivers/media/platform/qcom/venus/pm_helpers.c b/drivers/media/platform/qcom/venus/pm_helpers.c
+index f026952..944ec9e 100644
+--- a/drivers/media/platform/qcom/venus/pm_helpers.c
++++ b/drivers/media/platform/qcom/venus/pm_helpers.c
+@@ -59,7 +59,12 @@ static int core_clks_enable(struct venus_core *core)
+ 	}
+ 
+ 	for (i = 0; i < res->clks_num; i++) {
+-		if (IS_V6(core) || (IS_V4(core) && is_lite(core))) {
++		if (IS_SM8150(core) && i == 3) {
++			ret = dev_pm_opp_set_rate(dev, freq);
++			if (ret)
++				goto err;
++		} else if ((IS_V6(core) && !IS_SM8150(core)) ||
++			   (IS_V4(core) && is_lite(core))) {
+ 			ret = clk_set_rate(core->clks[i], freq);
+ 			if (ret)
+ 				goto err;
+@@ -72,6 +77,8 @@ static int core_clks_enable(struct venus_core *core)
+ 
+ 	return 0;
+ err:
++	if (IS_SM8150(core) && i == 3)
++		dev_pm_opp_set_rate(dev, 0);
+ 	while (i--)
+ 		clk_disable_unprepare(core->clks[i]);
+ 
+@@ -887,7 +894,7 @@ static int vcodec_domains_get(struct venus_core *core)
+ 	};
+ 	struct dev_pm_domain_attach_data opp_pd_data = {
+ 		.pd_names = res->opp_pmdomain,
+-		.num_pd_names = 1,
++		.num_pd_names = res->opp_pd_count ?: 1,
+ 		.pd_flags = PD_FLAG_DEV_LINK_ON | PD_FLAG_REQUIRED_OPP,
+ 	};
+ 
+@@ -1000,7 +1007,7 @@ static int core_get_v4(struct venus_core *core)
+ 	if (core->res->opp_pmdomain) {
+ 		ret = devm_pm_opp_of_add_table(dev);
+ 		if (ret) {
+-			if (ret == -ENODEV) {
++			if (ret == -ENODEV && !IS_SM8150(core)) {
+ 				for (i = 0; i < num_rows; i++) {
+ 					ret = dev_pm_opp_add(dev, freq_tbl[i].freq, 0);
+ 					if (ret)
