@@ -1,0 +1,536 @@
+diff --git a/Android.bp b/Android.bp
+--- a/Android.bp
++++ b/Android.bp
+@@ -114,6 +114,7 @@
+ 
+         "drm/DrmAtomicCommitSink.cpp",
+         "drm/DrmAtomicStateManager.cpp",
++        "drm/FlameAod.cpp",
+         "drm/DrmColorOp.cpp",
+         "drm/DrmConnector.cpp",
+         "drm/DrmCrtc.cpp",
+diff --git a/drm/AtomicStateManager.h b/drm/AtomicStateManager.h
+--- a/drm/AtomicStateManager.h
++++ b/drm/AtomicStateManager.h
+@@ -91,6 +91,8 @@
+       AtomicCommitArgs &args) = 0;
+   virtual bool IsActive() const = 0;
+   virtual void WaitLastFrame() = 0;
++  // Only the board with the real standard LP1 connector property can commit.
++  virtual bool CommitFlameLp(uint64_t /*request*/) { return false; }
+   virtual std::string DumpState() const {
+     return {};
+   }
+diff --git a/drm/DrmAtomicStateManager.cpp b/drm/DrmAtomicStateManager.cpp
+--- a/drm/DrmAtomicStateManager.cpp
++++ b/drm/DrmAtomicStateManager.cpp
+@@ -19,6 +19,7 @@
+ #define ATRACE_TAG ATRACE_TAG_GRAPHICS
+ 
+ #include "DrmAtomicStateManager.h"
++#include "drm/FlameAod.h"
+ 
+ #include <android-base/thread_annotations.h>
+ #include <cutils/trace.h>
+@@ -163,6 +164,16 @@
+       CleanupPriorFrameResources();
+     }
+   }
++}
++
++bool DrmAtomicStateManager::CommitFlameLp(uint64_t request) {
++  if (!committed_frame_state_.crtc_active_state ||
++      request > static_cast<uint64_t>(FlameAodMode::kHigh))
++    return false;
++  WaitLastFrame();
++  const auto* connector = pipe_->connector->Get();
++  return CommitFlameAod(*pipe_->device->GetFd(), connector->GetId(),
++                        static_cast<FlameAodMode>(request));
+ }
+ 
+ void DrmAtomicStateManager::CheckDoubleSettingState(
+diff --git a/drm/DrmAtomicStateManager.h b/drm/DrmAtomicStateManager.h
+--- a/drm/DrmAtomicStateManager.h
++++ b/drm/DrmAtomicStateManager.h
+@@ -108,6 +108,7 @@
+       const AtomicCommitArgs &args, std::unique_ptr<AtomicRequest> request);
+   bool IsActive() const override;
+   void WaitLastFrame() override;
++  bool CommitFlameLp(uint64_t request) override;
+   std::string DumpState() const override;
+ 
+   auto GetDevice() const {
+diff --git a/drm/FlameAod.cpp b/drm/FlameAod.cpp
+new file mode 100644
+--- /dev/null
++++ b/drm/FlameAod.cpp
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "drm/FlameAod.h"
++
++#include <array>
++#include <cmath>
++#include <cstring>
++#include <memory>
++#include <xf86drm.h>
++
++namespace android::drm_hwcomposer {
++namespace {
++constexpr std::array<const char*, 6> kStateNames{
++    "NORMAL", "LP1_BLACK", "LP1_LOW", "LP1_HIGH", "OFF", "UNCERTAIN"};
++constexpr char kRequest[] = "FLAME_AOD_REQUEST_V1";
++constexpr char kApplied[] = "FLAME_AOD_APPLIED_V1";
++constexpr char kError[] = "FLAME_AOD_ERRNO_V1";
++
++bool ValidateEnum(const drmModePropertyRes& prop, unsigned count, bool immutable) {
++  if (!(prop.flags & DRM_MODE_PROP_ENUM) ||
++      !!(prop.flags & DRM_MODE_PROP_IMMUTABLE) != immutable ||
++      (!immutable && !(prop.flags & DRM_MODE_PROP_ATOMIC)) ||
++      prop.count_enums != static_cast<int>(count) || !prop.enums)
++    return false;
++  std::array<bool, 6> seen{};
++  for (unsigned i = 0; i < count; ++i) {
++    const auto& entry = prop.enums[i];
++    if (entry.value >= count || seen[entry.value] ||
++        std::strcmp(entry.name, kStateNames[entry.value]) != 0)
++      return false;
++    seen[entry.value] = true;
++  }
++  return true;
++}
++}  // namespace
++
++bool FlameAodExact60(const drmModeModeInfo& m) {
++  return m.clock == 159235 && m.hdisplay == 1080 &&
++         m.hsync_start == 1116 && m.hsync_end == 1124 && m.htotal == 1140 &&
++         m.vdisplay == 2280 && m.vsync_start == 2296 && m.vsync_end == 2300 &&
++         m.vtotal == 2328 && m.vrefresh == 60 &&
++         !(m.flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN));
++}
++
++std::optional<FlameAodMode> FlameAodBrightnessBin(float value) {
++  if (!std::isfinite(value) || value > 1.0F)
++    return std::nullopt;
++  if (value <= 0.0F)
++    return FlameAodMode::kBlack;
++  // Stock NT37280 binned LP thresholds on original 0..255 backlight scale.
++  return value <= 20.0F / 255.0F ? FlameAodMode::kLow : FlameAodMode::kHigh;
++}
++
++std::optional<FlameAodStatus> ReadFlameAod(int fd, uint32_t connector) {
++  std::unique_ptr<drmVersion, decltype(&drmFreeVersion)> version(
++      drmGetVersion(fd), drmFreeVersion);
++  if (!version || !version->name || std::strcmp(version->name, "msm") != 0)
++    return std::nullopt;
++
++  std::unique_ptr<drmModeObjectProperties, decltype(&drmModeFreeObjectProperties)>
++      props(drmModeObjectGetProperties(fd, connector, DRM_MODE_OBJECT_CONNECTOR),
++            drmModeFreeObjectProperties);
++  if (!props)
++    return std::nullopt;
++
++  FlameAodStatus status{};
++  bool found_req = false, found_applied = false, found_error = false;
++  for (uint32_t i = 0; i < props->count_props; ++i) {
++    std::unique_ptr<drmModePropertyRes, decltype(&drmModeFreeProperty)> prop(
++        drmModeGetProperty(fd, props->props[i]), drmModeFreeProperty);
++    if (!prop)
++      return std::nullopt;
++    auto value = props->prop_values[i];
++    if (std::strcmp(prop->name, kRequest) == 0) {
++      if (found_req || !ValidateEnum(*prop, 4, false) || value > 3)
++        return std::nullopt;
++      found_req = true;
++      status.request_prop_id = prop->prop_id;
++      status.requested = static_cast<FlameAodMode>(value);
++    } else if (std::strcmp(prop->name, kApplied) == 0) {
++      if (found_applied || !ValidateEnum(*prop, 6, true) || value > 5)
++        return std::nullopt;
++      found_applied = true;
++      status.applied = static_cast<FlameAodMode>(value);
++    } else if (std::strcmp(prop->name, kError) == 0) {
++      if (found_error || !(prop->flags & DRM_MODE_PROP_IMMUTABLE) ||
++          !(prop->flags & DRM_MODE_PROP_RANGE) || prop->count_values != 2 ||
++          !prop->values || prop->values[0] != 0 || prop->values[1] != 4095 ||
++          value > 4095)
++        return std::nullopt;
++      found_error = true;
++      status.error = static_cast<uint32_t>(value);
++    }
++  }
++  if (!found_req || !found_applied || !found_error || !status.request_prop_id)
++    return std::nullopt;
++  return status;
++}
++
++bool CommitFlameAod(int fd, uint32_t connector, FlameAodMode request) {
++  if (request > FlameAodMode::kHigh)
++    return false;
++  const auto before = ReadFlameAod(fd, connector);
++  if (!before || before->error != 0 ||
++      before->applied == FlameAodMode::kUncertain ||
++      before->applied == FlameAodMode::kOff ||
++      before->requested != before->applied)
++    return false;
++  if (before->applied == request)
++    return true;
++
++  std::unique_ptr<drmModeAtomicReq, decltype(&drmModeAtomicFree)>
++      req(drmModeAtomicAlloc(), drmModeAtomicFree);
++  if (!req || drmModeAtomicAddProperty(req.get(), connector,
++                                      before->request_prop_id,
++                                      static_cast<uint64_t>(request)) < 0)
++    return false;
++  // No ALLOW_MODESET, no NONBLOCK, no retry. Kernel separately publishes actual
++  // completion/error because an atomic swap alone cannot prove panel I/O succeeded.
++  if (drmModeAtomicCommit(fd, req.get(), 0, nullptr) != 0)
++    return false;
++  const auto after = ReadFlameAod(fd, connector);
++  return after && after->request_prop_id == before->request_prop_id &&
++         after->requested == request && after->applied == request &&
++         after->error == 0;
++}
++} // namespace android::drm_hwcomposer
+diff --git a/drm/FlameAod.h b/drm/FlameAod.h
+new file mode 100644
+--- /dev/null
++++ b/drm/FlameAod.h
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include <cstdint>
++#include <optional>
++
++#include <xf86drmMode.h>
++
++namespace android::drm_hwcomposer {
++
++enum class FlameAodMode : uint64_t {
++  kNormal = 0, kBlack = 1, kLow = 2, kHigh = 3, kOff = 4, kUncertain = 5,
++};
++
++struct FlameAodStatus {
++  uint32_t request_prop_id{};
++  FlameAodMode requested{};
++  FlameAodMode applied{};
++  uint32_t error{};
++};
++
++bool FlameAodExact60(const drmModeModeInfo& mode);
++std::optional<FlameAodMode> FlameAodBrightnessBin(float brightness);
++
++// Real DRM properties; not sysfs, no privileged or new private ioctl.
++std::optional<FlameAodStatus> ReadFlameAod(int fd, uint32_t connector);
++bool CommitFlameAod(int fd, uint32_t connector, FlameAodMode request);
++
++} // namespace android::drm_hwcomposer
+diff --git a/hwc/HwcDisplay.cpp b/hwc/HwcDisplay.cpp
+--- a/hwc/HwcDisplay.cpp
++++ b/hwc/HwcDisplay.cpp
+@@ -17,6 +17,7 @@
+ #define ATRACE_TAG ATRACE_TAG_GRAPHICS
+ 
+ #include "HwcDisplay.h"
++#include "drm/FlameAod.h"
+ 
+ #include <cutils/trace.h>
+ #include <drm/drm_fourcc.h>
+@@ -286,6 +287,10 @@
+ 
+ HwcDisplay::ConfigError HwcDisplay::SetConfig(ConfigId config) {
+   ATRACE_CALL();
++  // Never reprogram 90Hz or tear down active LP1. Exit LP1 first.
++  if (flame_lp_active_)
++    return config == active_config_id_ ? ConfigError::kNone
++                                      : ConfigError::kConfigFailed;
+ 
+   const HwcDisplayConfig *new_config = GetConfig(config);
+   if (new_config == nullptr) {
+@@ -327,6 +332,8 @@
+ 
+ auto HwcDisplay::QueueConfig(ConfigId config, int64_t desired_time,
+                              QueuedConfigTiming *out_timing) -> ConfigError {
++  if (flame_lp_active_)
++    return ConfigError::kSeamlessNotAllowed;
+   const HwcDisplayConfig *new_config = GetConfig(config);
+   if (!new_config) {
+     ALOGE("Could not find active mode for %u", config);
+@@ -676,10 +683,138 @@
+   vsync_worker_->SetTimestampCallback(std::move(callback));
+ }
+ 
++std::optional<ConfigId> HwcDisplay::FindFlameAod60() const {
++  // R2's generator already excludes disabled modes. Match the normal
++  // color output type where available, never invent or pick an HDR-only mode.
++  const auto* current = GetCurrentConfig();
++  std::optional<ConfigId> fallback;
++  for (const auto& [id, config] : configs_.hwc_configs) {
++    if (!FlameAodExact60(config.mode.GetRawMode()) ||
++        config.output_type == OutputType::kInvalid ||
++        config.output_type == OutputType::kHdr10)
++      continue;
++    if (current && config.output_type == current->output_type)
++      return id;
++    if (!fallback)
++      fallback = id;
++  }
++  return fallback;
++}
++
++bool HwcDisplay::HasFlameAod() const {
++  if (IsInHeadlessMode() || !GetPipe().connector->Get()->IsInternal() ||
++      !FindFlameAod60() || flame_lp_failed_)
++    return false;
++  auto* conn = GetPipe().connector->Get();
++  const auto status = ReadFlameAod(*conn->GetDev().GetFd(), conn->GetId());
++  return status && status->error == 0 &&
++         status->applied != FlameAodMode::kUncertain &&
++         (status->applied == FlameAodMode::kOff ||
++          status->requested == status->applied);
++}
++
++bool HwcDisplay::FlameAodApplied(uint64_t state) const {
++  auto* conn = GetPipe().connector->Get();
++  const auto status = ReadFlameAod(*conn->GetDev().GetFd(), conn->GetId());
++  if (!status || status->error ||
++      static_cast<uint64_t>(status->applied) != state)
++    return false;
++  return state == static_cast<uint64_t>(FlameAodMode::kOff) ||
++         status->requested == status->applied;
++}
++
++bool HwcDisplay::RollbackFlameAod(bool restore_normal) {
++  // Never retry failed DCS. A full off/reset clears a partial LP transaction.
++  flame_lp_active_ = false;
++  flame_lp_failed_ = true;
++  AtomicCommitArgs off{};
++  off.power_mode = PowerMode::kOff;
++  off.blocking = true;
++  off.teardown = true;
++  if (!ExecuteAtomicCommit(off).IsSuccess() ||
++      !FlameAodApplied(static_cast<uint64_t>(FlameAodMode::kOff))) {
++    ALOGE("Flame AOD rollback: panel OFF not verified");
++    return false;
++  }
++  if (restore_normal && flame_restore_config_id_) {
++    if (SetConfig(*flame_restore_config_id_) != ConfigError::kNone ||
++        !FlameAodApplied(static_cast<uint64_t>(FlameAodMode::kNormal))) {
++      ALOGE("Flame AOD rollback: normal panel restore failed");
++      return false;
++    }
++    flame_restore_config_id_.reset();
++  }
++  return true;
++}
++
++HwcDisplay::Error HwcDisplay::EnterFlameAod() {
++  auto& sink = GetPipe().atomic_state_manager;
++  if (flame_lp_active_) {
++    auto* conn = GetPipe().connector->Get();
++    const auto status = ReadFlameAod(*conn->GetDev().GetFd(), conn->GetId());
++    if (status && !status->error && status->requested == status->applied &&
++        status->applied >= FlameAodMode::kBlack &&
++        status->applied <= FlameAodMode::kHigh)
++      return Error::kNone;
++    RollbackFlameAod(true);
++    return Error::kBadParameter;
++  }
++  if (!HasFlameAod())
++    return Error::kUnsupported;
++  const bool was_active = sink->IsActive();
++  const auto* previous = GetLastRequestedConfig();
++  const auto sixty = FindFlameAod60();
++  if (!previous || !sixty)
++    return Error::kBadParameter;
++  flame_restore_config_id_ = previous->id;
++  staged_mode_config_id_.reset();
++  if (!was_active || active_config_id_ != *sixty) {
++    if (SetConfig(*sixty) != ConfigError::kNone) {
++      RollbackFlameAod(was_active);
++      return Error::kBadParameter;
++    }
++  }
++  // Kernel confirms normal mode and exact physical60 before sending anything.
++  if (!FlameAodApplied(static_cast<uint64_t>(FlameAodMode::kNormal)) ||
++      !sink->CommitFlameLp(static_cast<uint64_t>(FlameAodMode::kLow))) {
++    RollbackFlameAod(was_active);
++    return Error::kBadParameter;
++  }
++  flame_lp_active_ = true;
++  return Error::kNone;
++}
++
++HwcDisplay::Error HwcDisplay::ExitFlameAod(bool power_off) {
++  if (flame_lp_active_) {
++    if (!GetPipe().atomic_state_manager->CommitFlameLp(
++            static_cast<uint64_t>(FlameAodMode::kNormal))) {
++      RollbackFlameAod(!power_off);
++      return Error::kBadParameter;
++    }
++    flame_lp_active_ = false;
++  }
++  if (!power_off && flame_restore_config_id_) {
++    if ((!GetPipe().atomic_state_manager->IsActive() ||
++         active_config_id_ != *flame_restore_config_id_) &&
++        SetConfig(*flame_restore_config_id_) != ConfigError::kNone) {
++      RollbackFlameAod(true);
++      return Error::kBadParameter;
++    }
++    if (!FlameAodApplied(static_cast<uint64_t>(FlameAodMode::kNormal))) {
++      RollbackFlameAod(true);
++      return Error::kBadParameter;
++    }
++    flame_restore_config_id_.reset();
++  }
++  return Error::kNone;
++}
++
+ bool HwcDisplay::IsDozeSupported() const {
+   if (IsInHeadlessMode()) {
+     return false;
+   }
++  if (HasFlameAod())
++    return true;
+   return BackendManager::GetInstance().IsDozeSupported(
+       GetPipe().device->GetName());
+ }
+@@ -688,6 +823,8 @@
+   if (IsInHeadlessMode()) {
+     return false;
+   }
++  if (HasFlameAod() || flame_lp_active_ || flame_lp_failed_)
++    return false;
+   return BackendManager::GetInstance().IsDozeSuspendSupported(
+       GetPipe().device->GetName());
+ }
+@@ -696,11 +833,15 @@
+   if (IsInHeadlessMode()) {
+     return false;
+   }
++  if (HasFlameAod() || flame_lp_active_ || flame_lp_failed_)
++    return false;
+   return BackendManager::GetInstance().IsSuspendSupported(
+       GetPipe().device->GetName());
+ }
+ 
+ HwcDisplay::Error HwcDisplay::SetPowerMode(PowerMode mode) {
++  if (mode == PowerMode::kDoze && flame_lp_active_ && !IsInHeadlessMode())
++    return EnterFlameAod();
+   // Check support before headless because VTS expects headless mode to not
+   // support these.
+   if (mode == PowerMode::kDoze && !IsDozeSupported()) {
+@@ -715,6 +856,15 @@
+ 
+   if (IsInHeadlessMode()) {
+     return HwcDisplay::Error::kNone;
++  }
++  if (mode == PowerMode::kDoze && (HasFlameAod() || flame_lp_active_))
++    return EnterFlameAod();
++  if (mode == PowerMode::kOn && (flame_lp_active_ || flame_restore_config_id_))
++    return ExitFlameAod(false);
++  if (mode == PowerMode::kOff && flame_lp_active_) {
++    auto result = ExitFlameAod(true);
++    if (result != Error::kNone)
++      return result;
+   }
+   bool enabled = mode != PowerMode::kOff;
+ 
+@@ -801,6 +951,9 @@
+     backlight_controller_.reset();
+     last_presented_composition_.Reset();
+   }
++  flame_lp_active_ = false;
++  flame_lp_failed_ = false;
++  flame_restore_config_id_.reset();
+ 
+   if (vsync_worker_) {
+     vsync_worker_->StopThread();
+@@ -1895,6 +2048,22 @@
+ }
+ 
+ auto HwcDisplay::SetBrightness(float brightness) -> bool {
++  if (flame_lp_active_) {
++    const auto bin = FlameAodBrightnessBin(brightness);
++    if (!bin)
++      return false;
++    auto* conn = GetPipe().connector->Get();
++    const auto status = ReadFlameAod(*conn->GetDev().GetFd(), conn->GetId());
++    // If suspend lost LP1, do not re-enter implicitly on a brightness change.
++    if (!status || status->error || status->requested != status->applied ||
++        status->applied < FlameAodMode::kBlack ||
++        status->applied > FlameAodMode::kHigh ||
++        !GetPipe().atomic_state_manager->CommitFlameLp(static_cast<uint64_t>(*bin))) {
++      RollbackFlameAod(true);
++      return false;
++    }
++    return true;
++  }
+   if (brightness >= 0.0F && GetPipe().connector->Get()->IsInternal()) {
+     brightness_ = ColorUtil::ScaleBrightnessIfNeeded(brightness);
+     if (HasBacklight()) {
+diff --git a/hwc/HwcDisplay.h b/hwc/HwcDisplay.h
+--- a/hwc/HwcDisplay.h
++++ b/hwc/HwcDisplay.h
+@@ -213,6 +213,7 @@
+   }
+ 
+   auto SetBrightness(float brightness) -> bool;
++  bool HasFlameAod() const;
+ 
+   auto SetContentType(ContentType content_type) {
+     content_type_ = content_type;
+@@ -358,6 +359,11 @@
+ 
+  private:
+   bool IsDozeSupported() const;
++  std::optional<ConfigId> FindFlameAod60() const;
++  Error EnterFlameAod();
++  Error ExitFlameAod(bool power_off);
++  bool RollbackFlameAod(bool restore_normal);
++  bool FlameAodApplied(uint64_t state) const;
+   bool IsDozeSuspendSupported() const;
+   bool IsSuspendSupported() const;
+ 
+@@ -431,6 +437,9 @@
+ 
+   int64_t staged_mode_change_time_{};
+   std::optional<ConfigId> staged_mode_config_id_{};
++  std::optional<ConfigId> flame_restore_config_id_{};
++  bool flame_lp_active_{};
++  bool flame_lp_failed_{};
+ 
+   std::shared_ptr<DrmDisplayPipeline> pipeline_;
+ 
+diff --git a/hwc3/ComposerClient.cpp b/hwc3/ComposerClient.cpp
+--- a/hwc3/ComposerClient.cpp
++++ b/hwc3/ComposerClient.cpp
+@@ -299,7 +299,7 @@
+   }
+   if (!desiredConfigs.empty()) {
+     auto result = setActiveConfigs(desiredConfigs);
+-    for (const auto& cmd : commands) {
++    for ([[maybe_unused]] const auto& cmd : commands) {
+       if (result != hwc3::Error::kNone) {
+         cmd_result_writer.AddError(result);
+       }
+@@ -444,6 +444,10 @@
+   }
+   if (display->HasBacklight()) {
+     caps->emplace_back(DisplayCapability::BRIGHTNESS);
++  }
++  // Doze is a real LP1 property on the paired kernel; do not claim SUSPEND.
++  if (display->HasFlameAod()) {
++    caps->emplace_back(DisplayCapability::DOZE);
+   }
+   return ndk::ScopedAStatus::ok();
+ }
+@@ -915,7 +919,7 @@
+   }
+ 
+   const auto& results = result.value();
+-  for (auto i = 0; i < desired_configs.size(); i++) {
++  for (size_t i = 0; i < desired_configs.size(); i++) {
+     LOG_FATAL_IF(results[i].first != commit_args[i].first,
+                  "Commit results don't match request");
+     auto desired_config = desired_configs[i];

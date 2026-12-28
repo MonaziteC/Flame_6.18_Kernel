@@ -1,0 +1,614 @@
+diff --git a/sound/soc/codecs/cs35l36.c b/sound/soc/codecs/cs35l36.c
+index 23e54d9..61cec33 100644
+--- a/sound/soc/codecs/cs35l36.c
++++ b/sound/soc/codecs/cs35l36.c
+@@ -2098,7 +2098,7 @@ static int cs35l36_flame_on_check_locked(struct cs35l36_private *c)
+ static int cs35l36_flame_dual_open_locked(struct cs35l36_flame_dapm_gate *g)
+ {
+ 	struct cs35l36_private *t = g->t, *b = g->b;
+-	int ret, peer;
++	int ret, peer, close_top, close_bottom;
+ 
+ 	lockdep_assert_held(g->owner_lock);
+ 	mutex_lock(&t->flame_gate_lock);
+@@ -2132,6 +2132,13 @@ static int cs35l36_flame_dual_open_locked(struct cs35l36_flame_dapm_gate *g)
+ 		ret = cs35l36_flame_select_pcm_locked(t);
+ 	if (!ret)
+ 		ret = cs35l36_flame_select_pcm_locked(b);
++	/* Fault may have arrived during the PLL/power settle while the
++	 * threaded IRQ waits for these codec locks. Recheck before exposing
++	 * either output and once more after the pair readback. */
++	if (!ret)
++		ret = cs35l36_flame_fault_status_locked(t);
++	if (!ret)
++		ret = cs35l36_flame_fault_status_locked(b);
+ 	if (!ret)
+ 		ret = cs35l36_flame_unmute_locked(t);
+ 	if (!ret)
+@@ -2141,11 +2148,18 @@ static int cs35l36_flame_dual_open_locked(struct cs35l36_flame_dapm_gate *g)
+ 	if (!ret)
+ 		ret = cs35l36_flame_on_check_locked(b);
+ 	if (!ret)
++		ret = cs35l36_flame_fault_status_locked(t);
++	if (!ret)
++		ret = cs35l36_flame_fault_status_locked(b);
++	if (!ret) {
+ 		g->active = true;
+-	else {
++		dev_info(t->dev, "Flame protected paired amp unmute readback PASS\n");
++	} else {
+ 		t->flame_gate_fault = b->flame_gate_fault = true;
+-		cs35l36_flame_close_locked(t);
+-		cs35l36_flame_close_locked(b);
++		close_top = cs35l36_flame_close_locked(t);
++		close_bottom = cs35l36_flame_close_locked(b);
++		dev_err(t->dev, "Flame protected paired amp open failed=%d close=%d/%d\n",
++			ret, close_top, close_bottom);
+ 	}
+ 	mutex_unlock(&b->flame_gate_lock);
+ 	mutex_unlock(&t->flame_gate_lock);
+@@ -2158,7 +2172,7 @@ static int cs35l36_flame_dual_open_locked(struct cs35l36_flame_dapm_gate *g)
+ int cs35l36_flame_dapm_gate_health_locked(struct cs35l36_flame_dapm_gate *g)
+ {
+ 	struct cs35l36_private *t, *b;
+-	int ret, other;
++	int ret, other, close_top, close_bottom;
+ 
+ 	if (!g)
+ 		return -EINVAL;
+@@ -2193,8 +2207,10 @@ int cs35l36_flame_dapm_gate_health_locked(struct cs35l36_flame_dapm_gate *g)
+ close:
+ 	if (ret) {
+ 		g->requested_top = g->requested_bottom = g->active = false;
+-		cs35l36_flame_close_locked(t);
+-		cs35l36_flame_close_locked(b);
++		close_top = cs35l36_flame_close_locked(t);
++		close_bottom = cs35l36_flame_close_locked(b);
++		dev_err_ratelimited(t->dev, "Flame protected paired amp health failed=%d close=%d/%d\n",
++			ret, close_top, close_bottom);
+ 	}
+ 	mutex_unlock(&b->flame_gate_lock);
+ 	mutex_unlock(&t->flame_gate_lock);
+@@ -2256,12 +2272,21 @@ EXPORT_SYMBOL_GPL(cs35l36_flame_dapm_gate_bind_locked);
+ 
+ int cs35l36_flame_dapm_gate_revoke_locked(struct cs35l36_flame_dapm_gate *g)
+ {
++	bool was_active;
++	int ret;
++
+ 	if (!g)
+ 		return -EINVAL;
+ 	lockdep_assert_held(g->owner_lock);
++	was_active = g->active;
+ 	g->requested_top = g->requested_bottom = g->active = false;
+-	return g->dead ? -ESTALE :
+-	       cs35l36_flame_output_close(g->card, g->top, g->bottom);
++	ret = g->dead ? -ESTALE :
++	      cs35l36_flame_output_close(g->card, g->top, g->bottom);
++	if (was_active && !ret)
++		dev_info(g->t->dev, "Flame protected paired amp close readback PASS\n");
++	else if (ret && !g->dead)
++		dev_err_ratelimited(g->t->dev, "Flame protected paired amp close failed=%d\n", ret);
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(cs35l36_flame_dapm_gate_revoke_locked);
+ 
+diff --git a/sound/soc/qcom/flame-machine-binder.c b/sound/soc/qcom/flame-machine-binder.c
+index 6c191ac..430ece5 100644
+--- a/sound/soc/qcom/flame-machine-binder.c
++++ b/sound/soc/qcom/flame-machine-binder.c
+@@ -825,16 +825,23 @@ static int flame_machine_physical_health_locked(void *ctx,
+ 	struct flame_audio_provider_view live_view;
+ 	int ret;
+ 
+-	if (!b || !b->owner || !view || !b->card_registered ||
+-	    !b->gate_bound || !b->dapm_gate)
++	if (!b || !b->lock)
+ 		return -ENODEV;
+ 	lockdep_assert_held(b->lock);
++	if (!b->dapm_gate)
++		return -ENODEV;
++	if (!b->owner || !view || !b->card_registered || !b->gate_bound) {
++		ret = -ESTALE;
++		goto close_on_error;
++	}
+ 	m = &b->machine;
+ 	if (!m->graph_ready || !m->epoch_bound || !m->tx_open ||
+ 	    !m->muted_rx_cookie || !m->muted_rx_start_attempted ||
+ 	    m->guard_generation != generation || m->core != view->core ||
+-	    m->afe != view->afe || !m->rx || !m->tx)
+-		return -ESTALE;
++	    m->afe != view->afe || !m->rx || !m->tx) {
++		ret = -ESTALE;
++		goto close_on_error;
++	}
+ 	ret = flame_audio_provider_pair_view_locked(b->pair, &live_view);
+ 	if (!ret && (live_view.core != view->core || live_view.afe != view->afe ||
+ 		     live_view.binding_epoch != view->binding_epoch ||
+@@ -844,8 +851,15 @@ static int flame_machine_physical_health_locked(void *ctx,
+ 		ret = cs35l36_flame_dapm_gate_health_locked(b->dapm_gate);
+ 	if (!ret)
+ 		ret = flame_audio_owner_stock_health_locked(b->owner);
++	if (!ret)
++		ret = flame_audio_provider_pair_view_locked(b->pair, &live_view);
++	if (!ret && (live_view.core != view->core || live_view.afe != view->afe ||
++		     live_view.binding_epoch != view->binding_epoch ||
++		     live_view.afe_dai_dev != view->afe_dai_dev))
++		ret = -ESTALE;
+ 	if (!ret)
+ 		ret = cs35l36_flame_dapm_gate_health_locked(b->dapm_gate);
++close_on_error:
+ 	if (ret)
+ 		cs35l36_flame_dapm_gate_revoke_locked(b->dapm_gate);
+ 	return ret;
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-owner.c b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+index be2cdf2..2f73e75 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -154,7 +154,8 @@ static int flame_owner_close_output_locked(struct flame_audio_owner *o,
+ 	lockdep_assert_held(o->lock);
+ 	if (!o->machine_live || !o->machine)
+ 		return -ENODEV;
+-	if (o->machine->epoch_bound && o->machine->guard == &s->guard)
++	if ((o->machine->epoch_bound || o->machine->close_error ||
++	     o->machine->muted_rx_cookie) && o->machine->guard == &s->guard)
+ 		ret = qcom_flame_vi_machine_revoke_locked(o->machine, s->guard_generation);
+ 	else
+ 		ret = flame_owner_result(o->machine->close_output_locked(o, s->guard_generation));
+@@ -726,7 +727,9 @@ static int flame_owner_set_global(void *ctx, void *session, const struct flame_a
+ 	if (o->card != card || !o->cal_dma || o->output_fault ||
+ 	    q6afe_instance_id_pcm_active(card) ||
+ 	    !q6afe_tdm_dai_is_quiescent(flame_owner_dai_locked(o, 0)) ||
+-	    !q6afe_tdm_dai_is_quiescent(flame_owner_dai_locked(o, 1))) {
++	    !q6afe_tdm_dai_is_quiescent(flame_owner_dai_locked(o, 1)) ||
++	    !q6afe_flame_dai_group_idle(flame_owner_dai_locked(o, 0)) ||
++	    !q6afe_flame_dai_group_idle(flame_owner_dai_locked(o, 1))) {
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
+@@ -1200,7 +1203,8 @@ int flame_audio_owner_port_quiescent_locked(struct flame_audio_owner *o, enum fl
+ 		return ret;
+ 	dai = flame_owner_dai_locked(o, i);
+ 	if (o->output_fault || o->machine->close_error ||
+-	    !q6afe_tdm_dai_matches_apr(dai, v.afe) || !q6afe_tdm_dai_is_quiescent(dai))
++	    !q6afe_tdm_dai_matches_apr(dai, v.afe) || !q6afe_tdm_dai_is_quiescent(dai) ||
++	    !q6afe_flame_dai_group_idle(dai))
+ 		return -EBUSY;
+ 	if (s->afe.slot[i].attempted) {
+ 		/* A port may be STOPPED even after a timed-out in-band
+@@ -1288,7 +1292,7 @@ static int flame_owner_close(void *ctx, void *session)
+ 	ret = flame_owner_close_output_locked(o, s);
+ 	if (ret)
+ 		goto out;
+-	if (o->machine->tx_open) {
++	if (o->machine->tx_open || o->machine->muted_rx_cookie || o->machine->close_error) {
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
+@@ -1297,7 +1301,8 @@ static int flame_owner_close(void *ctx, void *session)
+ 	flame_cirrus_guard_invalidate(&s->guard);
+ 	for (i = 0; i < 2; i++) {
+ 		if (s->afe.slot[i].attempted ||
+-		    !q6afe_tdm_dai_is_quiescent(flame_owner_dai_locked(o, i))) {
++		    !q6afe_tdm_dai_is_quiescent(flame_owner_dai_locked(o, i)) ||
++		    !q6afe_flame_dai_group_idle(flame_owner_dai_locked(o, i))) {
+ 			ret = -EBUSY;
+ 			goto out;
+ 		}
+diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
+index 19cfdc3..ca34209 100644
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -198,6 +198,9 @@ static void event_handler(uint32_t opcode, uint32_t token,
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+ 	if (READ_ONCE(prtd->flame_quarantined) || READ_ONCE(prtd->flame_retiring))
+ 		return;
++	if (READ_ONCE(prtd->flame_owner) &&
++	    (!READ_ONCE(prtd->flame_owner->machine_live) || READ_ONCE(prtd->flame_owner->output_fault)))
++		return;
+ #endif
+ 	switch (opcode) {
+ 	case ASM_CLIENT_EVENT_CMD_RUN_DONE:
+diff --git a/sound/soc/qcom/qdsp6/q6asm.c b/sound/soc/qcom/qdsp6/q6asm.c
+index 03ee657..6ddaf4a 100644
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -279,6 +279,15 @@ struct audio_client {
+ 	bool mem_mode;
+ 	u32 mem_reply_handle, mem_reply_opcode;
+ 	unsigned int mem_dir;
++	/* Real async normal RUN: do not publish runtime data from an
++	 * uncorrelated, nonzero or early-before-full-send response. */
++	u32 run_token;
++	u16 run_port;
++	bool run_pending, run_queued, run_terminal, run_live, run_failed;
++	int run_result;
++	u32 write_token, write_lsw, write_msw, write_handle;
++	u16 write_port;
++	bool write_pending, write_queued;
+ #endif
+ 	int session;
+ 	q6asm_cb cb;
+@@ -403,12 +412,15 @@ static void q6asm_audio_client_free_buf(struct audio_client *ac,
+ 					struct audio_port_data *port)
+ {
+ 	unsigned long flags;
++	struct audio_buffer *buf;
+ 
+ 	spin_lock_irqsave(&ac->lock, flags);
++	buf = port->buf;
++	port->buf = NULL;
+ 	port->num_periods = 0;
++	port->dsp_buf = 0;
+ 	spin_unlock_irqrestore(&ac->lock, flags);
+-	kfree(port->buf);
+-	port->buf = NULL;
++	kfree(buf);
+ }
+ 
+ /**
+@@ -551,6 +563,8 @@ int q6asm_map_memory_regions(unsigned int dir, struct audio_client *ac,
+ 
+ 
+ 	ac->port[dir].buf = buf;
++	ac->port[dir].dsp_buf = 0;
++	ac->port[dir].mem_map_handle = 0;
+ 
+ 	buf[0].phys = phys;
+ 	buf[0].size = period_sz;
+@@ -841,7 +855,8 @@ static bool flame_asm_normal_mem_reply(struct q6asm *a, struct apr_resp_pkt *dat
+ 	if (h->opcode != APR_BASIC_RSP_RESULT &&
+ 	    (!ac->mem_reply_opcode || h->opcode != ac->mem_reply_opcode))
+ 		goto unlock;
+-	if (data->payload_size < 0 || APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) != sizeof(*h) ||
++	if (data->payload_size < 0 || APR_HDR_FIELD_VER(h->hdr_field) != APR_PKT_VER ||
++	    APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) != sizeof(*h) ||
+ 	    (unsigned int)data->payload_size + sizeof(*h) != h->pkt_size || !data->payload)
+ 		goto malformed;
+ 	if (h->opcode == APR_BASIC_RSP_RESULT) {
+@@ -890,6 +905,10 @@ static void flame_asm_lost(struct apr_device *adev)
+ 		if (!ac || (!ac->media && !ac->normal_media))
+ 			continue;
+ 		spin_lock(&ac->lock);
++		ac->run_pending = false;
++		ac->run_live = false;
++		ac->run_failed = true;
++		ac->write_pending = false;
+ 		if (ac->pending) {
+ 			ac->error = -ENODEV;
+ 			ac->pending = false;
+@@ -913,6 +932,166 @@ static void q6asm_deliver_client_event(struct audio_client *ac,
+ 	rcu_read_unlock();
+ }
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++/* Disjoint from private synchronous/PCM MAP namespaces. RUN is async
++ * because ALSA trigger need not be sleepable. A peer reply arriving
++ * during apr_send_pkt cannot start writes unless the full send succeeded. */
++static atomic64_t flame_asm_run_sequence = ATOMIC64_INIT(0);
++
++static bool flame_run_peer(const struct apr_hdr *h, u16 port)
++{
++	u16 type = APR_HDR_FIELD_MT(h->hdr_field);
++
++	return h->opcode == APR_BASIC_RSP_RESULT &&
++	       h->src_svc == APR_SVC_ASM && h->dest_svc == APR_SVC_ASM &&
++	       h->src_domain == APR_DOMAIN_ADSP && h->dest_domain == APR_DOMAIN_APPS &&
++	       h->src_port == port && h->dest_port == port &&
++	       (type == APR_MSG_TYPE_EVENT || type == APR_MSG_TYPE_CMD_RSP);
++}
++
++static bool flame_asm_normal_run_reply(struct audio_client *ac, struct apr_resp_pkt *r)
++{
++	struct aprv2_ibasic_rsp_result_t b;
++	unsigned long flags;
++	bool deliver = false;
++	u32 token = r->hdr.token;
++
++	if ((token & (BIT(31) | BIT(30) | BIT(29))) != BIT(29))
++		return false;
++	spin_lock_irqsave(&ac->lock, flags);
++	if (!ac->run_pending || ac->run_terminal || ac->run_token != token ||
++	    !flame_run_peer(&r->hdr, ac->run_port))
++		goto out;
++	if (APR_HDR_FIELD_VER(r->hdr.hdr_field) != APR_PKT_VER ||
++	    APR_HDR_FIELD_SIZE_BYTES(r->hdr.hdr_field) != APR_HDR_SIZE ||
++	    r->hdr.pkt_size != APR_HDR_SIZE + sizeof(b) ||
++	    !r->payload || r->payload_size != sizeof(b)) {
++		ac->run_result = -EPROTO;
++	} else {
++		memcpy(&b, r->payload, sizeof(b));
++		if (b.opcode != ASM_SESSION_CMD_RUN_V2)
++			goto out;
++		ac->run_result = b.status ? -EREMOTEIO : 0;
++	}
++	ac->run_terminal = true;
++	if (ac->run_queued) {
++		ac->run_pending = false;
++		ac->run_live = !ac->run_result && !READ_ONCE(ac->q6asm->disconnected);
++		ac->run_failed = !ac->run_live;
++		deliver = ac->run_live;
++	}
++out:
++	spin_unlock_irqrestore(&ac->lock, flags);
++	if (deliver)
++		q6asm_deliver_client_event(ac, ASM_CLIENT_EVENT_CMD_RUN_DONE, token, NULL);
++	return true;
++}
++
++static int flame_asm_normal_run_send(struct audio_client *ac, struct apr_pkt *pkt)
++{
++	unsigned long flags;
++	s64 seq = atomic64_inc_return(&flame_asm_run_sequence);
++	bool deliver = false;
++	int sent, ret;
++	u32 token;
++
++	if (seq <= 0 || seq >= BIT(29))
++		return -EOVERFLOW;
++	spin_lock_irqsave(&ac->lock, flags);
++	if (READ_ONCE(ac->q6asm->disconnected) || ac->run_pending || ac->run_failed ||
++	    test_bit(ac->session, &ac->q6asm->quarantined) ||
++	    !ac->port[SNDRV_PCM_STREAM_PLAYBACK].buf ||
++	    !ac->port[SNDRV_PCM_STREAM_PLAYBACK].mem_map_handle) {
++		spin_unlock_irqrestore(&ac->lock, flags);
++		return -ESTALE;
++	}
++	ac->run_token = token = pkt->hdr.token = BIT(29) | (u32)seq;
++	ac->run_port = pkt->hdr.src_port;
++	ac->run_pending = true;
++	ac->run_queued = ac->run_terminal = ac->run_live = false;
++	ac->run_result = -ETIMEDOUT;
++	spin_unlock_irqrestore(&ac->lock, flags);
++	sent = apr_send_pkt(ac->adev, pkt);
++	spin_lock_irqsave(&ac->lock, flags);
++	if (!ac->run_pending || ac->run_token != token) {
++		ret = -ESTALE;
++	} else if (sent != pkt->hdr.pkt_size || READ_ONCE(ac->q6asm->disconnected)) {
++		ret = sent < 0 ? sent : -EPROTO;
++		ac->run_pending = false;
++		ac->run_failed = true;
++	} else {
++		ac->run_queued = true;
++		ret = 0;
++		if (ac->run_terminal) {
++			ac->run_pending = false;
++			ret = ac->run_result;
++			ac->run_live = !ret;
++			ac->run_failed = !!ret;
++			deliver = ac->run_live;
++		}
++	}
++	spin_unlock_irqrestore(&ac->lock, flags);
++	if (deliver)
++		q6asm_deliver_client_event(ac, ASM_CLIENT_EVENT_CMD_RUN_DONE, token, NULL);
++	return ret;
++}
++
++static void flame_asm_normal_run_stop(struct audio_client *ac)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&ac->lock, flags);
++	ac->run_live = false;
++	ac->run_pending = false;
++	ac->write_pending = false;
++	spin_unlock_irqrestore(&ac->lock, flags);
++}
++
++/* DSP documented WRITE_DONE_V2 echoes token and returns the exact
++ * 16-byte address/handle/status tuple. Reserve one true normal period
++ * once, match it once, and never let a duplicate/stale result enqueue
++ * an additional write. Unlike RUN, completed audio data cannot validly
++ * precede publication of the full WRITE packet. */
++static atomic64_t flame_asm_write_sequence = ATOMIC64_INIT(0);
++
++static void flame_asm_normal_write_reply(struct audio_client *ac, struct apr_resp_pkt *r)
++{
++	struct apr_hdr *h = &r->hdr;
++	u32 body[4];
++	unsigned long flags;
++	u16 type = APR_HDR_FIELD_MT(h->hdr_field);
++	bool deliver = false;
++
++	spin_lock_irqsave(&ac->lock, flags);
++	if (!ac->run_live || !ac->write_pending || ac->write_token != h->token ||
++	    h->src_svc != APR_SVC_ASM || h->dest_svc != APR_SVC_ASM ||
++	    h->src_domain != APR_DOMAIN_ADSP || h->dest_domain != APR_DOMAIN_APPS ||
++	    h->src_port != ac->write_port || h->dest_port != ac->write_port ||
++	    (type != APR_MSG_TYPE_EVENT && type != APR_MSG_TYPE_CMD_RSP))
++		goto out;
++	if (!ac->write_queued || APR_HDR_FIELD_VER(h->hdr_field) != APR_PKT_VER ||
++	    APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) != APR_HDR_SIZE ||
++	    h->pkt_size != APR_HDR_SIZE + sizeof(body) ||
++	    !r->payload || r->payload_size != sizeof(body))
++		goto malformed;
++	memcpy(body, r->payload, sizeof(body));
++	if (body[0] != ac->write_lsw || body[1] != ac->write_msw ||
++	    body[2] != ac->write_handle || body[3])
++		goto malformed;
++	ac->write_pending = false;
++	deliver = true;
++	goto out;
++malformed:
++	ac->write_pending = false;
++	ac->run_live = false;
++	ac->run_failed = true;
++out:
++	spin_unlock_irqrestore(&ac->lock, flags);
++	if (deliver)
++		q6asm_deliver_client_event(ac, ASM_CLIENT_EVENT_DATA_WRITE_DONE, h->token, r->payload);
++}
++#endif
++
+ static int32_t q6asm_stream_callback(struct apr_device *adev,
+ 				     struct apr_resp_pkt *data,
+ 				     int session_id)
+@@ -930,6 +1109,9 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
+ 		return 0;
+ 
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	if (ac->normal_media && hdr->opcode == APR_BASIC_RSP_RESULT &&
++	    flame_asm_normal_run_reply(ac, data))
++		goto done;
+ 	if (ac->media || (ac->normal_media && hdr->opcode == APR_BASIC_RSP_RESULT &&
+ 			  (hdr->token & BIT(31)))) {
+ 		flame_asm_response(ac, data);
+@@ -955,6 +1137,10 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
+ 			client_event = ASM_CLIENT_EVENT_CMD_FLUSH_DONE;
+ 			break;
+ 		case ASM_SESSION_CMD_RUN_V2:
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++			if (ac->normal_media)
++				goto done; /* only unique current protected RUN reply can start DATA */
++#endif
+ 			client_event = ASM_CLIENT_EVENT_CMD_RUN_DONE;
+ 			break;
+ 		case ASM_STREAM_CMD_CLOSE:
+@@ -995,6 +1181,12 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
+ 		goto done;
+ 
+ 	case ASM_DATA_EVENT_WRITE_DONE_V2:
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++		if (ac->normal_media) {
++			flame_asm_normal_write_reply(ac, data);
++			goto done;
++		}
++#endif
+ 		client_event = ASM_CLIENT_EVENT_DATA_WRITE_DONE;
+ 		if (ac->io_mode & ASM_SYNC_IO_MODE) {
+ 			phys_addr_t phys;
+@@ -1409,8 +1601,11 @@ int q6asm_flame_bind_normal_profile(struct audio_client *ac, struct device *dev,
+ 	    ac->normal_media || test_bit(ac->session, &a->quarantined) ||
+ 	    ac->port[0].buf || ac->port[1].buf)
+ 		ret = -EBUSY;
+-	else
++	else {
+ 		ac->normal_media = p;
++		ac->run_live = ac->run_failed = ac->run_pending = false;
++		ac->write_pending = false;
++	}
+ 	spin_unlock_irqrestore(&a->slock, flags);
+ 	mutex_unlock(&ac->cmd_lock);
+ 	return ret;
+@@ -1434,6 +1629,7 @@ void q6asm_flame_normal_quarantine(struct audio_client *ac)
+ 	if (!ac || !ac->normal_media)
+ 		return;
+ 	set_bit(ac->session, &ac->q6asm->quarantined);
++	flame_asm_normal_run_stop(ac);
+ 	q6asm_flame_normal_disable_callback(ac);
+ }
+ 
+@@ -1499,6 +1695,13 @@ static int __q6asm_run(struct audio_client *ac, uint32_t stream_id,
+ 	run->flags = flags;
+ 	run->time_lsw = lsw_ts;
+ 	run->time_msw = msw_ts;
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	if (ac->normal_media) {
++		rc = wait ? -EOPNOTSUPP : flame_asm_normal_run_send(ac, pkt);
++		kfree(pkt);
++		return rc;
++	}
++#endif
+ 	if (wait) {
+ 		rc = q6asm_ac_send_cmd_sync(ac, pkt);
+ 	} else {
+@@ -2051,6 +2254,9 @@ int q6asm_write_async(struct audio_client *ac, uint32_t stream_id, uint32_t len,
+ 	int pkt_size;
+ 	int rc = 0;
+ 	void *p;
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	u32 normal_token = 0;
++#endif
+ 
+ 	pkt_size = APR_HDR_SIZE + sizeof(*write);
+ 	p = kzalloc(pkt_size, GFP_ATOMIC);
+@@ -2062,6 +2268,15 @@ int q6asm_write_async(struct audio_client *ac, uint32_t stream_id, uint32_t len,
+ 
+ 	spin_lock_irqsave(&ac->lock, flags);
+ 	port = &ac->port[SNDRV_PCM_STREAM_PLAYBACK];
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	if (ac->normal_media && (!ac->run_live || ac->write_pending || !port->buf ||
++	    !port->mem_map_handle || port->dsp_buf >= port->num_periods ||
++	    !len || len != port->buf[port->dsp_buf].size)) {
++		spin_unlock_irqrestore(&ac->lock, flags);
++		kfree(pkt);
++		return -ESTALE;
++	}
++#endif
+ 	q6asm_add_hdr(ac, &pkt->hdr, pkt_size, false, stream_id);
+ 
+ 	ab = &port->buf[port->dsp_buf];
+@@ -2077,6 +2292,26 @@ int q6asm_write_async(struct audio_client *ac, uint32_t stream_id, uint32_t len,
+ 	    ac->port[SNDRV_PCM_STREAM_PLAYBACK].mem_map_handle;
+ 
+ 	write->flags = wflags;
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	if (ac->normal_media) {
++		s64 seq = atomic64_inc_return(&flame_asm_write_sequence);
++
++		if (seq <= 0 || seq >= BIT(28)) {
++			ac->run_live = false;
++			ac->run_failed = true;
++			spin_unlock_irqrestore(&ac->lock, flags);
++			kfree(pkt);
++			return -EOVERFLOW;
++		}
++		ac->write_token = normal_token = pkt->hdr.token = BIT(28) | (u32)seq;
++		ac->write_port = pkt->hdr.src_port;
++		ac->write_lsw = write->buf_addr_lsw;
++		ac->write_msw = write->buf_addr_msw;
++		ac->write_handle = write->mem_map_handle;
++		ac->write_pending = true;
++		ac->write_queued = false;
++	}
++#endif
+ 
+ 	port->dsp_buf++;
+ 
+@@ -2085,6 +2320,22 @@ int q6asm_write_async(struct audio_client *ac, uint32_t stream_id, uint32_t len,
+ 
+ 	spin_unlock_irqrestore(&ac->lock, flags);
+ 	rc = apr_send_pkt(ac->adev, pkt);
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	if (normal_token) {
++		spin_lock_irqsave(&ac->lock, flags);
++		if (ac->write_token != normal_token || !ac->write_pending || !ac->run_live) {
++			rc = -ESTALE;
++		} else if (rc != pkt_size) {
++			ac->write_pending = false;
++			ac->run_live = false;
++			ac->run_failed = true;
++			rc = rc < 0 ? rc : -EPROTO;
++		} else {
++			ac->write_queued = true;
++		}
++		spin_unlock_irqrestore(&ac->lock, flags);
++	}
++#endif
+ 	if (rc == pkt_size)
+ 		rc = 0;
+ 
+@@ -2137,10 +2388,20 @@ static int __q6asm_cmd(struct audio_client *ac, uint32_t stream_id, int cmd,
+ 		return -EINVAL;
+ 	}
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	if (ac->normal_media)
++		flame_asm_normal_run_stop(ac);
++#endif
+ 	if (wait)
+ 		rc = q6asm_ac_send_cmd_sync(ac, &pkt);
+-	else
+-		return apr_send_pkt(ac->adev, &pkt);
++	else {
++		rc = apr_send_pkt(ac->adev, &pkt);
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++		if (ac->normal_media)
++			return rc == pkt.hdr.pkt_size ? 0 : (rc < 0 ? rc : -EPROTO);
++#endif
++		return rc;
++	}
+ 
+ 	if (rc < 0)
+ 		return rc;
