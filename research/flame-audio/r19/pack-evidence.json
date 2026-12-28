@@ -1,0 +1,12 @@
+{
+  "source_files": 104,
+  "Image": "d74366f31ebb237d05c3ed129fbf3e1f54661941252fb0190fb541a536d0dbf2",
+  "ramdisk": "a443971b11c758ff10c6abff660d82165e8fbc74f3a3a223744b3f1e8cdaa0b1",
+  "DTB": "b030aa5aef718d7515178e6051bc97c98ef5789980c83ac06c949933442b6d40",
+  "1-loader.img": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc",
+  "2-ram.img": "8d501f1823265ac4ed1aec0735986ebf7d07da5dc859a8c3f4e5744fcc09a573",
+  "modules": 8,
+  "references": 420,
+  "release": "6.18.39-4k-g3dd93d5f1d92-dirty",
+  "QEMU": "fixture only"
+}

@@ -1,0 +1,5 @@
+PASS 195 actual V3 peer/token/queued+terminal/authority/unknown state cases; no device, DMA or transport.\nPASS 300 actual strict ADM callback cases (legacy+OEM, denial/duplicate/peer/token/ports/result).
+AFE+ASM OEM receive PASS: 327799 extracted production cases, no remote
+standby tests PASS: 92 production-function cases (hardware mocked, no remote)
+actual production machine/ASM clean-standby fault cases passed: 52
+actual normal media retained ownership / callback ordering assertions passed

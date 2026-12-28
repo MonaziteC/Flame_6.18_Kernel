@@ -1,0 +1,1173 @@
+diff --git a/sound/soc/qcom/flame-machine-binder.c b/sound/soc/qcom/flame-machine-binder.c
+--- a/sound/soc/qcom/flame-machine-binder.c
++++ b/sound/soc/qcom/flame-machine-binder.c
+@@ -431,7 +431,10 @@
+ 	int ret;
+ 
+ 	if (!b || !b->lock || !b->gate_bound || b->owner != o ||
+-	    !b->machine.epoch_bound || b->machine.guard_generation != generation)
++	    b->machine.guard_generation != generation ||
++	    (!b->machine.epoch_bound && (!b->machine.normal_retire_complete ||
++	     b->machine.normal_retire_pending ||
++	     b->machine.normal_retire_generation != generation)))
+ 		return -ESTALE;
+ 	lockdep_assert_held(b->lock);
+ 	ret = flame_audio_provider_pair_view_locked(b->pair, &view);
+diff --git a/sound/soc/qcom/flame-vi-machine.c b/sound/soc/qcom/flame-vi-machine.c
+--- a/sound/soc/qcom/flame-vi-machine.c
++++ b/sound/soc/qcom/flame-vi-machine.c
+@@ -117,8 +117,15 @@
+ 	return q6afe_flame_dai_muted_rx_group(rx, m, false, &m->muted_rx_cookie);
+ }
+ 
+-int qcom_flame_vi_machine_revoke_locked(struct qcom_flame_vi_machine *m,
+-					u64 guard_generation)
++static void flame_vi_clear_normal_retire(struct qcom_flame_vi_machine *m)
++{
++	m->normal_retire_pending = false;
++	m->normal_retire_complete = false;
++	m->normal_retire_generation = 0;
++}
++
++static int flame_vi_revoke_impl_locked(struct qcom_flame_vi_machine *m,
++				       u64 guard_generation)
+ {
+ 	int rx_error;
+ 
+@@ -148,6 +155,74 @@
+ 	return m->close_error;
+ }
+ 
++int qcom_flame_vi_machine_revoke_locked(struct qcom_flame_vi_machine *m,
++						u64 guard_generation)
++{
++	if (!m || !m->lock)
++		return -EINVAL;
++	lockdep_assert_held(m->lock);
++	/* Failed/SSR/suspend/owner loss may never establish a new generation.
++	 * A stale callback is not allowed to clear a later one. */
++	if (guard_generation && m->guard_generation == guard_generation)
++		flame_vi_clear_normal_retire(m);
++	return flame_vi_revoke_impl_locked(m, guard_generation);
++}
++
++/* Explicit normal last-user STOP, not a general revocation. The actual
++ * normal playback FE must already have closed its RX borrower. A failed
++ * initial setup, incomplete guard, or unretired media is never a clean
++ * standby (the actual ASM/ADM/DMA proof is independently in the owner). */
++static int flame_vi_normal_stop_locked(struct qcom_flame_vi_machine *m)
++{
++	u64 generation = m->guard_generation;
++	int ret;
++
++	lockdep_assert_held(m->lock);
++	if (!m->epoch_bound && m->normal_retire_pending && !m->close_error)
++		return 0;
++	if (!m->epoch_bound || m->close_error || m->normal_rx_open ||
++	    m->normal_rx_substream || !m->tx_open || !m->muted_rx_cookie ||
++	    !m->muted_rx_start_attempted || flame_vi_epoch_check(m, true) ||
++	    flame_cirrus_guard_playback_check(m->guard, generation))
++		return qcom_flame_vi_machine_revoke_locked(m, generation);
++	flame_vi_clear_normal_retire(m);
++	ret = flame_vi_revoke_impl_locked(m, generation);
++	if (!ret) {
++		m->normal_retire_pending = true;
++		m->normal_retire_generation = generation;
++	}
++	return ret;
++}
++
++int qcom_flame_vi_machine_retired_locked(struct qcom_flame_vi_machine *m,
++					u64 generation)
++{
++	struct snd_soc_dai *rx, *tx;
++
++	if (!m || !m->lock)
++		return -EINVAL;
++	lockdep_assert_held(m->lock);
++	if (!generation || !m->normal_retire_complete || m->normal_retire_pending ||
++	    m->normal_retire_generation != generation || m->guard_generation != generation ||
++	    !m->graph_ready || m->epoch_bound || m->close_error || m->tx_open ||
++	    m->normal_rx_open || m->normal_rx_substream || m->muted_rx_cookie ||
++	    m->muted_rx_start_attempted || !m->guard || m->guard->live ||
++	    m->guard->generation != generation || !m->afe || !m->core ||
++	    !m->confirm_muted_locked || !m->rx || !m->tx)
++		return -ESTALE;
++	rx = snd_soc_rtd_to_cpu(m->rx, 0);
++	tx = snd_soc_rtd_to_cpu(m->tx, 0);
++	if (!q6afe_tdm_dai_matches_apr(rx, m->afe) ||
++	    !q6afe_tdm_dai_matches_apr(tx, m->afe) ||
++	    !q6afe_tdm_dai_is_quiescent(rx) || !q6afe_tdm_dai_is_quiescent(tx) ||
++	    !q6afe_flame_dai_group_idle(rx) || !q6afe_flame_dai_group_idle(tx) ||
++	    q6afe_flame_dai_normal_rx_borrowed(rx, m))
++		return -EBUSY;
++	/* Actual same physical pair, real fault check and closed register
++	 * readback; no output enable or DSP command. */
++	return m->confirm_muted_locked(m->owner, generation);
++}
++
+ int qcom_flame_vi_machine_bind_locked(struct qcom_flame_vi_machine *m,
+ 		struct flame_afe_lease_session *afe_lease,
+ 		struct flame_fixed_global_lease *global_lease,
+@@ -199,6 +274,7 @@
+ 	m->service_epoch = service_epoch;
+ 	m->dsp_epoch = dsp_epoch;
+ 	m->guard_generation = guard_generation;
++	flame_vi_clear_normal_retire(m);
+ 	m->epoch_bound = true;
+ 	return 0;
+ }
+@@ -378,6 +454,10 @@
+ 		rc = m->tdm_ops->hw_free(s);
+ 		if (!ret)
+ 			ret = rc;
++	}
++	if (ret && m->normal_retire_pending) {
++		flame_vi_clear_normal_retire(m);
++		m->close_error = ret < 0 ? ret : -EPROTO;
+ 	}
+ 	mutex_unlock(m->lock);
+ 	return ret;
+@@ -403,8 +483,23 @@
+ 		/* The real CPU DAI shutdown ran earlier. Actual owner requires
+ 		 * matched STOP/QUIESCENT plus known ACKed SET before retiring. */
+ 		if (!m->close_error) {
+-			flame_audio_owner_port_quiescent_locked(m->owner, FLAME_AFE_COMMON_TX);
+-			flame_audio_owner_port_quiescent_locked(m->owner, FLAME_AFE_COMMON_RX);
++			int tx_ret, rx_ret, ret;
++
++			tx_ret = flame_audio_owner_port_quiescent_locked(m->owner, FLAME_AFE_COMMON_TX);
++			rx_ret = flame_audio_owner_port_quiescent_locked(m->owner, FLAME_AFE_COMMON_RX);
++			if (m->normal_retire_pending) {
++				m->normal_retire_pending = false;
++				ret = tx_ret ?: rx_ret;
++				if (!ret) {
++					m->normal_retire_complete = true;
++					ret = flame_audio_owner_clean_standby_locked(m->owner,
++								m->normal_retire_generation);
++				}
++				if (ret) {
++					flame_vi_clear_normal_retire(m);
++					m->close_error = ret;
++				}
++			}
+ 		}
+ 	}
+ 	mutex_unlock(m->lock);
+@@ -525,6 +620,8 @@
+ 		ret = -ESTALE;
+ 	else
+ 		ret = m->close_output_locked(m->owner, m->guard_generation);
++	if (ret)
++		m->close_error = ret < 0 ? ret : -EPROTO;
+ 	/* Never STOP or release the machine's own protected group here. */
+ 	mutex_unlock(m->lock);
+ 	return ret;
+@@ -690,10 +787,15 @@
+ 		/* Never mark physical feedback or permit speaker output here. */
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
++		/* POST FE ordering: close/mute before actual BE stop; only a
++		 * known normal last-user STOP can later retire this generation. */
++		if (m->epoch_bound || m->close_error || m->normal_retire_pending)
++			ret = flame_vi_normal_stop_locked(m);
++		break;
+ 	case SNDRV_PCM_TRIGGER_SUSPEND:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+-		/* POST FE ordering: revoke/mute before BE trigger-stop. */
+-		if (m->epoch_bound || m->close_error)
++		if (m->epoch_bound || m->close_error || m->normal_retire_pending ||
++		    m->normal_retire_complete)
+ 			ret = qcom_flame_vi_machine_revoke_locked(m, m->guard_generation);
+ 		break;
+ 	default:
+diff --git a/sound/soc/qcom/flame-vi-machine.h b/sound/soc/qcom/flame-vi-machine.h
+--- a/sound/soc/qcom/flame-vi-machine.h
++++ b/sound/soc/qcom/flame-vi-machine.h
+@@ -52,6 +52,11 @@
+ 	struct flame_core_global_ack global_ticket;
+ 	u64 service_epoch, dsp_epoch, guard_generation;
+ 	bool epoch_bound;
++	/* A normal last-user STOP is distinct from every error/SSR revoke.
++	 * Only real TX shutdown, both owner port retirements and closed
++	 * physical readback may promote this old generation to complete. */
++	bool normal_retire_pending, normal_retire_complete;
++	u64 normal_retire_generation;
+ 	int close_error;
+ };
+ 
+@@ -76,6 +81,10 @@
+  * No new epoch may bind until normal output-close succeeds and TX is closed.
+  */
+ int qcom_flame_vi_machine_revoke_locked(struct qcom_flame_vi_machine *m,
++						u64 guard_generation);
++/* Only a retained clean normal standby marker, all actual ports retired,
++ * same old generation, and both physical amps closed may return success. */
++int qcom_flame_vi_machine_retired_locked(struct qcom_flame_vi_machine *m,
+ 					u64 guard_generation);
+ /* Real AFE DAI prepare holds this same retained owner mutex through the
+  * actual topology/common/START transaction. NULL denotes an ordinary
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-owner.c b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -144,6 +144,14 @@
+ 	struct pid *producer_tgid;
+ 	struct flame_owner_media media[2]; /* primary and deep */
+ 	struct dma_buf *media_buf[3]; /* ADM11 #0,#1; ASM15 #0 */
++	/* Actual normal FE claim, not PCM userspace flags: its one exact
++	 * runtime is held until correlated DSP and callback retirement.
++	 */
++	struct snd_pcm_substream *media_runtime;
++	int media_fedai;
++	u64 media_guard_generation;
++	struct flame_core_global_ack media_ticket;
++	bool media_retired, clean_standby;
+ 	bool accepting;
+ };
+ 
+@@ -155,6 +163,33 @@
+ 	       s->producer_tgid && s->producer_cred == current_cred() &&
+ 	       s->producer_tgid == task_tgid(current) &&
+ 	       !flame_audio_cal_normal_cred(current_cred());
++}
++
++/* Compare the complete ordinary typed CORE proof. Never substitute the
++ * separate kernel-factory authority or infer remote safety from a local
++ * current PCM pointer. Padding is not identity.
++ */
++static bool flame_owner_media_ticket_equal(const struct flame_core_global_ack *a,
++					   const struct flame_core_global_ack *b)
++{
++	return a && b && a->kind == FLAME_CORE_ACK_HAL_V3 &&
++	       b->kind == a->kind && a->core == b->core && a->afe == b->afe &&
++	       a->router == b->router && a->transaction == b->transaction &&
++	       a->v3.id.authority == FL_V3_AUTH_HAL_TYPE39 &&
++	       b->v3.id.authority == a->v3.id.authority &&
++	       a->v3.id.core == b->v3.id.core && a->v3.id.afe == b->v3.id.afe &&
++	       a->v3.id.source_owner == b->v3.id.source_owner &&
++	       a->v3.id.dma_owner == b->v3.id.dma_owner &&
++	       a->v3.id.owner_epoch == b->v3.id.owner_epoch &&
++	       a->v3.id.binding_epoch == b->v3.id.binding_epoch &&
++	       a->v3.id.dsp_generation == b->v3.id.dsp_generation &&
++	       a->v3.map_token == b->v3.map_token &&
++	       a->v3.register_token == b->v3.register_token &&
++	       a->v3.unmap_token == b->v3.unmap_token &&
++	       a->v3.variant == FLAME_TOPOLOGY_INSTANCE_V3 &&
++	       a->v3.variant == b->v3.variant &&
++	       a->v3.bytes == FLAME_GLOBAL_V3_FIXED_BYTES && a->v3.bytes == b->v3.bytes &&
++	       a->v3.coverage == FL_V3_COVERAGE && a->v3.coverage == b->v3.coverage;
+ }
+ 
+ static void flame_owner_forget_sources_locked(struct flame_audio_owner *o,
+@@ -205,6 +240,118 @@
+ 		return -ESTALE;
+ 	return 0;
+ }
++static int flame_owner_current_media_ticket_locked(struct flame_audio_owner *o,
++						struct flame_audio_owner_session *s,
++						const struct flame_core_global_ack *ticket)
++{
++	struct flame_audio_provider_view view;
++	struct flame_core_global_ack live;
++	int ret;
++
++	lockdep_assert_held(o->lock);
++	ret = flame_owner_view_locked(o, s, &view);
++	if (!ret)
++		ret = flame_fixed_global_ticket(&s->global, o, s->session_epoch,
++						 view.core, view.afe, &live);
++	if (!ret && (!flame_owner_media_ticket_equal(&live, ticket) ||
++		     live.v3.id.source_owner != &s->global ||
++		     live.v3.id.dma_owner != o->cal_dma ||
++		     live.v3.id.owner_epoch != s->session_epoch ||
++		     live.v3.id.binding_epoch != view.binding_epoch))
++		ret = -ESTALE;
++	return ret;
++}
++
++static bool flame_owner_media_runtime_matches(struct flame_audio_owner *o,
++						struct snd_pcm_substream *runtime, int fedai)
++{
++	struct snd_soc_pcm_runtime *rtd;
++
++	if (!runtime || runtime->stream != SNDRV_PCM_STREAM_PLAYBACK ||
++	    !runtime->pcm ||
++	    (fedai != MSM_FRONTEND_DAI_MULTIMEDIA5 && fedai != MSM_FRONTEND_DAI_MULTIMEDIA1))
++		return false;
++	rtd = snd_soc_substream_to_rtd(runtime);
++	return rtd && rtd->card == o->card && rtd->pcm == runtime->pcm &&
++	       rtd->dai_link && rtd->dai_link->id == fedai;
++}
++
++int flame_audio_owner_media_claim_locked(struct flame_audio_owner *o,
++					 struct snd_pcm_substream *runtime, int fedai,
++					 const struct flame_core_global_ack *ticket)
++{
++	struct flame_audio_owner_session *s;
++	int ret;
++
++	if (!o || !o->lock || !runtime || !ticket)
++		return -EINVAL;
++	lockdep_assert_held(o->lock);
++	if (!flame_owner_media_runtime_matches(o, runtime, fedai))
++		return -EXDEV;
++	s = o->session;
++	if (!s || s->media_runtime || s->clean_standby || o->output_fault || o->amp_fault)
++		return -EBUSY;
++	ret = flame_owner_current_media_ticket_locked(o, s, ticket);
++	if (!ret)
++		ret = flame_cirrus_guard_playback_check(&s->guard, s->guard_generation);
++	if (ret)
++		return ret;
++	s->media_runtime = runtime;
++	s->media_fedai = fedai;
++	s->media_guard_generation = s->guard_generation;
++	s->media_ticket = *ticket;
++	s->media_retired = false;
++	return 0;
++}
++
++static int flame_owner_media_end_locked(struct flame_audio_owner *o,
++					 struct snd_pcm_substream *runtime, int fedai,
++					 const struct flame_core_global_ack *ticket,
++					 bool retired)
++{
++	struct flame_audio_owner_session *s;
++	int ret;
++
++	if (!o || !o->lock || !runtime || !ticket)
++		return -EINVAL;
++	lockdep_assert_held(o->lock);
++	if (!flame_owner_media_runtime_matches(o, runtime, fedai))
++		return -EXDEV;
++	s = o->session;
++	if (!s || s->media_runtime != runtime || s->media_fedai != fedai ||
++	    s->media_guard_generation != s->guard_generation ||
++	    !flame_owner_media_ticket_equal(&s->media_ticket, ticket))
++		return -ESTALE;
++	ret = flame_owner_current_media_ticket_locked(o, s, ticket);
++	if (ret)
++		return ret;
++	/* A true local abort never supplies a retired DSP transport proof.
++	 * Fault recovery cannot turn known resource close into a new guard.
++	 */
++	if (retired && (o->output_fault || o->amp_fault ||
++			flame_cirrus_guard_playback_check(&s->guard, s->guard_generation)))
++		return -ESTALE;
++	s->media_runtime = NULL;
++	s->media_fedai = -1;
++	s->media_retired = retired;
++	memset(&s->media_ticket, 0, sizeof(s->media_ticket));
++	return 0;
++}
++
++int flame_audio_owner_media_abort_unsent_locked(struct flame_audio_owner *o,
++					 struct snd_pcm_substream *runtime, int fedai,
++					 const struct flame_core_global_ack *ticket)
++{
++	return flame_owner_media_end_locked(o, runtime, fedai, ticket, false);
++}
++
++int flame_audio_owner_media_retire_locked(struct flame_audio_owner *o,
++					 struct snd_pcm_substream *runtime, int fedai,
++					 const struct flame_core_global_ack *ticket)
++{
++	return flame_owner_media_end_locked(o, runtime, fedai, ticket, true);
++}
++
+ static struct snd_soc_dai *flame_owner_dai_locked(struct flame_audio_owner *o, int i)
+ {
+ 	struct snd_soc_pcm_runtime *rtd;
+@@ -1031,6 +1178,10 @@
+ }
+ #endif
+ 
++static int flame_owner_playback_epoch_locked(struct flame_audio_owner *o,
++					     struct flame_audio_owner_session *s,
++					     struct snd_soc_card *card);
++
+ static int flame_owner_set_media(void *ctx, void *session,
+ 				 const struct flame_media_cal_desc *d,
+ 				 const struct flame_audio_cal_registration *reg)
+@@ -1039,6 +1190,7 @@
+ 	struct flame_audio_owner *o = ctx;
+ 	struct flame_audio_owner_session *s = session;
+ 	struct flame_audio_provider_view v;
++	struct snd_soc_card *card;
+ 	struct flame_core_global_ack global;
+ 	struct flame_owner_media *m;
+ 	struct fm_profile *profile;
+@@ -1053,10 +1205,15 @@
+ 	mode = d->app_type == 69936 ? 0 : (d->app_type == 69940 ? 1 : -1);
+ 	if (mode < 0)
+ 		return -EOPNOTSUPP;
++	lockdep_assert_held(&o->endpoint.lock);
++	card = READ_ONCE(o->card);
++	if (!card)
++		return -ENODEV;
++	snd_soc_dpcm_mutex_lock(card);
+ 	mutex_lock(o->lock);
+ 	ret = flame_owner_view_locked(o, s, &v);
+-	if (!ret && !flame_owner_same_hal_locked(o, s))
+-		ret = -EACCES;
++	if (!ret)
++		ret = flame_owner_playback_epoch_locked(o, s, card);
+ 	if (!ret)
+ 		ret = flame_fixed_global_ticket(&s->global, o, s->session_epoch, v.core, v.afe, &global);
+ 	if (ret)
+@@ -1119,6 +1276,7 @@
+ 	}
+ out:
+ 	mutex_unlock(o->lock);
++	snd_soc_dpcm_mutex_unlock(card);
+ 	return ret;
+ #else
+ 	return -EOPNOTSUPP;
+@@ -1131,30 +1289,41 @@
+ 	struct flame_audio_owner *o = ctx;
+ 	struct flame_audio_owner_session *s = session;
+ 	struct flame_audio_provider_view v;
++	struct snd_soc_card *card;
+ 	struct flame_core_global_ack ticket;
+ 	struct flame_afe_inline_snapshot *snapshot = NULL;
+ 	const u8 *data;
+ 	size_t bytes;
+ 	bool instance_id;
+ 	int i, ret;
++	lockdep_assert_held(&o->endpoint.lock);
++	card = READ_ONCE(o->card);
++	if (!card)
++		return -ENODEV;
++	snd_soc_dpcm_mutex_lock(card);
+ 	mutex_lock(o->lock);
+ 	ret = flame_owner_view_locked(o, s, &v);
+ 	if (ret)
+ 		goto out;
+-	if (!flame_owner_same_hal_locked(o, s)) {
+-		ret = -EACCES;
+-		goto out;
+-	}
+ 	i = flame_owner_index(r->type);
+ 	if (i < 0) {
+ 		ret = i;
+ 		goto out;
+ 	}
++	if (r->kind != FLAME_CAL_MAPPED_DATA || r->dma_buf_fd != -1 ||
++	    r->buffer_number || r->payload_bytes <= 0 || r->sample_rate != 48000 ||
++	    r->path != i || r->acdb_id != (i ? 512 : 513)) {
++		ret = -EINVAL;
++		goto out;
++	}
+ 	if (s->route[i].snapshot || reg->object != s->afe.slot[i].buffer ||
+ 	    reg->number != s->afe.slot[i].number || reg->session_epoch != s->session_epoch) {
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
++	ret = flame_owner_playback_epoch_locked(o, s, card);
++	if (ret)
++		goto out;
+ 	ret = flame_fixed_global_ticket(&s->global, o, s->session_epoch, v.core, v.afe, &ticket);
+ 	if (ret)
+ 		goto out;
+@@ -1188,6 +1357,7 @@
+ 	if (snapshot)
+ 		flame_afe_inline_release(snapshot);
+ 	mutex_unlock(o->lock);
++	snd_soc_dpcm_mutex_unlock(card);
+ 	/* Stock SET stores normal data before pcm_open; caching is not ACK. */
+ 	return ret;
+ }
+@@ -1196,16 +1366,18 @@
+ 	struct flame_audio_owner *o = ctx;
+ 	struct flame_audio_owner_session *s = session;
+ 	struct flame_audio_provider_view v;
++	struct snd_soc_card *card;
+ 	struct flame_core_global_ack ticket;
+ 	int i, ret;
++	lockdep_assert_held(&o->endpoint.lock);
++	card = READ_ONCE(o->card);
++	if (!card)
++		return -ENODEV;
++	snd_soc_dpcm_mutex_lock(card);
+ 	mutex_lock(o->lock);
+ 	ret = flame_owner_view_locked(o, s, &v);
+ 	if (ret)
+ 		goto out;
+-	if (!flame_owner_same_hal_locked(o, s)) {
+-		ret = -EACCES;
+-		goto out;
+-	}
+ 	if (r->type != FLAME_AFE_TOPOLOGY || r->kind != FLAME_CAL_TOPOLOGY_METADATA ||
+ 	    r->payload_bytes || r->dma_buf_fd != -1 || r->sample_rate != 48000 ||
+ 	    !((r->path == 0 && r->acdb_id == 513 && r->topology == 0x10000ccc) ||
+@@ -1213,6 +1385,9 @@
+ 		ret = -EINVAL;
+ 		goto out;
+ 	}
++	ret = flame_owner_playback_epoch_locked(o, s, card);
++	if (ret)
++		goto out;
+ 	i = r->path;
+ 	if (s->afe.slot[i].attempted) {
+ 		ret = -EBUSY;
+@@ -1225,6 +1400,7 @@
+ 	}
+ out:
+ 	mutex_unlock(o->lock);
++	snd_soc_dpcm_mutex_unlock(card);
+ 	return ret;
+ }
+ int flame_audio_owner_apply_port_locked(struct flame_audio_owner *o, enum flame_cal_type type)
+@@ -1325,6 +1501,162 @@
+ 	}
+ 	return flame_owner_abort_cached_locked(s, i);
+ }
++/* Normal standby is distinct from revocation/error. The live global
++ * topology remains backed by the same HAL owner and completed V3
++ * transaction. Every actual local playback/AFE transaction must have
++ * retired before any guard or calibration-format epoch can be renewed.
++ */
++static int flame_owner_standby_quiescent_locked(struct flame_audio_owner *o,
++						struct flame_audio_owner_session *s,
++						u64 generation)
++{
++	struct flame_audio_provider_view view;
++	struct flame_core_global_ack ticket;
++	struct qcom_flame_vi_machine *m = o->machine;
++	int ret, i;
++
++	lockdep_assert_held(o->lock);
++	if (!s || !generation || s->guard.live ||
++	    s->guard_generation != generation || s->guard.generation != generation ||
++	    o->last_guard_epoch != generation || o->output_fault || o->amp_fault ||
++	    s->media_runtime || !s->media_retired ||
++	    s->media_guard_generation != generation)
++		return -ESTALE;
++	ret = flame_owner_view_locked(o, s, &view);
++	if (ret)
++		return ret;
++	if (!m || !m->graph_ready || m->guard != &s->guard ||
++	    m->afe_lease != &s->afe || m->global_lease != &s->global ||
++	    m->owner != o || m->card != o->card || m->lock != o->lock ||
++	    m->core != view.core || m->afe != view.afe ||
++	    m->service_epoch != s->session_epoch || m->dsp_epoch != s->dsp_epoch ||
++	    m->guard_generation != generation || m->epoch_bound || m->close_error ||
++	    m->tx_open || m->normal_rx_open || m->normal_rx_substream ||
++	    m->muted_rx_cookie || m->muted_rx_start_attempted)
++		return -EBUSY;
++	ret = flame_fixed_global_ticket(&s->global, o, s->session_epoch,
++					 view.core, view.afe, &ticket);
++	if (ret || !flame_owner_media_ticket_equal(&ticket, &m->global_ticket) ||
++	    ticket.v3.id.source_owner != &s->global ||
++	    ticket.v3.id.dma_owner != o->cal_dma ||
++	    ticket.v3.id.owner_epoch != s->session_epoch ||
++	    ticket.v3.id.binding_epoch != view.binding_epoch)
++		return ret ?: -ESTALE;
++	for (i = 0; i < FLAME_CIRRUS_PORTS; i++)
++		if (s->route[i].snapshot || s->route[i].topology_common_acked ||
++		    s->afe.slot[i].in_use || s->afe.slot[i].attempted ||
++		    !q6afe_tdm_dai_matches_apr(flame_owner_dai_locked(o, i), view.afe) ||
++		    !q6afe_tdm_dai_is_quiescent(flame_owner_dai_locked(o, i)) ||
++		    !q6afe_flame_dai_group_idle(flame_owner_dai_locked(o, i)))
++			return -EBUSY;
++	if (!s->format.state || s->format.state != o->format_state ||
++	    !s->format.requested || !s->format.attempted ||
++	    s->afe.format != &s->format)
++		return -ESTALE;
++	ret = flame_afe_lease_check_epoch(&s->afe, o, s->session_epoch,
++					 s->dsp_epoch);
++	if (ret)
++		return ret;
++	/* This real machine helper requires its exact clean STOP retirement
++	 * marker AND current physical muted readbacks. It does not enable
++	 * either amplifier or assume a released cookie is sufficient proof.
++	 */
++	return qcom_flame_vi_machine_retired_locked(m, generation);
++}
++
++int flame_audio_owner_clean_standby_locked(struct flame_audio_owner *o,
++					   u64 generation)
++{
++	struct flame_audio_owner_session *s;
++	int ret;
++
++	if (!o || !o->lock)
++		return -EINVAL;
++	lockdep_assert_held(o->lock);
++	s = o->session;
++	if (!s || s->clean_standby)
++		return -ESTALE;
++	ret = flame_owner_standby_quiescent_locked(o, s, generation);
++	if (!ret) {
++		s->clean_standby = true;
++		dev_info(o->card->dev,
++			 "Flame normal clean standby retired generation=%llu\n", generation);
++	}
++	return ret;
++}
++
++/* Called from actual next normal calibration SET, under endpoint -> DPCM
++ * -> retained owner lock. Do not admit an old stale completion as a new
++ * playback. Never rerun common CORE registration; the same authoritative
++ * typed session must still pass its existing real terminal V3 proof.
++ */
++static int flame_owner_playback_epoch_locked(struct flame_audio_owner *o,
++					     struct flame_audio_owner_session *s,
++					     struct snd_soc_card *card)
++{
++	int ret, i;
++
++	lockdep_assert_held(o->lock);
++	snd_soc_dpcm_mutex_assert_held(card);
++	if (!flame_owner_same_hal_locked(o, s) || o->card != card ||
++	    o->output_fault || o->amp_fault)
++		return -EACCES;
++	if (s->guard.live)
++		return !s->clean_standby ?
++			flame_cirrus_guard_check(&s->guard, s->guard_generation) : -ESTALE;
++	if (!s->clean_standby)
++		return -ESTALE;
++	/* The previous PCM close callback may have returned before ASoC
++	 * decrements its active component count. No new format until both
++	 * software lifetime AND actual remote terminal proof are quiet.
++	 */
++	if (q6afe_instance_id_pcm_active(card))
++		return -EAGAIN;
++	ret = flame_owner_standby_quiescent_locked(o, s, s->guard_generation);
++	if (ret)
++		return ret;
++	if (s->guard_generation == U64_MAX || o->last_dsp_epoch == U64_MAX)
++		return -EOVERFLOW;
++	/* A partial epoch transition is never retry permission. No remote
++	 * request happens below; fail closed if invariants cannot retire the
++	 * previous format lease in its actual known-quiescent state.
++	 */
++	s->clean_standby = false;
++	ret = flame_afe_lease_end_format_quiescent(&s->afe, o, s->session_epoch,
++						 s->dsp_epoch);
++	if (!ret)
++		ret = q6afe_instance_id_end_quiescent(&s->format);
++	if (ret) {
++		s->accepting = false;
++		return ret;
++	}
++	/* Discard all per-activation evidence. Original ordinary typed
++	 * registrations and the immutable global ACK remain, but fresh
++	 * authentic media/AFE SET, ioctl222, factory configs and real
++	 * protection/feedback ACKs must establish the new generation.
++	 */
++	flame_owner_forget_sources_locked(o, s);
++	for (i = 0; i < FLAME_CIRRUS_PORTS; i++) {
++		flame_cirrus_config_release(&s->factory[i]);
++		memset(&s->route[i], 0, sizeof(s->route[i]));
++	}
++	s->cirrus_attempted = false;
++	s->media_retired = false;
++	s->media_guard_generation = 0;
++	s->dsp_epoch = 0;
++	o->cirrus_port_selected = false;
++	o->cirrus_enable_requested = false;
++	ret = flame_cirrus_guard_begin(&s->guard, &s->guard_generation);
++	if (ret) {
++		s->accepting = false;
++		return ret;
++	}
++	o->last_guard_epoch = s->guard_generation;
++	dev_info(card->dev, "Flame normal clean standby new generation=%llu\n",
++		 s->guard_generation);
++	return 0;
++}
++
+ static int flame_owner_deallocate(void *ctx, void *session, const struct flame_audio_cal_request *r)
+ {
+ 	struct flame_audio_owner *o = ctx;
+@@ -1396,7 +1728,8 @@
+ 	ret = flame_owner_close_output_locked(o, s);
+ 	if (ret)
+ 		goto out;
+-	if (o->machine->tx_open || o->machine->muted_rx_cookie || o->machine->close_error) {
++	if (s->media_runtime || o->machine->tx_open || o->machine->muted_rx_cookie ||
++	    o->machine->close_error) {
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-owner.h b/sound/soc/qcom/qdsp6/flame-audio-owner.h
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.h
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.h
+@@ -11,6 +11,7 @@
+ struct flame_audio_owner_session;
+ struct flame_core_cal_dma;
+ struct fm_profile;
++struct snd_pcm_substream;
+ 
+ /* Private actual machine owner. The real machine creates and owns pair,
+  * actual format control state, verified calibration source and output gate.
+@@ -125,6 +126,27 @@
+  */
+ int flame_audio_owner_apply_port_locked(struct flame_audio_owner *o, enum flame_cal_type type);
+ int flame_audio_owner_port_quiescent_locked(struct flame_audio_owner *o, enum flame_cal_type type);
++/* Actual protected FE owner only, under the same pair lock. Claim before
++ * local profile bind and any DSP command. Abort only before a command
++ * could be sent. Retire only after matched ASM CLOSE, PCM UNMAP, ADM
++ * CLOSE and callback/profile retirement; an uncertain path retains its
++ * runtime and must never claim clean standby.
++ */
++int flame_audio_owner_media_claim_locked(struct flame_audio_owner *o,
++					 struct snd_pcm_substream *substream, int fedai,
++					 const struct flame_core_global_ack *ticket);
++int flame_audio_owner_media_abort_unsent_locked(struct flame_audio_owner *o,
++					 struct snd_pcm_substream *substream, int fedai,
++					 const struct flame_core_global_ack *ticket);
++int flame_audio_owner_media_retire_locked(struct flame_audio_owner *o,
++					 struct snd_pcm_substream *substream, int fedai,
++					 const struct flame_core_global_ack *ticket);
++/* Real machine only after a normal PCM42 STOP and actual complete AFE/
++ * amp retirement. Marking standby does not renew a guard or send to DSP.
++ */
++int flame_audio_owner_clean_standby_locked(struct flame_audio_owner *o,
++					   u64 guard_generation);
++
+ /* Called after endpoint admission has been synchronously stopped and actual
+  * output has been closed by the real machine while its data still live.
+  * Disconnect does NOT grant any uncertain transaction or resource release.
+diff --git a/sound/soc/qcom/qdsp6/flame-avcs-v3-transaction.c b/sound/soc/qcom/qdsp6/flame-avcs-v3-transaction.c
+--- a/sound/soc/qcom/qdsp6/flame-avcs-v3-transaction.c
++++ b/sound/soc/qcom/qdsp6/flame-avcs-v3-transaction.c
+@@ -7,6 +7,7 @@
+  */
+ #include <linux/atomic.h>
+ #include <linux/errno.h>
++#include <linux/moduleparam.h>
+ #include <linux/string.h>
+ #include <linux/unaligned.h>
+ #include "flame-avcs-v3-transaction.h"
+@@ -199,6 +200,17 @@
+ 	t->queued = true;
+ 	return fl_v3_advance(t, step);
+ }
++
++/* Identifies this reviewed reply ABI without contacting the DSP. This is
++ * not a transaction acknowledgement, and has no writable parameter. */
++static int fl_v3_wire_abi_get(char *buf, const struct kernel_param *kp)
++{
++	return sprintf(buf, "oem-v1/32;core=36/4,40/8;adm=40/8\n");
++}
++static const struct kernel_param_ops fl_v3_wire_abi_ops = {
++	.get = fl_v3_wire_abi_get,
++};
++module_param_cb(reply_wire_abi, &fl_v3_wire_abi_ops, NULL, 0444);
+ 
+ static bool fl_v3_peer(const struct apr_hdr *h)
+ {
+@@ -236,11 +248,21 @@
+ 		return 0;
+ 	if ((h->opcode == FL_V3_MAP_REPLY && step == FL_V3_MAP) ||
+ 	    h->opcode == APR_BASIC_RSP_RESULT) {
+-		if (data->payload_size < 0 ||
+-		    APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) != sizeof(*h) ||
+-		    APR_HDR_FIELD_VER(h->hdr_field) > APR_PKT_VER + 1 ||
+-		    (unsigned int)data->payload_size + sizeof(*h) != h->pkt_size)
++		/* OEM SM8150 APR alloc-ext/END_COMMAND emits type-1, v1,
++		 * eight header words. The APR router has already skipped the
++		 * extension. Only the independently verified MAP handle and
++		 * BASIC result shapes are accepted; no generic header widening. */
++		if (h->hdr_field == 0x0181) {
++			unsigned int body = h->opcode == FL_V3_MAP_REPLY ? 4 : 8;
++
++			if (data->payload_size != (int)body || h->pkt_size != 32 + body)
++				return fl_v3_unknown(t, -EPROTO);
++		} else if (data->payload_size < 0 ||
++			   APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) != sizeof(*h) ||
++			   APR_HDR_FIELD_VER(h->hdr_field) > APR_PKT_VER + 1 ||
++			   (unsigned int)data->payload_size + sizeof(*h) != h->pkt_size) {
+ 			return fl_v3_unknown(t, -EPROTO);
++		}
+ 	}
+ 	if (h->opcode == FL_V3_MAP_REPLY && step == FL_V3_MAP) {
+ 		if (!data->payload || data->payload_size != (int)sizeof(u32))
+diff --git a/sound/soc/qcom/qdsp6/q6adm.c b/sound/soc/qcom/qdsp6/q6adm.c
+--- a/sound/soc/qcom/qdsp6/q6adm.c
++++ b/sound/soc/qcom/qdsp6/q6adm.c
+@@ -319,9 +319,17 @@
+ 		if (hdr->src_port != adm->dst || hdr->dest_port != adm->src ||
+ 		    (type != APR_MSG_TYPE_EVENT && type != APR_MSG_TYPE_CMD_RSP))
+ 			goto out;
+-		if (data->payload_size < 0 || APR_HDR_FIELD_SIZE_BYTES(hdr->hdr_field) != sizeof(*hdr) ||
+-		    (unsigned int)data->payload_size + sizeof(*hdr) != hdr->pkt_size)
++		/* The OEM ADM OPEN_V5 producer and APR END_COMMAND use the
++		 * same v1/8-word, CMD_RSP allocator. Both actual result bodies
++		 * are eight bytes. Preserve the existing 20-byte path and all
++		 * pending command, reversed peer/port and COPP-id checks. */
++		if (hdr->hdr_field == 0x0181) {
++			if (data->payload_size != 8 || hdr->pkt_size != 40)
++				goto malformed;
++		} else if (data->payload_size < 0 || APR_HDR_FIELD_SIZE_BYTES(hdr->hdr_field) != sizeof(*hdr) ||
++			   (unsigned int)data->payload_size + sizeof(*hdr) != hdr->pkt_size) {
+ 			goto malformed;
++		}
+ 	}
+ 	if (hdr->opcode == APR_BASIC_RSP_RESULT) {
+ 		if (!data->payload || data->payload_size < (int)sizeof(result) ||
+diff --git a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -1125,7 +1125,59 @@
+  */
+ static atomic64_t q6afe_sync_sequence = ATOMIC64_INIT(0);
+ 
++/* The original Flame ADSP's common APR_END_COMMAND producer emits
++ * type CMD_RSP, wire version 1 with eight 32-bit header words and an
++ * exact two-word original-opcode/status payload. The router already
++ * validated the real packet and separated the extended header.
++ * Keep the established v0 base-header ABI; only this exact private
++ * terminal AFE BASIC response may use the OEM header.
++ */
++static bool flame_afe_basic_reply_shape(const struct apr_resp_pkt *r)
++{
++	const struct apr_hdr *h = &r->hdr;
++	const size_t bytes = sizeof(struct aprv2_ibasic_rsp_result_t);
++
++	if (!r->payload || r->payload_size != bytes)
++		return false;
++	if (APR_HDR_FIELD_VER(h->hdr_field) == APR_PKT_VER &&
++	    APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) == APR_HDR_SIZE)
++		return h->pkt_size == APR_HDR_SIZE + bytes;
++	return h->opcode == APR_BASIC_RSP_RESULT &&
++	       h->hdr_field == APR_HDR_FIELD(APR_MSG_TYPE_CMD_RSP, 8, 1) &&
++	       h->pkt_size == 32 + bytes;
++}
++
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++/* For this fixed in-band OEM GET V2 request only:
++ * payload_size=12-byte param_hdr_v1 + 384 bytes; the firmware's
++ * actual AFE response allocator reserves status(4) + param header(12)
++ * + request payload_size(396). It initializes every byte after status
++ * to zero before the real module writes its parameter and size. It
++ * sends that same 412-byte allocation (wire total 444), not a trimmed
++ * 400-byte ABI response. The additional 12 bytes must remain zero,
++ * never treated as calibration or interpreted as a second parameter.
++ * The existing strict 400-byte status/MID/PID/size/data parser must
++ * still independently verify the actual same-device feedback report.
++ */
++static bool flame_afe_get_temp_reply_shape(const struct apr_resp_pkt *r)
++{
++	const struct apr_hdr *h = &r->hdr;
++	const size_t bytes = FLAME_CIRRUS_VI_V2_RESPONSE_BYTES;
++	const size_t pad = 12;
++
++	if (!r->payload)
++		return false;
++	if (APR_HDR_FIELD_VER(h->hdr_field) == APR_PKT_VER &&
++	    APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) == APR_HDR_SIZE)
++		return r->payload_size == bytes && h->pkt_size == APR_HDR_SIZE + bytes;
++	if (h->opcode != AFE_PORT_CMDRSP_GET_PARAM_V2 ||
++	    h->hdr_field != APR_HDR_FIELD(APR_MSG_TYPE_CMD_RSP, 8, 1) ||
++	    r->payload_size != bytes + pad ||
++	    h->pkt_size != 32 + bytes + pad)
++		return false;
++	return !memchr_inv((const u8 *)r->payload + bytes, 0, pad);
++}
++
+ /* Specialized response only; the existing strict BASIC response decoder
+  * handles matching nonzero DSP status but BASIC success cannot attest GET.
+  */
+@@ -1148,10 +1200,7 @@
+ 	    h->dest_port != afe->pending_src_port ||
+ 	    (type != APR_MSG_TYPE_EVENT && type != APR_MSG_TYPE_CMD_RSP))
+ 		goto out;
+-	if (APR_HDR_FIELD_VER(h->hdr_field) != APR_PKT_VER ||
+-	    APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) != APR_HDR_SIZE ||
+-	    h->pkt_size != APR_HDR_SIZE + sizeof(afe->get_temp_response) ||
+-	    !data->payload || data->payload_size != sizeof(afe->get_temp_response)) {
++	if (!flame_afe_get_temp_reply_shape(data)) {
+ 		afe->reply_error = -EPROTO;
+ 	} else {
+ 		memcpy(afe->get_temp_response, data->payload,
+@@ -1202,10 +1251,7 @@
+ 		    hdr->dest_port != afe->pending_src_port ||
+ 		    (type != APR_MSG_TYPE_EVENT && type != APR_MSG_TYPE_CMD_RSP))
+ 			goto out;
+-		if (APR_HDR_FIELD_VER(hdr->hdr_field) != APR_PKT_VER ||
+-		    APR_HDR_FIELD_SIZE_BYTES(hdr->hdr_field) != APR_HDR_SIZE ||
+-		    hdr->pkt_size != APR_HDR_SIZE + sizeof(res) ||
+-		    data->payload_size != sizeof(res) || !data->payload)
++		if (!flame_afe_basic_reply_shape(data))
+ 			goto malformed;
+ 	}
+ 	if (hdr->opcode == APR_BASIC_RSP_RESULT) {
+diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -87,7 +87,7 @@
+ 	struct flame_core_global_ack flame_ticket;
+ 	int flame_fedai;
+ 	bool flame_opened, flame_routed, flame_map_attempted, flame_mapped;
+-	bool flame_quarantined, flame_retiring;
++	bool flame_quarantined, flame_retiring, flame_transport_error;
+ #endif
+ };
+ 
+@@ -189,6 +189,28 @@
+ 	.descriptor[0].formats = 0,
+ };
+ 
++static void q6asm_pcm_write_period(struct q6asm_dai_rtd *prtd)
++{
++	int ret __maybe_unused;
++
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	if (READ_ONCE(prtd->flame_owner) &&
++	    READ_ONCE(prtd->state) != Q6ASM_STREAM_RUNNING)
++		return;
++#endif
++	ret = q6asm_write_async(prtd->audio_client, prtd->stream_id,
++				prtd->pcm_count, 0, 0, 0);
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	/* A failure of an actually active period is not clean standby.
++	 * STOP/close can legitimately cancel an already retiring write;
++	 * lower transport retains actual malformed/short-send failures. */
++	if (ret && READ_ONCE(prtd->flame_owner) &&
++	    READ_ONCE(prtd->state) == Q6ASM_STREAM_RUNNING &&
++	    !READ_ONCE(prtd->flame_retiring))
++		WRITE_ONCE(prtd->flame_transport_error, true);
++#endif
++}
++
+ static void event_handler(uint32_t opcode, uint32_t token,
+ 			  void *payload, void *priv)
+ {
+@@ -205,8 +227,7 @@
+ 	switch (opcode) {
+ 	case ASM_CLIENT_EVENT_CMD_RUN_DONE:
+ 		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+-			q6asm_write_async(prtd->audio_client, prtd->stream_id,
+-				   prtd->pcm_count, 0, 0, 0);
++			q6asm_pcm_write_period(prtd);
+ 		break;
+ 	case ASM_CLIENT_EVENT_CMD_EOS_DONE:
+ 		break;
+@@ -214,8 +235,7 @@
+ 		prtd->pcm_irq_pos += prtd->pcm_count;
+ 		snd_pcm_period_elapsed(substream);
+ 		if (READ_ONCE(prtd->state) == Q6ASM_STREAM_RUNNING)
+-			q6asm_write_async(prtd->audio_client, prtd->stream_id,
+-					   prtd->pcm_count, 0, 0, 0);
++			q6asm_pcm_write_period(prtd);
+ 
+ 		break;
+ 		}
+@@ -321,9 +341,25 @@
+ 			goto fail;
+ 		prtd->flame_routed = false;
+ 	}
++	/* Keep the actual profile owned until runtime errors are checked;
++	 * quarantine still owns that profile on any failure. */
++	if (READ_ONCE(prtd->flame_transport_error)) {
++		ret = -EIO;
++		goto fail;
++	}
+ 	ret = q6asm_flame_clear_normal_profile(prtd->audio_client, profile);
+ 	if (ret)
+ 		goto fail;
++	/* Actual complete CLOSE/UNMAP/ADM CLOSE/clear. The owner must
++	 * independently recognize this exact retained runtime and ticket. */
++	ret = flame_audio_owner_media_retire_locked(o, substream, prtd->flame_fedai,
++						   &prtd->flame_ticket);
++	if (ret) {
++		/* q6asm's profile is clear: the regular quarantine helper no
++		 * longer owns the callback. Cut it off before retaining prtd. */
++		q6asm_flame_normal_disable_callback(prtd->audio_client);
++		goto fail;
++	}
+ 	prtd->flame_owner = NULL;
+ 	prtd->flame_profile = NULL;
+ 	prtd->state = Q6ASM_STREAM_STOPPED;
+@@ -384,11 +420,20 @@
+ 	if (!ret)
+ 		ret = flame_audio_owner_pcm_profile_check_locked(o, rtd->card, fe, p, &ticket);
+ 	if (!ret)
+-		ret = q6asm_flame_bind_normal_profile(prtd->audio_client, component->dev, fe, p);
++		ret = flame_audio_owner_media_claim_locked(o, substream, fe, &ticket);
+ 	if (ret) {
+ 		mutex_unlock(o->lock);
+ 		goto free_profile;
+ 	}
++	ret = q6asm_flame_bind_normal_profile(prtd->audio_client, component->dev, fe, p);
++	if (ret) {
++		/* No APR sent; only this exact unpublished claim may abort. */
++		if (flame_audio_owner_media_abort_unsent_locked(o, substream, fe, &ticket))
++			flame_audio_owner_amp_fault_locked(o);
++		mutex_unlock(o->lock);
++		goto free_profile;
++	}
++	WRITE_ONCE(prtd->flame_transport_error, false);
+ 	/* Actual profile/device/owner now retained through this unique FE.
+ 	 * Do not allow runtime data until the whole calibrated route is ready. */
+ 	WRITE_ONCE(prtd->flame_retiring, true);
+@@ -599,8 +644,15 @@
+ 		if (!prtd->flame_opened || !prtd->flame_mapped || !prtd->flame_routed ||
+ 		    !READ_ONCE(o->machine_live) || READ_ONCE(o->output_fault) ||
+ 		    q6core_flame_global_ack_check((struct q6core *)prtd->flame_ticket.core,
+-			prtd->flame_ticket.afe, &prtd->flame_ticket))
++			prtd->flame_ticket.afe, &prtd->flame_ticket)) {
++			WRITE_ONCE(prtd->flame_transport_error, true);
+ 			return -EACCES;
++		}
++		WRITE_ONCE(prtd->state, Q6ASM_STREAM_RUNNING);
++	} else if (prtd->flame_owner && (cmd == SNDRV_PCM_TRIGGER_STOP ||
++		   cmd == SNDRV_PCM_TRIGGER_SUSPEND || cmd == SNDRV_PCM_TRIGGER_PAUSE_PUSH)) {
++		/* Suppress ordinary writes before EOS/PAUSE withdraws RUN. */
++		WRITE_ONCE(prtd->state, Q6ASM_STREAM_STOPPED);
+ 	}
+ #endif
+ 	switch (cmd) {
+@@ -624,6 +676,10 @@
+ 		break;
+ 	}
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	if (ret && prtd->flame_owner)
++		WRITE_ONCE(prtd->flame_transport_error, true);
++#endif
+ 	return ret;
+ }
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6asm.c b/sound/soc/qcom/qdsp6/q6asm.c
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -648,6 +648,49 @@
+  */
+ static atomic64_t flame_asm_sequence = ATOMIC64_INIT(0);
+ 
++/* Only the exact actual Flame OEM private ASM response producers:
++ * APR_END_COMMAND Basic: CMD_RSP / 8 bytes
++ * shared memory MAP dedicated response: CMD_RSP / 4 bytes
++ * WRITE_DONE_V2 event: EVENT / 16 bytes
++ * The OEM APR allocator adds exactly 32 header bytes (v1, eight
++ * words); the router already validated and removed those extension
++ * bytes. Keep the established v0 base header for existing peers.
++ * The actual callback below still checks the original private peer,
++ * token, ports, opcode, send/queue proof, handle/address/status.
++ */
++static bool flame_asm_reply_shape(const struct apr_resp_pkt *r, size_t bytes)
++{
++	const struct apr_hdr *h = &r->hdr;
++	u16 oem_type;
++
++	if (!r->payload || r->payload_size < 0 || r->payload_size != bytes)
++		return false;
++	if (APR_HDR_FIELD_VER(h->hdr_field) == APR_PKT_VER &&
++	    APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) == APR_HDR_SIZE)
++		return h->pkt_size == APR_HDR_SIZE + bytes;
++	switch (h->opcode) {
++	case APR_BASIC_RSP_RESULT:
++		if (bytes != sizeof(struct aprv2_ibasic_rsp_result_t))
++			return false;
++		oem_type = APR_MSG_TYPE_CMD_RSP;
++		break;
++	case ASM_CMDRSP_SHARED_MEM_MAP_REGIONS:
++		if (bytes != sizeof(u32))
++			return false;
++		oem_type = APR_MSG_TYPE_CMD_RSP;
++		break;
++	case ASM_DATA_EVENT_WRITE_DONE_V2:
++		if (bytes != 4 * sizeof(u32))
++			return false;
++		oem_type = APR_MSG_TYPE_EVENT;
++		break;
++	default:
++		return false;
++	}
++	return h->hdr_field == APR_HDR_FIELD(oem_type, 8, 1) &&
++	       h->pkt_size == 32 + bytes;
++}
++
+ static void flame_asm_response(struct audio_client *ac, struct apr_resp_pkt *r)
+ {
+ 	struct aprv2_ibasic_rsp_result_t b;
+@@ -663,10 +706,7 @@
+ 	if (!ac->pending || r->hdr.token != ac->seq ||
+ 	    r->hdr.dest_port != ac->local || r->hdr.src_port != ac->remote)
+ 		goto out;
+-	if (APR_HDR_FIELD_VER(r->hdr.hdr_field) != APR_PKT_VER ||
+-	    APR_HDR_FIELD_SIZE_BYTES(r->hdr.hdr_field) != APR_HDR_SIZE ||
+-	    r->hdr.pkt_size != APR_HDR_SIZE + sizeof(b) ||
+-	    !r->payload || r->payload_size != sizeof(b)) {
++	if (!flame_asm_reply_shape(r, sizeof(b))) {
+ 		ac->error = -EPROTO;
+ 	} else {
+ 		memcpy(&b, r->payload, sizeof(b));
+@@ -855,9 +895,8 @@
+ 	if (h->opcode != APR_BASIC_RSP_RESULT &&
+ 	    (!ac->mem_reply_opcode || h->opcode != ac->mem_reply_opcode))
+ 		goto unlock;
+-	if (data->payload_size < 0 || APR_HDR_FIELD_VER(h->hdr_field) != APR_PKT_VER ||
+-	    APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) != sizeof(*h) ||
+-	    (unsigned int)data->payload_size + sizeof(*h) != h->pkt_size || !data->payload)
++	if (!flame_asm_reply_shape(data, h->opcode == APR_BASIC_RSP_RESULT ?
++				 sizeof(b) : sizeof(handle)))
+ 		goto malformed;
+ 	if (h->opcode == APR_BASIC_RSP_RESULT) {
+ 		if (data->payload_size != sizeof(b))
+@@ -962,10 +1001,7 @@
+ 	if (!ac->run_pending || ac->run_terminal || ac->run_token != token ||
+ 	    !flame_run_peer(&r->hdr, ac->run_port))
+ 		goto out;
+-	if (APR_HDR_FIELD_VER(r->hdr.hdr_field) != APR_PKT_VER ||
+-	    APR_HDR_FIELD_SIZE_BYTES(r->hdr.hdr_field) != APR_HDR_SIZE ||
+-	    r->hdr.pkt_size != APR_HDR_SIZE + sizeof(b) ||
+-	    !r->payload || r->payload_size != sizeof(b)) {
++	if (!flame_asm_reply_shape(r, sizeof(b))) {
+ 		ac->run_result = -EPROTO;
+ 	} else {
+ 		memcpy(&b, r->payload, sizeof(b));
+@@ -1041,6 +1077,11 @@
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&ac->lock, flags);
++	/* An unresolved RUN is not a clean playback proof. A queued
++	 * DATA period may be retired by confirmed CLOSE and UNMAP;
++	 * actual WRITE failures remain independently sticky. */
++	if (ac->run_pending && (!ac->run_terminal || ac->run_result))
++		ac->run_failed = true;
+ 	ac->run_live = false;
+ 	ac->run_pending = false;
+ 	ac->write_pending = false;
+@@ -1069,10 +1110,8 @@
+ 	    h->src_port != ac->write_port || h->dest_port != ac->write_port ||
+ 	    (type != APR_MSG_TYPE_EVENT && type != APR_MSG_TYPE_CMD_RSP))
+ 		goto out;
+-	if (!ac->write_queued || APR_HDR_FIELD_VER(h->hdr_field) != APR_PKT_VER ||
+-	    APR_HDR_FIELD_SIZE_BYTES(h->hdr_field) != APR_HDR_SIZE ||
+-	    h->pkt_size != APR_HDR_SIZE + sizeof(body) ||
+-	    !r->payload || r->payload_size != sizeof(body))
++	if (!ac->write_queued || h->opcode != ASM_DATA_EVENT_WRITE_DONE_V2 ||
++	    !flame_asm_reply_shape(r, sizeof(body)))
+ 		goto malformed;
+ 	memcpy(body, r->payload, sizeof(body));
+ 	if (body[0] != ac->write_lsw || body[1] != ac->write_msw ||
+@@ -1637,16 +1676,24 @@
+  * then be reused for a new ordinary PCM prepare. */
+ int q6asm_flame_clear_normal_profile(struct audio_client *ac, const struct fm_profile *p)
+ {
++	unsigned long flags;
+ 	int ret = 0;
+ 
+ 	if (!ac || !p)
+ 		return -EINVAL;
+ 	mutex_lock(&ac->cmd_lock);
++	spin_lock_irqsave(&ac->lock, flags);
+ 	if (ac->normal_media != p || ac->pending || ac->port[0].buf || ac->port[1].buf ||
+ 	    test_bit(ac->session, &ac->q6asm->quarantined))
+ 		ret = -EBUSY;
++	else if (READ_ONCE(ac->q6asm->disconnected) || ac->run_failed ||
++		 ac->run_live || ac->run_pending || ac->write_pending)
++		/* A failed RUN/WRITE is not a clean normal standby even if
++		 * other individually acknowledged teardown operations worked. */
++		ret = -EIO;
+ 	else
+ 		ac->normal_media = NULL;
++	spin_unlock_irqrestore(&ac->lock, flags);
+ 	mutex_unlock(&ac->cmd_lock);
+ 	return ret;
+ }
