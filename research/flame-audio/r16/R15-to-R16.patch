@@ -1,0 +1,182 @@
+diff --git a/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c b/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c
+index 090ad16..5bc8906 100644
+--- a/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c
++++ b/sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c
+@@ -12,6 +12,7 @@
+ #include <linux/ioctl.h>
+ #include <linux/lockdep.h>
+ #include <linux/magic.h>
++#include <linux/moduleparam.h>
+ #include <linux/mount.h>
+ #include <linux/namei.h>
+ #include <linux/of.h>
+@@ -41,9 +42,48 @@ static_assert(sizeof(struct flame_cal_original) == 24);
+ static_assert(sizeof(struct flame_ioc32) == 20);
+ static_assert(sizeof(struct flame_ioc64) == 24);
+ 
++/* Authentic original storage on the actual non-XL board is exactly 32
++ * bytes. The board's normal OEM libcirrusspkrprot reader (32-bit, BuildID
++ * 855af5a437d570750eee90134fc4dc02) reads one complete 24-byte item at
++ * offset zero, then submits that exact item via ioctl222. The trailing
++ * eight bytes are not part of this native playback ABI: never read or
++ * interpret them. Retain the exact 24-byte original form as well. A
++ * different container size is unproven, even if it has a 24-byte prefix.
++ * These lengths grant no authority: the actual original GPT/read-only
++ * identity, normal HAL credentials, exact prefix comparison and real
++ * per-unit protections all remain mandatory.
++ */
++#define FLAME_CAL_OBSERVED_STORAGE32 32
++
++static int flame_cal_storage_check(loff_t size, loff_t pinned)
++{
++    if (size != sizeof(struct flame_cal_original) &&
++        size != FLAME_CAL_OBSERVED_STORAGE32)
++        return -EKEYREJECTED;
++    if (pinned && pinned != size)
++        return -ESTALE;
++    return 0;
++}
++
++/* Getter-only, immutable ABI capability for the matching host metadata
++ * helper. Cannot be set through sysfs, a boot argument or a module param.
++ */
++static int flame_cal_storage_abi_get(char *buf, const struct kernel_param *kp)
++{
++    return scnprintf(buf, PAGE_SIZE, "storage=%zu,%u read=%zu\n",
++        sizeof(struct flame_cal_original), FLAME_CAL_OBSERVED_STORAGE32,
++        sizeof(struct flame_cal_original));
++}
++static const struct kernel_param_ops flame_cal_storage_abi_ops = {
++    .get = flame_cal_storage_abi_get,
++};
++module_param_cb(cal_storage_abi, &flame_cal_storage_abi_ops, NULL, 0444);
++MODULE_PARM_DESC(cal_storage_abi, "Read-only native original calibration storage/read sizes");
++
+ struct flame_cirrus_persist_source {
+     struct file *factory;
+     struct path root, audio;
++    loff_t storage_size;
+     const struct cred *cred;
+     struct pid *producer;
+     const void *owner;
+@@ -269,26 +309,33 @@ static int flame_cal_file_paths_current(const struct path *root,
+ }
+ 
+ static int flame_cal_original_file(const struct path *root,
+-                                   const struct path *audio, struct file *f)
++                                   const struct path *audio, struct file *f,
++                                   loff_t *storage_size)
+ {
+     static const char label[] = "u:object_r:persist_audio_file:s0";
+     struct lsm_context sec = {0};
+     struct dentry *d;
+     struct inode *inode;
++    loff_t size;
+     int ret;
+     bool label_match;
+ 
+-    if (!flame_cal_orig_audio(root, audio) || !f || f->f_path.mnt != audio->mnt)
++    if (!storage_size || !flame_cal_orig_audio(root, audio) || !f ||
++        f->f_path.mnt != audio->mnt)
+         return -EXDEV;
+     d = f->f_path.dentry;
+     inode = file_inode(f);
+     if (!flame_cal_component(d, "audio.cal") ||
+         d->d_parent != audio->dentry || d->d_sb != root->dentry->d_sb ||
+         !inode || !S_ISREG(inode->i_mode) ||
+-        inode->i_nlink != 1 || i_size_read(inode) != sizeof(struct flame_cal_original) ||
++        inode->i_nlink != 1 ||
+         !(f->f_mode & FMODE_READ) || f->f_mode & FMODE_WRITE)
+         return -EKEYREJECTED;
+ 
++    size = i_size_read(inode);
++    ret = flame_cal_storage_check(size, *storage_size);
++    if (ret)
++        return ret;
+     ret = flame_cal_file_paths_current(root, audio, f);
+     if (ret)
+         return ret;
+@@ -299,7 +346,15 @@ static int flame_cal_original_file(const struct path *root,
+         (sec.len == sizeof(label) - 1 || sec.len == sizeof(label)) &&
+         !memcmp(sec.context, label, sec.len);
+     security_release_secctx(&sec);
+-    return label_match ? 0 : -EACCES;
++    if (!label_match)
++        return -EACCES;
++    /* Pin only a fully verified source extent; recheck metadata before
++     * returning it and never allow the accepted container to change.
++     */
++    if (i_size_read(inode) != size)
++        return -ESTALE;
++    *storage_size = size;
++    return 0;
+ }
+ 
+ /*
+@@ -313,6 +368,7 @@ int flame_cirrus_persist_preflight_normal(void)
+ {
+     struct path root, audio;
+     struct file *f;
++    loff_t storage_size = 0;
+     int ret;
+ 
+     if (!flame_cal_board())
+@@ -329,12 +385,12 @@ int flame_cirrus_persist_preflight_normal(void)
+         ret = PTR_ERR(f);
+         goto out_root;
+     }
+-    ret = flame_cal_original_file(&root, &audio, f);
++    ret = flame_cal_original_file(&root, &audio, f, &storage_size);
+     if (!ret)
+         ret = security_file_permission(f, MAY_READ);
+     /* Match current source identity after the authorization check too. */
+     if (!ret)
+-        ret = flame_cal_original_file(&root, &audio, f);
++        ret = flame_cal_original_file(&root, &audio, f, &storage_size);
+     if (!ret)
+         ret = flame_cal_paths_current(&root, &audio);
+     fput(f);
+@@ -476,17 +532,20 @@ int flame_cirrus_persist_accept_222_locked(struct mutex *lock,
+         goto done;
+     }
+     src->factory = f;
+-    ret = flame_cal_original_file(&src->root, &src->audio, f);
++    ret = flame_cal_original_file(&src->root, &src->audio, f, &src->storage_size);
+     if (ret)
+         goto done;
+     /* normal kernel_read invokes rw_verify_area -> security_file_permission;
+      * no override_creds, kernel_write, mount/remount, xattr or fallback. */
++    /* Match the native stock fread first24 precisely, regardless of
++     * whether its proven original container is 24 or 32 bytes. No tail.
++     */
+     count = kernel_read(f, &authentic, sizeof(authentic), &pos);
+-    if (count != sizeof(authentic)) {
++    if (count != sizeof(authentic) || pos != sizeof(authentic)) {
+         ret = count < 0 ? (int)count : -EIO;
+         goto done;
+     }
+-    ret = flame_cal_original_file(&src->root, &src->audio, f);
++    ret = flame_cal_original_file(&src->root, &src->audio, f, &src->storage_size);
+     if (ret)
+         goto done;
+     ret = flame_cal_paths_current(&src->root, &src->audio);
+@@ -528,6 +587,7 @@ int flame_cirrus_persist_case_locked(struct mutex *lock, const void *owner,
+         const struct flame_audio_provider_view *view, u64 session_epoch,
+         u64 guard_generation, struct flame_cirrus_rx_case *out)
+ {
++    loff_t storage_size;
+     int ret;
+     if (!out)
+         return -EINVAL;
+@@ -549,7 +609,10 @@ int flame_cirrus_persist_case_locked(struct mutex *lock, const void *owner,
+     ret = flame_cal_paths_current(&src->root, &src->audio);
+     if (ret)
+         return ret;
+-    ret = flame_cal_original_file(&src->root, &src->audio, src->factory);
++    storage_size = src->storage_size;
++    if (!storage_size)
++        return -ESTALE;
++    ret = flame_cal_original_file(&src->root, &src->audio, src->factory, &storage_size);
+     if (!ret)
+         ret = security_file_permission(src->factory, MAY_READ);
+     if (ret)
