@@ -1,0 +1,134 @@
+--- a/sound/soc/qcom/qdsp6/flame-q6mvm-version.c
++++ b/sound/soc/qcom/qdsp6/flame-q6mvm-version.c
+@@ -30,6 +30,20 @@
+ #define FLAME_CVD_GET 0x00011378U
+ #define FLAME_CVD_RSP 0x00011379U
+ #define FLAME_CVD_TIMEOUT_MS 300U
++#define FLAME_CVD_OEM_HDR_WORDS 8
++#define FLAME_CVD_OEM_HDR_BYTES (FLAME_CVD_OEM_HDR_WORDS * 4)
++#define FLAME_CVD_OEM_BODY_BYTES 4
++
++/* A host can identify this exact wire-compatible kernel without issuing
++ * a test GET or accepting a writable feature flag. It is not an ACK. */
++static int flame_cvd_wire_abi_get(char *buf, const struct kernel_param *kp)
++{
++	return sprintf(buf, "oem=0181/36/4/00011379\n");
++}
++static const struct kernel_param_ops flame_cvd_wire_abi_ops = {
++	.get = flame_cvd_wire_abi_get,
++};
++module_param_cb(cvd_wire_abi, &flame_cvd_wire_abi_ops, NULL, 0444);
+ 
+ struct flame_cvd_state {
+ 	struct apr_device *mvm;
+@@ -112,13 +126,32 @@
+ 	complete(&cvd_reply);
+ }
+ 
+-/* Match the exact stock APR response envelope. EVENT and CMD_RSP are
+- * legitimate response types; a command is not a response. Neither APR
+- * extension headers nor other versions were declared for this GET. */
++/* APR has already checked the actual packet/transport extent, decoded
++ * the header length and separated the payload. The stock Flame MVM
++ * VSS_IVERSION response producer sends a four-byte NUL string through
++ * the OEM APR allocator, whose response header is version 1, eight
++ * words (32 bytes), message type CMD_RSP. This accepts that exact wire
++ * contract in addition to the existing v0 base header, not arbitrary
++ * extension fields, sizes or command types. Generic basic replies use
++ * the same OEM response envelope and the exact original two words.
++ * No other APR service's validation is changed. */
+ static bool flame_cvd_reply_header(const struct apr_resp_pkt *r)
+ {
+ 	u16 type = APR_HDR_FIELD_MT(r->hdr.hdr_field);
+ 
++	if (r->hdr.hdr_field ==
++	    APR_HDR_FIELD(APR_MSG_TYPE_CMD_RSP, FLAME_CVD_OEM_HDR_WORDS, 1)) {
++		int bytes;
++
++		if (r->hdr.opcode == FLAME_CVD_RSP)
++			bytes = FLAME_CVD_OEM_BODY_BYTES;
++		else if (r->hdr.opcode == APR_BASIC_RSP_RESULT)
++			bytes = sizeof(struct aprv2_ibasic_rsp_result_t);
++		else
++			return false;
++		return r->payload_size == bytes &&
++		       r->hdr.pkt_size == FLAME_CVD_OEM_HDR_BYTES + bytes;
++	}
+ 	return (type == APR_MSG_TYPE_EVENT || type == APR_MSG_TYPE_CMD_RSP) &&
+ 	       r->hdr.hdr_field == APR_HDR_FIELD(type, APR_HDR_LEN(APR_HDR_SIZE),
+ 					       APR_PKT_VER) &&
+@@ -130,7 +163,8 @@
+ static int flame_cvd_callback(struct apr_device *mvm, struct apr_resp_pkt *r)
+ {
+ 	unsigned long flags;
+-	const char *s, *nul;
++	const char *s, *nul, *reason = NULL;
++	bool dedicated = false;
+ 	size_t n, i;
+ 	u32 status;
+ 	int ret = 0;
+@@ -152,11 +186,13 @@
+ 		goto out;
+ 	if (!flame_cvd_reply_header(r)) {
+ 		ret = -EPROTO;
++		reason = "envelope";
+ 		goto bad;
+ 	}
+ 	if (r->hdr.opcode == APR_BASIC_RSP_RESULT) {
+ 		if (!r->payload || r->payload_size != 8) {
+ 			ret = -EPROTO;
++			reason = "basic-size";
+ 			goto bad;
+ 		}
+ 		if (get_unaligned_le32(r->payload) != FLAME_CVD_GET)
+@@ -165,6 +201,7 @@
+ 		/* A generic OK is not the dedicated version response. */
+ 		if (status) {
+ 			ret = flame_cvd_dsp_errno(status);
++			reason = "remote-status";
+ 			goto bad;
+ 		}
+ 		goto out;
+@@ -172,28 +209,42 @@
+ 	if (!r->payload || r->payload_size < 2 ||
+ 	    r->payload_size > FLAME_CVD_VERSION_BYTES) {
+ 		ret = -EPROTO;
++		reason = "body-size";
+ 		goto bad;
+ 	}
+ 	s = r->payload;
+ 	nul = memchr(s, '\0', r->payload_size);
+ 	if (!nul || nul == s) {
+ 		ret = -EPROTO;
++		reason = nul ? "empty" : "unterminated";
+ 		goto bad;
+ 	}
+ 	n = nul - s;
+ 	for (i = 0; i < n; i++)
+ 		if ((u8)s[i] < 0x20 || (u8)s[i] > 0x7e) {
+ 			ret = -EPROTO;
++			reason = "nonprintable";
+ 			goto bad;
+ 		}
+ 	memset(cvd.version, 0, sizeof(cvd.version));
+ 	memcpy(cvd.version, s, n);
+ 	flame_cvd_finish(0);
++	dedicated = true;
+ 	goto out;
+ bad:
+ 	flame_cvd_finish(ret);
+ out:
+ 	spin_unlock_irqrestore(&cvd_state_lock, flags);
++	/* Structural trace only, after exact peer/token/opcode matching.
++	 * Do not disclose any version bytes, pointer, or other payload. */
++	if (reason)
++		pr_warn_ratelimited("Flame CVD matched wire reject reason=%s hdr=0x%04x pkt=%u payload=%d opcode=0x%08x err=%d\n",
++				    reason, r->hdr.hdr_field, r->hdr.pkt_size,
++				    r->payload_size, r->hdr.opcode, ret);
++	else if (dedicated)
++		pr_info_ratelimited("Flame CVD matched wire hdr=0x%04x pkt=%u payload=%d opcode=0x%08x\n",
++				    r->hdr.hdr_field, r->hdr.pkt_size,
++				    r->payload_size, r->hdr.opcode);
+ 	return ret;
+ }
+ 
