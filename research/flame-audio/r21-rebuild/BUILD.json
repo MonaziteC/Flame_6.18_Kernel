@@ -1,0 +1,16 @@
+{
+  "sources": 107,
+  "compiled_modules": 97,
+  "config": "a8edc03c4aba68da574172843fcbf49fb559ca50089d97a1b6723fd86a80d8e5",
+  "Image": "53c286d73aaf86c0746ec8c8f87e241ab319210d244607b97fa66f2e43aae07e",
+  "Image.lz4": "591b4211f73647fe4e3fd28eefb857c5614f1c387cd0e0df5c4798cc04a5eb7a",
+  "DTB": "10c423ad1c7b4dbc5514f47d095e3f46168cb394f54bf87a8429542b544153af",
+  "ramdisk": "a443971b11c758ff10c6abff660d82165e8fbc74f3a3a223744b3f1e8cdaa0b1",
+  "1-loader.img": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc",
+  "2-ram.img": "aeb457679047e1be5db61adaacc4b8c25c9cb5c9f8b3ad594a5904d79818c25c",
+  "modules": 8,
+  "references": 420,
+  "release": "6.18.39-4k-g3dd93d5f1d92-dirty",
+  "QEMU": "PID1/Android init fixture only",
+  "phone_audio": "unverified"
+}
