@@ -1,0 +1,761 @@
+diff --git a/Documentation/devicetree/bindings/usb/qcom,dwc3.yaml b/Documentation/devicetree/bindings/usb/qcom,dwc3.yaml
+--- a/Documentation/devicetree/bindings/usb/qcom,dwc3.yaml
++++ b/Documentation/devicetree/bindings/usb/qcom,dwc3.yaml
+@@ -151,6 +151,14 @@
+       HS/FS/LS modes are supported.
+     type: boolean
+ 
++  google,flame-vbus-status:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      Pixel 4 fixed USB2 peripheral's existing read-only PM8150B USB-input
++      status provider. The wrapper consumes its physical PRESENT state for
++      QSCRATCH session-valid and UDC notifications. This is not a VBUS
++      regulator or charger-control interface.
++
+   wakeup-source: true
+ 
+ # Required child node:
+diff --git a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+--- a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
++++ b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+@@ -1178,6 +1178,7 @@
+ 
+ &usb_1 {
+ 	status = "okay";
++	google,flame-vbus-status = <&flame_usbin_status>;
+ 	/* USB 2.0 only */
+ 	qcom,select-utmi-as-pipe-clk;
+ };
+@@ -2086,7 +2087,7 @@
+ // Read-only stock PM8150B USB input status. No SMB5 charger configuration.
+ &spmi_bus {
+ 	pmic@2 {
+-		usb-in-status@1300 {
++		flame_usbin_status: usb-in-status@1300 {
+ 			compatible = "google,flame-pm8150b-usbin-status";
+ 			reg = <0x1300>;
+ 		};
+diff --git a/drivers/usb/dwc3/dwc3-qcom-legacy.c b/drivers/usb/dwc3/dwc3-qcom-legacy.c
+--- a/drivers/usb/dwc3/dwc3-qcom-legacy.c
++++ b/drivers/usb/dwc3/dwc3-qcom-legacy.c
+@@ -15,6 +15,8 @@
+ #include <linux/extcon.h>
+ #include <linux/interconnect.h>
+ #include <linux/of_platform.h>
++#include <linux/power_supply.h>
++#include <linux/workqueue.h>
+ #include <linux/platform_device.h>
+ #include <linux/phy/phy.h>
+ #include <linux/usb/of.h>
+@@ -90,6 +92,16 @@
+ 	bool			pm_suspended;
+ 	struct icc_path		*icc_path_ddr;
+ 	struct icc_path		*icc_path_apps;
++#if IS_REACHABLE(CONFIG_POWER_SUPPLY) && IS_REACHABLE(CONFIG_USB_GADGET)
++	struct power_supply	*flame_vbus_psy;
++	struct notifier_block	flame_vbus_nb;
++	struct delayed_work	flame_vbus_work;
++	struct usb_gadget	*flame_vbus_gadget;
++	bool			flame_vbus_started;
++	bool			flame_vbus_valid;
++	bool			flame_vbus_present;
++	bool			flame_vbus_refresh;
++#endif
+ };
+ 
+ static inline void dwc3_qcom_setbits(void __iomem *base, u32 offset, u32 val)
+@@ -130,6 +142,236 @@
+ 				  UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL);
+ 	}
+ }
++
++#if IS_REACHABLE(CONFIG_POWER_SUPPLY) && IS_REACHABLE(CONFIG_USB_GADGET)
++/* Flame has a fixed USB2 peripheral and a separate, read-only PMIC USB
++ * input provider. The legacy glue otherwise forces session-valid forever
++ * and never gets a physical detach event. Do not infer connection from
++ * ONLINE (a charging-policy state) or synthesize Android gadget events.
++ */
++#define FLAME_VBUS_PROPERTY "google,flame-vbus-status"
++#define FLAME_VBUS_RECHECK_MS 1000
++
++static u32 dwc3_qcom_flame_hs_session(u32 old, bool present)
++{
++	/* Keep the known SW session selector in effect and report the actual
++	 * VBUS value. Stock MSM also sets/clears UTMI_OTG_VBUS_VALID on
++	 * data-session attach/detach. Other QSCRATCH bits remain untouched.
++	 */
++	return (old & ~UTMI_OTG_VBUS_VALID) | SW_SESSVLD_SEL |
++		(present ? UTMI_OTG_VBUS_VALID : 0);
++}
++
++static bool dwc3_qcom_flame_report(bool valid, bool previous,
++				  bool new_gadget, bool present)
++{
++	/* A new UDC starts with vbus=true. Don't reset already working early
++	 * CDC/ADB on the first present sample. Seed absent UDCs and report
++	 * all subsequent genuine edges for the same registered gadget.
++	 */
++	if (new_gadget || !valid)
++		return !present;
++	return previous != present;
++}
++
++static struct power_supply *dwc3_qcom_flame_vbus_get(struct dwc3_qcom *qcom)
++{
++	struct device_node *np;
++	struct platform_device *provider;
++	struct power_supply *psy = NULL;
++
++	np = of_parse_phandle(qcom->dev->of_node, FLAME_VBUS_PROPERTY, 0);
++	if (!np)
++		return NULL;
++	provider = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!provider)
++		return NULL;
++
++	/* Don't delay DWC3/early CDC probe for a not-yet-ready battery
++	 * provider. Acquire only the exact, already-bound supplier. A
++	 * managed device link makes later supplier unbind remove this
++	 * consumer first, before the power supply's private data disappears.
++	 */
++	if (!device_trylock(&provider->dev))
++		goto put;
++	if (!device_is_bound(&provider->dev))
++		goto unlock;
++	psy = power_supply_get_by_reference(dev_fwnode(qcom->dev),
++					    FLAME_VBUS_PROPERTY);
++	if (IS_ERR_OR_NULL(psy)) {
++		psy = NULL;
++		goto unlock;
++	}
++	if (psy->dev.parent != &provider->dev ||
++	    psy->desc->type != POWER_SUPPLY_TYPE_USB ||
++	    !device_link_add(qcom->dev, &provider->dev,
++				DL_FLAG_AUTOREMOVE_CONSUMER)) {
++		power_supply_put(psy);
++		psy = NULL;
++	}
++
++unlock:
++	device_unlock(&provider->dev);
++put:
++	put_device(&provider->dev);
++	return psy;
++}
++
++static void dwc3_qcom_flame_vbus_work(struct work_struct *work)
++{
++	struct dwc3_qcom *qcom = container_of(to_delayed_work(work),
++					     struct dwc3_qcom, flame_vbus_work);
++	struct device *child = &qcom->dwc3->dev;
++	struct power_supply *psy = READ_ONCE(qcom->flame_vbus_psy);
++	union power_supply_propval val;
++	struct dwc3 *dwc;
++	struct usb_gadget *gadget;
++	bool present, new_gadget, changed;
++	u32 reg;
++	int ret;
++
++	if (!psy) {
++		psy = dwc3_qcom_flame_vbus_get(qcom);
++		if (!psy)
++			goto again;
++		WRITE_ONCE(qcom->flame_vbus_psy, psy);
++		dev_info(qcom->dev, "Flame: physical USB session provider bound\n");
++	}
++
++	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_PRESENT, &val);
++	if (ret || (val.intval != 0 && val.intval != 1))
++		goto again;
++	present = val.intval;
++
++	/* The child is fixed peripheral, but may still be probing or may
++	 * unbind independently. Never use a stale dwc/gadget pointer.
++	 * trylock also avoids waiting for a child removal that may need us.
++	 */
++	if (!device_trylock(child))
++		goto again;
++	if (!device_is_bound(child))
++		goto unlock;
++	dwc = platform_get_drvdata(qcom->dwc3);
++	if (!dwc || dwc->dr_mode != USB_DR_MODE_PERIPHERAL ||
++	    !dwc->gadget || !dwc->gadget->udc)
++		goto unlock;
++	gadget = dwc->gadget;
++	new_gadget = gadget != qcom->flame_vbus_gadget;
++	changed = new_gadget || !qcom->flame_vbus_valid ||
++		  qcom->flame_vbus_present != present;
++	if (!changed && !qcom->flame_vbus_refresh)
++		goto unlock;
++
++	/* The freezable worker never runs over system-suspend clock gating.
++	 * Take our runtime-PM vote before QSCRATCH access. On error retain
++	 * the old state and retry; no invented disconnect.
++	 */
++	ret = pm_runtime_resume_and_get(qcom->dev);
++	if (ret < 0)
++		goto unlock;
++	reg = readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
++	writel(dwc3_qcom_flame_hs_session(reg, present),
++	       qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
++	readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
++	if (dwc3_qcom_flame_report(qcom->flame_vbus_valid,
++				   qcom->flame_vbus_present, new_gadget, present))
++		usb_udc_vbus_handler(gadget, present);
++	if (new_gadget) {
++		/* A retained device ref prevents address reuse across rebind.
++		 * Only live child-locked objects are passed to the UDC API.
++		 */
++		if (qcom->flame_vbus_gadget)
++			usb_put_gadget(qcom->flame_vbus_gadget);
++		qcom->flame_vbus_gadget = usb_get_gadget(gadget);
++	}
++	if (changed)
++		dev_info(qcom->dev, "Flame: physical USB session present=%d\n",
++			 present);
++	qcom->flame_vbus_present = present;
++	qcom->flame_vbus_valid = true;
++	qcom->flame_vbus_refresh = false;
++	pm_runtime_mark_last_busy(qcom->dev);
++	pm_runtime_put_autosuspend(qcom->dev);
++unlock:
++	device_unlock(child);
++again:
++	/* The provider already emits real power-supply change events, but
++	 * its low-power poll can take 5s. Recheck only its read-only PRESENT
++	 * getter once per awake second; deferrable and freezable means no
++	 * new wakeups or register/IRQ configuration on an idle phone.
++	 */
++	queue_delayed_work(system_freezable_wq, &qcom->flame_vbus_work,
++			   msecs_to_jiffies(FLAME_VBUS_RECHECK_MS));
++}
++
++static int dwc3_qcom_flame_vbus_notify(struct notifier_block *nb,
++				      unsigned long event, void *data)
++{
++	struct dwc3_qcom *qcom = container_of(nb, struct dwc3_qcom,
++					     flame_vbus_nb);
++
++	if (event == PSY_EVENT_PROP_CHANGED &&
++	    data == READ_ONCE(qcom->flame_vbus_psy))
++		mod_delayed_work(system_freezable_wq, &qcom->flame_vbus_work, 0);
++	return NOTIFY_DONE;
++}
++
++static void dwc3_qcom_flame_vbus_start(struct dwc3_qcom *qcom)
++{
++	struct device_node *np;
++	int ret;
++
++	if (!of_property_present(qcom->dev->of_node, FLAME_VBUS_PROPERTY))
++		return;
++	np = of_parse_phandle(qcom->dev->of_node, FLAME_VBUS_PROPERTY, 0);
++	if (!of_machine_is_compatible("google,floral-sm8150") ||
++	    !of_device_is_compatible(qcom->dev->of_node, "qcom,sm8150-dwc3") ||
++	    qcom->mode != USB_DR_MODE_PERIPHERAL ||
++	    usb_get_maximum_speed(&qcom->dwc3->dev) != USB_SPEED_HIGH ||
++	    of_property_present(qcom->dev->of_node, "extcon") ||
++	    !np || !of_device_is_available(np) ||
++	    !of_device_is_compatible(np, "google,flame-pm8150b-usbin-status")) {
++		dev_warn(qcom->dev, "Flame: invalid USB session source; keeping legacy behavior\n");
++		of_node_put(np);
++		return;
++	}
++	of_node_put(np);
++	INIT_DEFERRABLE_WORK(&qcom->flame_vbus_work, dwc3_qcom_flame_vbus_work);
++	qcom->flame_vbus_nb.notifier_call = dwc3_qcom_flame_vbus_notify;
++	ret = power_supply_reg_notifier(&qcom->flame_vbus_nb);
++	if (ret) {
++		dev_warn(qcom->dev, "Flame: USB session notifier failed: %d\n", ret);
++		return;
++	}
++	qcom->flame_vbus_started = true;
++	queue_delayed_work(system_freezable_wq, &qcom->flame_vbus_work, 0);
++}
++
++static void dwc3_qcom_flame_vbus_stop(struct dwc3_qcom *qcom)
++{
++	if (!qcom->flame_vbus_started)
++		return;
++	power_supply_unreg_notifier(&qcom->flame_vbus_nb);
++	disable_delayed_work_sync(&qcom->flame_vbus_work);
++	if (qcom->flame_vbus_gadget)
++		usb_put_gadget(qcom->flame_vbus_gadget);
++	if (qcom->flame_vbus_psy)
++		power_supply_put(qcom->flame_vbus_psy);
++}
++
++static void dwc3_qcom_flame_vbus_resume(struct dwc3_qcom *qcom)
++{
++	if (qcom->flame_vbus_started) {
++		qcom->flame_vbus_refresh = true;
++		mod_delayed_work(system_freezable_wq, &qcom->flame_vbus_work, 0);
++	}
++}
++#else
++static inline void dwc3_qcom_flame_vbus_start(struct dwc3_qcom *qcom) {}
++static inline void dwc3_qcom_flame_vbus_stop(struct dwc3_qcom *qcom) {}
++static inline void dwc3_qcom_flame_vbus_resume(struct dwc3_qcom *qcom) {}
++#endif
+ 
+ static int dwc3_qcom_vbus_notifier(struct notifier_block *nb,
+ 				   unsigned long event, void *ptr)
+@@ -822,6 +1064,7 @@
+ 	pm_runtime_set_active(dev);
+ 	pm_runtime_enable(dev);
+ 	pm_runtime_forbid(dev);
++	dwc3_qcom_flame_vbus_start(qcom);
+ 
+ 	return 0;
+ 
+@@ -847,6 +1090,7 @@
+ 	struct device *dev = &pdev->dev;
+ 	int i;
+ 
++	dwc3_qcom_flame_vbus_stop(qcom);
+ 	of_platform_depopulate(&pdev->dev);
+ 	platform_device_put(qcom->dwc3);
+ 
+@@ -889,6 +1133,7 @@
+ 		return ret;
+ 
+ 	qcom->pm_suspended = false;
++	dwc3_qcom_flame_vbus_resume(qcom);
+ 
+ 	return 0;
+ }
+diff --git a/sound/soc/qcom/qdsp6/flame-afe-topology.c b/sound/soc/qcom/qdsp6/flame-afe-topology.c
+--- a/sound/soc/qcom/qdsp6/flame-afe-topology.c
++++ b/sound/soc/qcom/qdsp6/flame-afe-topology.c
+@@ -25,7 +25,8 @@
+ static bool flame_afe_topology_matches(u16 port,
+ 				    const struct flame_afe_topology_meta *meta)
+ {
+-	if (meta->sample_rate != 48000)
++	/* This packet contains a topology ID only, never a rate. */
++	if (!flame_cal_topology_rate_valid(meta->sample_rate))
+ 		return false;
+ 	switch (port) {
+ 	case FLAME_AFE_RX_PORT:
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c b/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c
+--- a/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c
+@@ -107,10 +107,13 @@
+ 	memcpy(info, (const u8 *)data + sizeof(*h), n * sizeof(info[0]));
+ 	switch (h->type) {
+ 	case FLAME_ADM_TOPOLOGY:
+-		if (info[0] != 0x10000aaa || info[1] != 513 || info[2] || info[4] != 48000)
++		if (info[0] != 0x10000aaa || info[1] != 513 || info[2] ||
++		    !flame_cal_topology_rate_valid(info[4]))
+ 			return -EINVAL;
+ 		d.topology = info[0];
+ 		d.app_type = info[3];
++		/* Preserve the OEM topology-only rate, including unspecified. */
++		d.sample_rate = info[4];
+ 		break;
+ 	case FLAME_ADM_AUDPROC:
+ 		if (info[0] != 513 || info[1] || info[3] != 48000 ||
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-owner.c b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -1200,7 +1200,11 @@
+ 	int mode, ret;
+ 
+ 	if (!s || !d || d->epoch || d->acdb_id != 513 || d->path ||
+-	    d->sample_rate != 48000 || d->dma_buf_fd != -1)
++	    d->dma_buf_fd != -1 ||
++	    (d->sample_rate != 48000 &&
++	     !(d->type == FLAME_ADM_TOPOLOGY &&
++	       d->kind == FLAME_MEDIA_CAL_TOPOLOGY_METADATA &&
++	       flame_cal_topology_rate_valid(d->sample_rate))))
+ 		return -EINVAL;
+ 	mode = d->app_type == 69936 ? 0 : (d->app_type == 69940 ? 1 : -1);
+ 	if (mode < 0)
+@@ -1379,7 +1383,8 @@
+ 	if (ret)
+ 		goto out;
+ 	if (r->type != FLAME_AFE_TOPOLOGY || r->kind != FLAME_CAL_TOPOLOGY_METADATA ||
+-	    r->payload_bytes || r->dma_buf_fd != -1 || r->sample_rate != 48000 ||
++	    r->payload_bytes || r->dma_buf_fd != -1 ||
++	    !flame_cal_topology_rate_valid(r->sample_rate) ||
+ 	    !((r->path == 0 && r->acdb_id == 513 && r->topology == 0x10000ccc) ||
+ 	      (r->path == 1 && r->acdb_id == 512 && r->topology == 0x10001ccc))) {
+ 		ret = -EINVAL;
+@@ -1425,6 +1430,10 @@
+ 	route = &s->route[i];
+ 	dai = flame_owner_dai_locked(o, i);
+ 	if (!route->snapshot || !route->have_topology ||
++	    route->common.sample_rate != 48000 ||
++	    !flame_cal_topology_rate_valid(route->topology.sample_rate) ||
++	    route->common.path != route->topology.path ||
++	    route->common.acdb_id != route->topology.acdb_id ||
+ 	    !q6afe_tdm_dai_matches_apr(dai, v.afe) || !q6afe_tdm_dai_is_quiescent(dai))
+ 		return -EAGAIN;
+ 	ret = flame_fixed_global_ticket(&s->global, o, s->session_epoch, v.core, v.afe, &ticket);
+@@ -2119,7 +2128,8 @@
+ 	if (ret)
+ 		return ret;
+ 	for (i = 0; i < 2; i++) {
+-		if (!s->route[i].have_topology || !s->route[i].snapshot)
++		if (!s->route[i].have_topology || !s->route[i].snapshot ||
++		    s->route[i].common.sample_rate != 48000)
+ 			return -EAGAIN;
+ 		ret = flame_afe_inline_view(&o->source, s->route[i].snapshot,
+ 					    s->dsp_epoch, i ? FLAME_AFE_COMMON_TX : FLAME_AFE_COMMON_RX,
+diff --git a/sound/soc/qcom/qdsp6/flame-cal-metadata.c b/sound/soc/qcom/qdsp6/flame-cal-metadata.c
+--- a/sound/soc/qcom/qdsp6/flame-cal-metadata.c
++++ b/sound/soc/qcom/qdsp6/flame-cal-metadata.c
+@@ -32,10 +32,9 @@
+ static_assert(sizeof(struct flame_cal_common) == 44);
+ static_assert(sizeof(struct flame_cal_topology) == 48);
+ 
+-static bool flame_cal_route(s32 id, s32 path, s32 sample_rate)
++static bool flame_cal_route(s32 id, s32 path)
+ {
+-	return sample_rate == 48000 &&
+-	       ((id == 513 && path == 0) || (id == 512 && path == 1));
++	return (id == 513 && path == 0) || (id == 512 && path == 1);
+ }
+ 
+ int flame_cal_decode_afe_set(const void *data, size_t len,
+@@ -83,7 +82,8 @@
+ 		 * Do not infer a mapped buffer from unrelated legacy fields.
+ 		 */
+ 		memcpy(&top, data, sizeof(top));
+-		if (!flame_cal_route(top.acdb_id, top.path, top.sample_rate) ||
++		if (!flame_cal_route(top.acdb_id, top.path) ||
++		    !flame_cal_topology_rate_valid(top.sample_rate) ||
+ 		    (top.path == 0 && top.topology != 0x10000ccc) ||
+ 		    (top.path == 1 && top.topology != 0x10001ccc))
+ 			return -EINVAL;
+@@ -105,7 +105,8 @@
+ 		parsed.dma_buf_fd = base.body.mem_handle;
+ 		if (parsed.type != FLAME_AFE_CUSTOM_TOPOLOGY) {
+ 			memcpy(&common, data, sizeof(common));
+-			if (!flame_cal_route(common.acdb_id, common.path, common.sample_rate) ||
++			if (!flame_cal_route(common.acdb_id, common.path) ||
++			    common.sample_rate != 48000 ||
+ 			    (parsed.type == FLAME_AFE_COMMON_RX && common.path != 0) ||
+ 			    (parsed.type == FLAME_AFE_COMMON_TX && common.path != 1))
+ 				return -EINVAL;
+diff --git a/sound/soc/qcom/qdsp6/flame-cal-metadata.h b/sound/soc/qcom/qdsp6/flame-cal-metadata.h
+--- a/sound/soc/qcom/qdsp6/flame-cal-metadata.h
++++ b/sound/soc/qcom/qdsp6/flame-cal-metadata.h
+@@ -3,6 +3,16 @@
+ #define FLAME_CAL_METADATA_H
+ 
+ #include <linux/types.h>
++
++/*
++ * The OEM Coral loader leaves the optional rate in AFE/ADM topology-only
++ * descriptors zero. Preserve that unspecified metadata; it does NOT
++ * authorize a zero-rate data calibration, port configuration or PCM.
++ */
++static inline bool flame_cal_topology_rate_valid(s32 rate)
++{
++	return rate == 0 || rate == 48000;
++}
+ 
+ /* Exact public normal MSM AFE calibration descriptor types; no ioctl here. */
+ enum flame_cal_type {
+diff --git a/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.c b/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.c
+--- a/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.c
++++ b/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.c
+@@ -8,6 +8,7 @@
+  */
+ #include <dt-bindings/soc/qcom,apr.h>
+ #include <linux/device/bus.h>
++#include <linux/dma-mapping.h>
+ #include <linux/iommu.h>
+ #include <linux/kref.h>
+ #include <linux/module.h>
+@@ -24,6 +25,7 @@
+ 	struct q6core *core;
+ 	struct iommu_group *group;
+ 	struct iommu_domain *domain;
++	u64 dma_limit;
+ 	bool live;
+ };
+ 
+@@ -87,6 +89,74 @@
+ 	iommu_group_put(group);
+ 	return ret;
+ }
++
++/* This is the synthetic leaf that represents the original dedicated
++ * audio calibration DMA master, not a shared bus or a global IOMMU
++ * policy. Its verified stock transport can use only the old window.
++ * The ARM64 stock allocator initializes exactly floor(size/4096) pages.
++ * ACK iommu_dma_alloc_iova() caps its normal allocation by the device
++ * mask, the device bus_dma_limit, and the existing domain geometry.
++ * Set the ordinary contiguous mask and the exact ceiling before the
++ * provider is published or any attachment can be created. Never
++ * widen a platform-supplied limit or change the actual DMA domain.
++ */
++static int fl_cal_set_dma_window(struct flame_core_cal_supplier *p)
++{
++	struct device *dev = p->dev;
++	u64 limit, lo, hi;
++	int ret;
++
++	if (!dev || !p->domain || !iommu_is_dma_domain(p->domain) ||
++	    !dev->dma_mask || *dev->dma_mask < FLAME_CAL_DMA_MASK ||
++	    dev->coherent_dma_mask < FLAME_CAL_DMA_MASK || PAGE_SIZE != 4096)
++		return -ERANGE;
++	limit = min_not_zero(dev->bus_dma_limit, FLAME_CAL_IOVA_END);
++	lo = FLAME_CAL_IOVA_START;
++	hi = limit;
++	if (p->domain->geometry.force_aperture) {
++		lo = max(lo, (u64)p->domain->geometry.aperture_start);
++		hi = min(hi, (u64)p->domain->geometry.aperture_end);
++	}
++	if (lo > hi || ALIGN(lo, PAGE_SIZE) > hi ||
++	    hi - ALIGN(lo, PAGE_SIZE) < PAGE_SIZE - 1)
++		return -ERANGE;
++	ret = dma_set_mask_and_coherent(dev, FLAME_CAL_DMA_MASK);
++	if (ret)
++		return ret;
++	if (*dev->dma_mask != FLAME_CAL_DMA_MASK ||
++	    dev->coherent_dma_mask != FLAME_CAL_DMA_MASK)
++		return -ERANGE;
++	/* Per-device upstream reachability cap of this exact leaf only.
++	 * Keep the tighter existing constraint, if any. Do not modify
++	 * dma_range_map, IOMMU cookie/geometry, SID, or physical backing.
++	 */
++	dev->bus_dma_limit = limit;
++	p->dma_limit = limit;
++	return 0;
++}
++
++static int fl_cal_dma_window_live(struct flame_core_cal_supplier *p)
++{
++	struct device *dev = p->dev;
++
++	if (!dev || !dev->dma_mask || *dev->dma_mask != FLAME_CAL_DMA_MASK ||
++	    dev->coherent_dma_mask != FLAME_CAL_DMA_MASK ||
++	    p->dma_limit < FLAME_CAL_IOVA_START + PAGE_SIZE - 1 ||
++	    p->dma_limit > FLAME_CAL_IOVA_END ||
++	    dev->bus_dma_limit != p->dma_limit)
++		return -ESTALE;
++	return 0;
++}
++
++/* Immutable host build identifier only, not proof of a live DMA map. */
++static int fl_cal_window_abi_get(char *buf, const struct kernel_param *kp)
++{
++	return sprintf(buf, "stock-mask=29;start=0x10000000;end=0x1fffefff\n");
++}
++static const struct kernel_param_ops fl_cal_window_abi_ops = {
++	.get = fl_cal_window_abi_get,
++};
++module_param_cb(cal_window_abi, &fl_cal_window_abi_ops, NULL, 0444);
+ 
+ static int fl_cal_dt_check(struct device_node *np)
+ {
+@@ -193,6 +263,8 @@
+ 	}
+ 	ret = fl_cal_domain_check(p);
+ 	if (!ret)
++		ret = fl_cal_set_dma_window(p);
++	if (!ret)
+ 		ret = fl_cal_bind_core(p);
+ 	if (ret)
+ 		goto fail;
+@@ -200,6 +272,7 @@
+ 	p->live = true;
+ 	dev_info(dev, "Flame local calibration owner group=%d exclusive DMA; no DSP access\n",
+ 		 iommu_group_id(p->group));
++	dev_info(dev, "Flame CAL stock DMA window configured mask29 exact upper cap; no DSP access\n");
+ 	return 0;
+ fail:
+ 	kref_put(&p->refs, fl_core_cal_supplier_release);
+@@ -225,6 +298,8 @@
+ 	mutex_lock(&p->lock);
+ 	ret = p->live ? fl_cal_domain_check(p) : -ENODEV;
+ 	if (!ret)
++		ret = fl_cal_dma_window_live(p);
++	if (!ret)
+ 		kref_get(&p->refs);
+ 	mutex_unlock(&p->lock);
+ 	if (ret) {
+@@ -248,6 +323,8 @@
+ 		ret = -ESTALE;
+ 	else
+ 		ret = fl_cal_domain_check(p);
++	if (!ret)
++		ret = fl_cal_dma_window_live(p);
+ 	mutex_unlock(&p->lock);
+ 	return ret;
+ }
+diff --git a/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.h b/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.h
+--- a/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.h
++++ b/sound/soc/qcom/qdsp6/flame-core-cal-dma-provider.h
+@@ -1,6 +1,16 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+ #ifndef FLAME_CORE_CAL_DMA_PROVIDER_H
+ #define FLAME_CORE_CAL_DMA_PROVIDER_H
++
++/* Google Coral/Flame 4.14 msm_audio_ion uses start 0x10000000,
++ * size 0x0fffffff. Its ARM64 iommu mapping floors to whole pages
++ * before DMA-domain initialization: 65535 pages of 4096 bytes.
++ * The ordinary 29-bit mask and the exact narrower bus ceiling are
++ * deliberately distinct, not a non-contiguous DMA bitmask.
++ */
++#define FLAME_CAL_IOVA_START	0x10000000ULL
++#define FLAME_CAL_IOVA_END	0x1fffefffULL
++#define FLAME_CAL_DMA_MASK	0x1fffffffULL
+ struct device;
+ struct device_link;
+ struct q6core;
+diff --git a/sound/soc/qcom/qdsp6/flame-core-cal-dma.c b/sound/soc/qcom/qdsp6/flame-core-cal-dma.c
+--- a/sound/soc/qcom/qdsp6/flame-core-cal-dma.c
++++ b/sound/soc/qcom/qdsp6/flame-core-cal-dma.c
+@@ -324,20 +324,53 @@
+  * or hardware context modification. Exactly one ordinary page.
+  * Only the private stock wire descriptor builder consumes the mapping.
+  */
+-static int fl_core_dma_extent(struct flame_core_cal_dma *m)
++static int fl_core_dma_extent_report(struct flame_core_cal_dma *m,
++				     const char **category)
+ {
+ 	struct scatterlist *sg;
+-	u64 first, last;
++	u64 first, last, limit;
++	const char *reason = "invalid-sg";
++	int ret = -EMSGSIZE;
+ 
+ 	if (!m->sgt || m->sgt->nents != 1 || !m->sgt->sgl)
+-		return -EMSGSIZE;
++		goto out;
+ 	sg = m->sgt->sgl;
+ 	first = sg_dma_address(sg);
++	ret = -ERANGE;
++	reason = "invalid-extent";
+ 	if (sg_dma_len(sg) != PAGE_SIZE || !IS_ALIGNED(first, PAGE_SIZE) ||
+-	    check_add_overflow(first, (u64)PAGE_SIZE - 1, &last) ||
+-	    last > dma_get_mask(m->supplier))
+-		return -ERANGE;
+-	return 0;
++	    check_add_overflow(first, (u64)PAGE_SIZE - 1, &last))
++		goto out;
++	/* DSP's original pool3 handler treats a 32-bit exclusive end of
++	 * zero as a special boundary. Never send that or any mapping outside
++	 * the actual whole-page legacy calibration window. */
++	reason = "u32-end-wrap";
++	if (first <= U32_MAX && last >= U32_MAX)
++		goto out;
++	reason = "below-stock";
++	if (first < FLAME_CAL_IOVA_START)
++		goto out;
++	reason = "above-stock";
++	if (last > FLAME_CAL_IOVA_END)
++		goto out;
++	limit = READ_ONCE(m->supplier->bus_dma_limit);
++	reason = "device-limit";
++	if (dma_get_mask(m->supplier) != FLAME_CAL_DMA_MASK ||
++	    m->supplier->coherent_dma_mask != FLAME_CAL_DMA_MASK ||
++	    limit < FLAME_CAL_IOVA_START + PAGE_SIZE - 1 ||
++	    limit > FLAME_CAL_IOVA_END || last > limit)
++		goto out;
++	reason = "stock";
++	ret = 0;
++out:
++	if (category)
++		*category = reason;
++	return ret;
++}
++
++static int fl_core_dma_extent(struct flame_core_cal_dma *m)
++{
++	return fl_core_dma_extent_report(m, NULL);
+ }
+ 
+ int flame_core_cal_dma_release_locked(struct flame_core_cal_dma *m)
+@@ -390,6 +423,7 @@
+ 
+ static int fl_core_dma_attach_snapshot_locked(struct flame_core_cal_dma *m)
+ {
++	const char *category;
+ 	int ret, cleanup;
+ 
+ 	ret = fl_core_dma_owner_current(m);
+@@ -418,7 +452,10 @@
+ 		m->state = FL_CORE_DMA_QUARANTINED;
+ 		return ret;
+ 	}
+-	ret = fl_core_dma_extent(m);
++	ret = fl_core_dma_extent_report(m, &category);
++	/* Only a non-address classification of the real mapped extent. */
++	dev_info(m->supplier, "Flame CAL mapped extent class=%s ret=%d; local DMA only\n",
++		 category, ret);
+ 	if (!ret) {
+ 		m->state = FL_CORE_DMA_LOCAL_ONLY;
+ 		return 0;
+diff --git a/sound/soc/qcom/qdsp6/q6adm.c b/sound/soc/qcom/qdsp6/q6adm.c
+--- a/sound/soc/qcom/qdsp6/q6adm.c
++++ b/sound/soc/qcom/qdsp6/q6adm.c
+@@ -455,6 +455,11 @@
+ 	open->flags = ADM_LEGACY_DEVICE_SESSION;
+ 	open->mode_of_operation = path;
+ 	open->endpoint_id_1 = afe_port;
++	/* The matching stock protected RX COPP has no echo-reference
++	 * endpoint. Use the OEM explicit unavailable value for this
++	 * private exclusive playback only; leave other paths unchanged. */
++	if (copp->flame_exclusive && path == ADM_PATH_PLAYBACK)
++		open->endpoint_id_2 = 0xffff;
+ 	open->topology_id = topology;
+ 	open->dev_num_channel = channel_mode & 0x00FF;
+ 	open->bit_width = bit_width;
+diff --git a/sound/soc/qcom/qdsp6/q6core.c b/sound/soc/qcom/qdsp6/q6core.c
+--- a/sound/soc/qcom/qdsp6/q6core.c
++++ b/sound/soc/qcom/qdsp6/q6core.c
+@@ -1025,7 +1025,7 @@
+ 	struct flame_avcs_v3_txn *t = &core->v3_txn;
+ 	unsigned long flags, done;
+ 	u32 token;
+-	int ret, sent;
++	int ret, sent = 0;
+ 	const enum flame_avcs_v3_stage acked[] = {
+ 		FL_V3_MAP_ACKED, FL_V3_REGISTER_ACKED, FL_V3_REMOTE_RELEASED,
+ 	};
+@@ -1078,6 +1078,11 @@
+ 	if (ret < 0)
+ 		flame_avcs_v3_txn_lost(t, ret);
+ 	spin_unlock_irqrestore(&core->topology_lock, flags);
++	if (ret < 0)
++		dev_warn(&core->adev->dev,
++			 "Flame AVCS transfer stopped phase=%u called=%u exact_send=%u\n",
++			 (unsigned int)phase, (unsigned int)*called,
++			 (unsigned int)(*called && sent == bytes));
+ 	return ret;
+ }
+ 
+@@ -1097,7 +1102,7 @@
+ 	struct fl_v3_register_packet reg_pkt = {};
+ 	struct fl_v3_unmap_packet unmap_pkt = {};
+ 	unsigned long flags;
+-	u32 handle = 0, unmap_handle = 0;
++	u32 handle = 0, unmap_handle = 0, remote_status;
+ 	bool called, factory;
+ 	int ret, cleanup;
+ 
+@@ -1255,10 +1260,17 @@
+ fail_core:
+ 	spin_lock_irqsave(&core->topology_lock, flags);
+ 	flame_avcs_v3_txn_lost(&core->v3_txn, ret ?: -EIO);
++	/* Only the existing exact matched BASIC rejection decoder writes
++	 * remote_status; a nonzero value is distinct from a transport errno.
++	 * Do not log address, handle, token, cal content, or infer cleanup. */
++	remote_status = core->v3_txn.remote_status;
+ 	core->topology_state = FLAME_CORE_TOPOLOGY_UNKNOWN;
+ 	spin_unlock_irqrestore(&core->topology_lock, flags);
+ 	memset(ticket, 0, sizeof(*ticket));
+ 	mutex_unlock(&core->lock);
++	dev_warn(&core->adev->dev,
++		 "Flame AVCS STOP diagnosis step=%d matched_reject=%u status=0x%08x\n",
++		 *step, (unsigned int)!!remote_status, remote_status);
+ 	dev_warn(&core->adev->dev, "Flame AVCS R14 STOP step=%d ret=%d; no retry or guessed cleanup\n", *step, ret);
+ 	return ret ?: -EIO;
+ release_unsent:

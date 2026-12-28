@@ -1,0 +1,32 @@
+test_cvd_reject_stops_only_current_attempt (__main__.ActualLogGates.test_cvd_reject_stops_only_current_attempt) ... ok
+test_every_real_native_success_marker_and_pid (__main__.ActualLogGates.test_every_real_native_success_marker_and_pid) ... ok
+test_matched_kernel_cvd_core_and_no_raw (__main__.ActualLogGates.test_matched_kernel_cvd_core_and_no_raw) ... ok
+test_matched_oem_structural_markers_no_raw (__main__.ActualLogGates.test_matched_oem_structural_markers_no_raw) ... ok
+test_multiple_lines_and_new_pid_only (__main__.ActualLogGates.test_multiple_lines_and_new_pid_only) ... ok
+test_native_failure_and_raw_payload_excluded (__main__.ActualLogGates.test_native_failure_and_raw_payload_excluded) ... ok
+test_no_old_r17_ack_or_wrong_tuple_satisfies_success (__main__.ActualLogGates.test_no_old_r17_ack_or_wrong_tuple_satisfies_success) ... ok
+test_actual_no_buffer_and_two_streams_started (__main__.PreservedEntry.test_actual_no_buffer_and_two_streams_started) ... ok
+test_feedback_not_claimed_from_registration (__main__.PreservedEntry.test_feedback_not_claimed_from_registration) ... ok
+test_fresh_order_no_recovery (__main__.PreservedEntry.test_fresh_order_no_recovery) ... ok
+test_no_host_mixer_get_or_force (__main__.PreservedEntry.test_no_host_mixer_get_or_force) ... ok
+test_original_validated_persist_shell_unchanged (__main__.PreservedEntry.test_original_validated_persist_shell_unchanged) ... ok
+test_r18_guard_requires_readonly_abi_before_single_arm (__main__.PreservedEntry.test_r18_guard_requires_readonly_abi_before_single_arm) ... ok
+test_r19_reply_marker_before_single_arm (__main__.PreservedEntry.test_r19_reply_marker_before_single_arm) ... ok
+test_second_only_after_first_retirement_and_actual_user_confirmation (__main__.PreservedEntry.test_second_only_after_first_retirement_and_actual_user_confirmation) ... ok
+test_actual_matched_all_pass (__main__.RealProof.test_actual_matched_all_pass) ... ok
+test_matching_probe_identical (__main__.RealProof.test_matching_probe_identical) ... ok
+test_wrong_actual_kernel_platform_refused (__main__.RealProof.test_wrong_actual_kernel_platform_refused) ... ok
+test_wrong_every_vendor_member_refused (__main__.RealProof.test_wrong_every_vendor_member_refused) ... ok
+test_actual_fresh_marker_and_single_core_anchor_patterns (__main__.RepeatMarkers.test_actual_fresh_marker_and_single_core_anchor_patterns) ... ok
+test_clean_generations_exact_filter (__main__.RepeatMarkers.test_clean_generations_exact_filter) ... ok
+test_period_evidence_pattern_and_same_running_path (__main__.RepeatMarkers.test_period_evidence_pattern_and_same_running_path) ... ok
+test_real_phase_proof_markers_and_boundaries (__main__.RepeatMarkers.test_real_phase_proof_markers_and_boundaries) ... ok
+test_actual_sequence_success_and_every_missing_or_duplicate_terminal (__main__.Stage5.test_actual_sequence_success_and_every_missing_or_duplicate_terminal) ... ok
+test_actual_stage5_proof_wired_and_not_replayed (__main__.Stage5.test_actual_stage5_proof_wired_and_not_replayed) ... ok
+test_stage5_actual_safe_filter (__main__.Stage5.test_stage5_actual_safe_filter) ... ok
+test_stage5_no_previous_or_wrong_order_success (__main__.Stage5.test_stage5_no_previous_or_wrong_order_success) ... ok
+
+----------------------------------------------------------------------
+Ran 27 tests in 0.322s
+
+OK

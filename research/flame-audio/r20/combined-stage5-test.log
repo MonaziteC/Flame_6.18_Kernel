@@ -1,0 +1,81 @@
+provider case=0 ret=0 refs balanced PASS
+provider case=1 ret=-19 refs balanced PASS
+provider case=2 ret=-19 refs balanced PASS
+provider case=3 ret=-19 refs balanced PASS
+provider case=4 ret=-18 refs balanced PASS
+provider case=5 ret=-6 refs balanced PASS
+provider case=6 ret=-18 refs balanced PASS
+provider case=7 ret=-18 refs balanced PASS
+provider case=8 ret=-18 refs balanced PASS
+provider case=9 ret=-18 refs balanced PASS
+provider case=10 ret=-517 refs balanced PASS
+provider case=11 ret=-18 refs balanced PASS
+provider case=12 ret=-6 refs balanced PASS
+provider case=13 ret=-22 refs balanced PASS
+provider case=14 ret=-19 refs balanced PASS
+provider case=15 ret=-18 refs balanced PASS
+provider case=16 ret=-18 refs balanced PASS
+provider case=17 ret=-517 refs balanced PASS
+provider case=18 ret=-18 refs balanced PASS
+provider case=19 ret=-18 refs balanced PASS
+provider case=20 ret=-517 refs balanced PASS
+provider case=21 ret=-19 refs balanced PASS
+provider case=22 ret=-12 refs balanced PASS
+provider case=23 ret=0 refs balanced PASS
+provider case=24 ret=0 refs balanced PASS
+provider case=25 ret=-34 refs balanced PASS
+provider case=26 ret=-34 refs balanced PASS
+provider case=27 ret=-34 refs balanced PASS
+provider case=28 ret=-34 refs balanced PASS
+provider case=29 ret=-5 refs balanced PASS
+provider case=30 ret=-34 refs balanced PASS
+provider case=31 ret=-34 refs balanced PASS
+provider case=32 ret=-34 refs balanced PASS
+provider case=33 ret=-34 refs balanced PASS
+provider case=34 ret=0 refs balanced PASS
+provider case=35 ret=0 refs balanced PASS
+provider case=36 ret=0 refs balanced PASS
+provider case=37 ret=-34 refs balanced PASS
+PASS 38 probe paths incl exact mask/cap/geometry and no broadening, repeated live checks; + typed live/removal/reference safety; no DMA or DSP
+PASS bind requires actual typed supplier; typed mock success retains and balances all refs, no map
+case=0 ret=0 map=1 unmap=1 retained=0 PASS
+case=1 ret=-13 map=0 unmap=0 retained=0 PASS
+case=2 ret=-13 map=0 unmap=0 retained=0 PASS
+case=3 ret=-5 map=0 unmap=0 retained=0 PASS
+case=4 ret=-12 map=0 unmap=0 retained=0 PASS
+case=5 ret=-5 map=0 unmap=0 retained=0 PASS
+case=6 ret=-74 map=0 unmap=0 retained=0 PASS
+case=7 ret=-19 map=0 unmap=0 retained=0 PASS
+case=8 ret=-12 map=0 unmap=0 retained=0 PASS
+case=9 ret=-13 map=0 unmap=0 retained=0 PASS
+case=10 ret=-5 map=0 unmap=0 retained=0 PASS
+case=11 ret=-12 map=0 unmap=0 retained=0 PASS
+case=12 ret=-5 map=0 unmap=0 retained=0 PASS
+case=13 ret=-5 map=0 unmap=0 retained=0 PASS
+case=14 ret=-5 map=0 unmap=0 retained=0 PASS
+case=15 ret=-90 map=1 unmap=1 retained=0 PASS
+case=16 ret=-34 map=1 unmap=1 retained=0 PASS
+case=17 ret=-34 map=1 unmap=1 retained=0 PASS
+case=18 ret=-34 map=1 unmap=1 retained=0 PASS
+case=19 ret=-116 map=0 unmap=0 retained=0 PASS
+case=20 ret=-116 map=0 unmap=0 retained=1 PASS
+case=21 ret=-116 map=1 unmap=0 retained=1 PASS
+case=22 ret=-129 map=0 unmap=0 retained=0 PASS
+case=23 ret=-129 map=0 unmap=0 retained=0 PASS
+case=24 ret=-129 map=0 unmap=0 retained=0 PASS
+case=25 ret=-74 map=0 unmap=0 retained=0 PASS
+PASS removal loss retains all local refs; no rebind cleanup
+PASS invalid live supplier/domain/multi-member group fails before allocation
+PASS actual local factory API creates exact private 4060B+zero36, independent of user source, maps/releases local only
+PASS local factory digest/coverage/size/owner loss fail closed; typed NULL rejected
+PASS local-only mapping cannot be promoted to a remote source
+PASS exact typed source, arming, matching wire/handle, terminal release only, no replay
+PASS native >32-bit IOVA, mismatched dedicated SID and multi-member group refused before arming
+PASS proven initial unsent cancellation releases same local map, does not reopen source
+PASS zero handle, wrong phase/peer/epoch, changed SG, timeout and invalid cancellation quarantine without freeing
+PASS unknown REGISTER and lost owner at UNMAP ACK retain all mapping refs
+PASS separate exact independent kernel factory authority, no fake HAL lease, per-boot one-shot across rebind
+PASS actual typed UNKNOWN source lost mid-transaction quarantines mapping
+PASS 25 added actual stock window/IOVA class/known-local release/exact maximum bound and quarantine checks
+PASS 50 full production CORE request/transport/OEM terminal ACK/actual typed lease bridge/real-state ticket paths (mock hardware only)\nPASS 300 actual strict ADM callback cases (legacy+OEM, denial/duplicate/peer/token/ports/result).
+PASS 195 actual V3 peer/token/queued+terminal/authority/unknown state cases; no device, DMA or transport.\n
