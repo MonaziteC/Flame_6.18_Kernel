@@ -1,0 +1,60 @@
+{
+  "release": "R23-F12",
+  "device": "flame",
+  "base_ack_commit": "3dd93d5f1d922d5aa97103f2322c46b724c62e17",
+  "base_f11_ram_img_sha256": "f3aea634fa00071e87aeb65c62b262f0e5b9738738b71a8278af7b602ab886e9",
+  "vendor_f6_sha256": "ab5a7da5bccbd081ed6b4e4e60fe4754f576b31999018cfa3a15779f839c67e1",
+  "kernel_release": "6.18.39-4k-g3dd93d5f1d92-dirty",
+  "vermagic": "6.18.39-4k-g3dd93d5f1d92-dirty SMP preempt mod_unload modversions aarch64",
+  "banner": "Linux version 6.18.39-4k-g3dd93d5f1d92-dirty (spark@ace) (Debian clang version 19.1.7 (3~deb12u1), Debian LLD 19.1.7) # SMP PREEMPT ",
+  "compiler": "Debian clang version 19.1.7 (3~deb12u1), Debian LLD 19.1.7",
+  "pahole": "v1.30",
+  "elfutils_libdw": "0.192 (zstd-enabled)",
+  "config_sha256": "d15da3593497ce256701b2a757a79f997d28f329158ac25f5331c3c52e1d407c",
+  "f11_to_f12_patch_sha256": "9f8936844bd45c59a4b25d4036b9637f95e46969fbb832bc34ed9f9ea4fcefb9",
+  "artifacts": {
+    "Image": {
+      "bytes": 54368768,
+      "sha256": "07fbab995130d6949cd2cac588d7c1d47112583f2c5200d4eeb160278ec1aeb8"
+    },
+    "Image.gz": {
+      "bytes": 21168204,
+      "sha256": "8df8fd12313e74cffe77364b2d373cc2cca633117966a0ec9c94a91d3feef047"
+    },
+    "f11.ramdisk": {
+      "bytes": 2965306,
+      "sha256": "a443971b11c758ff10c6abff660d82165e8fbc74f3a3a223744b3f1e8cdaa0b1"
+    },
+    "f11.dtb": {
+      "bytes": 117477,
+      "sha256": "8bf55bfffe61088c0419463e1a6df368352f503b411c9cf254e74e6ad605909b"
+    },
+    "1-loader.img": {
+      "bytes": 610304,
+      "sha256": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc"
+    },
+    "2-ram.img": {
+      "bytes": 24260608,
+      "sha256": "c650b3df54bd9657c8dabf36dbe81f0bb54a8b29bf0a7271f24c531ee1994374",
+      "boot_id_sha1": "f06f8f06eb04f256836b1b271159ead896b3dbef"
+    },
+    "Flame-R23-F12-RAM.zip": {
+      "bytes": 24535620,
+      "sha256": "f378152ddf0d5bc6958bb9d7e8862ad7ccb9d33bc70a863bfe025b43c9af0caf"
+    }
+  },
+  "checks": {
+    "host_unit_tests_test_f12_py": "PASS (UBSan + -Wall -Wextra -Werror)",
+    "ramdisk_ko_crc_match": "420/420",
+    "ramdisk_ko_vermagic_exact_match": true,
+    "f12_markers_in_image": [
+      "Flame F12 ASM VOL_CTRL unity gain=0x2000 mute=0 ACK",
+      "Flame F12 RTAC_AUDVOL",
+      "Flame F12 PCM non-zero samples verified",
+      "Flame F12 PCM WARNING"
+    ],
+    "cs35l36_amp_protection_preserved": true,
+    "selinux_enforcing_preserved": true,
+    "android_framework_untouched": true
+  }
+}
