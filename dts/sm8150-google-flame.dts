@@ -1700,7 +1700,7 @@
 	};
 
 	tert_mi2s_active: tert-mi2s-active-state {
-		pins = "gpio131", "gpio133", "gpio134";
+		pins = "gpio131", "gpio133", "gpio134", "gpio135";
 		function = "ter_mi2s";
 		drive-strength = <8>;
 		bias-disable;
