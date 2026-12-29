@@ -1,0 +1,93 @@
+--- a/sound/soc/qcom/qdsp6/q6adm.c
++++ b/sound/soc/qcom/qdsp6/q6adm.c
+@@ -14,6 +14,7 @@
+ #include <linux/sched.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/apr.h>
++#include "flame-small-apr.h"
+ #include <sound/asound.h>
+ #include "q6adm.h"
+ #include "q6afe.h"
+@@ -199,7 +200,14 @@
+ 	adm->reply_pending = true;
+ 	spin_unlock_irqrestore(&adm->reply_lock, flags);
+ 
+-	ret = apr_send_pkt(adm->apr, pkt);
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	if (strict && (pkt->hdr.opcode == ADM_CMD_SHARED_MEM_MAP_REGIONS ||
++		       pkt->hdr.opcode == ADM_CMD_SHARED_MEM_UNMAP_REGIONS ||
++		       (pkt->hdr.opcode == FM_ADM_SET && pkt->hdr.pkt_size == 36)))
++		ret = flame_apr_send_small(adm->apr, pkt, &adm->disconnected);
++	else
++#endif
++		ret = apr_send_pkt(adm->apr, pkt);
+ 	if (strict)
+ 		*outcome = Q6ADM_UNKNOWN;
+ 	if (ret < 0 || (strict && ret != pkt->hdr.pkt_size)) {
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -7,6 +7,7 @@
+ #include <linux/wait.h>
+ #include <linux/module.h>
+ #include <linux/soc/qcom/apr.h>
++#include "flame-small-apr.h"
+ #include <linux/device.h>
+ #include <linux/of_platform.h>
+ #include <linux/spinlock.h>
+@@ -656,7 +657,7 @@
+ 
+ /* Only the exact actual Flame OEM private ASM response producers:
+  * APR_END_COMMAND Basic: CMD_RSP / 8 bytes
+- * shared memory MAP dedicated response: CMD_RSP / 4 bytes
++ * shared memory MAP dedicated response: CMD_RSP or EVENT / 4 bytes
+  * WRITE_DONE_V2 event: EVENT / 16 bytes
+  * The OEM APR allocator adds exactly 32 header bytes (v1, eight
+  * words); the router already validated and removed those extension
+@@ -683,6 +684,9 @@
+ 	case ASM_CMDRSP_SHARED_MEM_MAP_REGIONS:
+ 		if (bytes != sizeof(u32))
+ 			return false;
++		/* Allow the same v1 dedicated MAP envelope as ADM. */
++		if (h->hdr_field == APR_HDR_FIELD(APR_MSG_TYPE_EVENT, 8, 1))
++			return h->pkt_size == 32 + bytes;
+ 		oem_type = APR_MSG_TYPE_CMD_RSP;
+ 		break;
+ 	case ASM_DATA_EVENT_WRITE_DONE_V2:
+@@ -836,7 +840,7 @@
+ 	ac->mem_mode = true;
+ 	ac->pending = true;
+ 	spin_unlock_irqrestore(&ac->lock, flags);
+-	sent = apr_send_pkt(ac->adev, pkt);
++	sent = flame_apr_send_small(ac->adev, pkt, &a->disconnected);
+ 	if (sent == pkt->hdr.pkt_size) {
+ 		bool done = wait_for_completion_timeout(&ac->reply, 5 * HZ);
+ 
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-small-apr.h
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#ifndef FLAME_SMALL_APR_H
++#define FLAME_SMALL_APR_H
++#include <linux/delay.h>
++#include <linux/soc/qcom/apr.h>
++
++/* Sleepable setup/teardown only. On Flame GLINK trysend, -EBUSY
++ * precedes TX when no free remote intent exists. Never replay a
++ * submitted command, short send, DSP rejection or response timeout.
++ */
++static inline int flame_apr_send_small(struct apr_device *adev,
++				       struct apr_pkt *pkt, const bool *gone)
++{
++	int ret, retries = 0;
++
++	for (;;) {
++		if (READ_ONCE(*gone))
++			return -ENODEV;
++		ret = apr_send_pkt(adev, pkt);
++		if (ret != -EBUSY || retries == 8)
++			return ret;
++		retries++;
++		usleep_range(500, 1000);
++	}
++}
++#endif
