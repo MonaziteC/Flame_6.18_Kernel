@@ -1,0 +1,262 @@
+--- a/flame_audio_persist_check.c
++++ b/flame_audio_persist_check.c
+@@ -30,7 +30,8 @@
+ #define BYNAME "/dev/block/platform/soc/1d84000.ufshc/by-name/persist"
+ #define STAGE_PROP "vendor.flame.audio.persist_stage"
+ struct snapshot { bool ram, src, sub; };
+-static int err(const char *why){fprintf(stderr,"flame-audio-persist: %s\n",why);return 1;}
++#include "flame_boot_diag.h"
++static int err(const char *why){fl_diag_error_once(why);fprintf(stderr,"flame-audio-persist: %s\n",why);return 1;}
+ static bool same(const struct stat *a,const struct stat *b){return a->st_dev==b->st_dev && a->st_ino==b->st_ino;}
+ static bool opt(const char *s,const char *wanted){size_t n=strlen(wanted);for(;s&&*s;){const char *p=strchr(s,',');if((size_t)(p?p-s:(ptrdiff_t)strlen(s))==n && !strncmp(s,wanted,n))return true;s=p?p+1:NULL;}return false;}
+ static bool ispart(const char *s){if(strncmp(s,"/dev/block/sd",13))return false;s+=13;const char *p=s;while(*s>='a'&&*s<='z')s++;if(s==p)return false;p=s;while(*s>='0'&&*s<='9')s++;return s>p && !*s;}
+@@ -95,19 +96,23 @@
+ FILE *f=fopen("/proc/self/mountinfo","re");struct snapshot st;bool ok=f&&inventory(f,dev,&st);if(f)fclose(f);if(!ok)return err("mount inventory unexpected");
+ if(!exact(AUDIO,&s,true))return err("stock audio destination redirected or absent");
+ if(!st.sub&&(s.st_dev!=ram.st_dev||!empty(AUDIO)))return err("would shadow existing audio data");
+-if(!st.src){if(!first)return err("init source mount failed"); if(lstat(SOURCE,&s)==0){if(!exact(SOURCE,&s,true)||s.st_dev!=ram.st_dev||s.st_uid!=0||(s.st_mode&0022)||!empty(SOURCE))return err("source target not dedicated empty RAM");}else if(errno!=ENOENT)return err("uninspectable source target"); if(!ready()){if(proof_only)return err("lost suppliers");goto retry_suppliers;} return __system_property_set(STAGE_PROP,"mount")?err("publish mount request rejected"):0;}
++if(!st.src){if(!first)return err("init source mount failed"); if(lstat(SOURCE,&s)==0){if(!exact(SOURCE,&s,true)||s.st_dev!=ram.st_dev||s.st_uid!=0||(s.st_mode&0022)||!empty(SOURCE))return err("source target not dedicated empty RAM");}else if(errno!=ENOENT)return err("uninspectable source target"); if(!ready()){if(proof_only)return err("lost suppliers");goto retry_suppliers;} return fl_stage_publish("mount")?err("publish mount request rejected"):0;}
+ if(!exact(SOURCE,&s,true)||s.st_dev!=dev||!exact(SOURCE "/audio",&src,true)||src.st_dev!=dev||!metadata(SOURCE "/audio" XCAL,&cal)||cal.st_dev!=dev)return err("original mounted calibration metadata not verified");
+-if(!st.sub){if(final)return err("init subtree bind failed");if(!ready()){if(proof_only)return err("lost suppliers");goto retry_suppliers;} return __system_property_set(STAGE_PROP,"bind")?err("publish bind request rejected"):0;}
++if(!st.sub){if(final)return err("init subtree bind failed");if(!ready()){if(proof_only)return err("lost suppliers");goto retry_suppliers;} return fl_stage_publish("bind")?err("publish bind request rejected"):0;}
+ if(!exact(AUDIO,&s,true)||!same(&src,&s)||!metadata(AUDIO XCAL,&checked)||!same(&cal,&checked))return err("different physical calibration object");
+ if(!ready()){if(proof_only)return err("lost suppliers");goto retry_suppliers;}
+-if(!final)return __system_property_set(STAGE_PROP,"verify")?err("publish final verification request rejected"):0;
++if(!final)return fl_stage_publish("verify")?err("publish final verification request rejected"):0;
+ if(proof_only)return 0;
+-if(__system_property_set(STAGE_PROP,"verified_hold"))return err("publish verified HOLD failed");
++if(fl_stage_publish("verified_hold"))return err("publish verified HOLD failed");
++fl_diag_event(FL_LOG_INFO,"original_readonly_calibration_verified",0,0);
+ fprintf(stderr,"flame-audio-persist: original read-only calibration subtree verified (no bytes read)\n");return 0;}
+ #include "flame_recovery.h"
+ int main(int n,char**v){if(n!=2)return err("wrong argument count");
+- if(!strcmp(v[1],"cycle"))return flame_cycle();
+- if(!strcmp(v[1],"finish")){return fl_transition("recovery_start","blocked")?0:1;}
+- if(!strcmp(v[1],"aborted")){return fl_transition("recovery_stop","blocked")?0:1;}
++ if(!strcmp(v[1],"cycle")){fl_diag_event(FL_LOG_INFO,"cycle_enter",0,0);return flame_cycle();}
++ if(!strcmp(v[1],"finish")){fl_diag_event(FL_LOG_INFO,"finish_watchdog",0,0);return fl_transition("recovery_start","blocked")?0:1;}
++ if(!strcmp(v[1],"aborted")){fl_diag_event(FL_LOG_INFO,"abort_watchdog",0,0);return fl_transition("recovery_stop","blocked")?0:1;}
+  if(!strcmp(v[1],"inspect"))return err("internal phase only");
++ if(!strcmp(v[1],"pre"))fl_diag_event(FL_LOG_INFO,"pre_enter",0,0);
++ else if(!strcmp(v[1],"source"))fl_diag_event(FL_LOG_INFO,"source_enter",0,0);
++ else if(!strcmp(v[1],"bound"))fl_diag_event(FL_LOG_INFO,"bound_enter",0,0);
+  return run(v[1]);}
+--- /dev/null
++++ b/flame_boot_diag.h
+@@ -0,0 +1,43 @@
++#ifndef FLAME_BOOT_DIAG_H
++#define FLAME_BOOT_DIAG_H
++/* Fixed diagnostic-only tags. No policy authority; no file or DSP reads.
++ * liblog main-buffer uses nonblocking logdw. Never retry on log failure.
++ * Per-poll classes have separate last-event/rate ceilings. */
++#ifdef __ANDROID__
++#include <android/log.h>
++#endif
++enum {FL_LOG_INFO=4,FL_LOG_ERROR=6};
++enum {FL_SLOT_PID,FL_SLOT_CARD,FL_SLOT_GUARD,FL_SLOT_REPORT,FL_SLOT_FINISH,FL_SLOT_COUNT};
++static void fl_diag_event(int priority,const char*reason,int a,int b){
++ int saved=errno;
++ struct timespec ts={0,0};(void)clock_gettime(CLOCK_BOOTTIME,&ts);
++ long long ms=(long long)ts.tv_sec*1000+ts.tv_nsec/1000000;
++ char buf[256];
++ int n=snprintf(buf,sizeof(buf),"boot_ms=%lld verifier_pid=%ld event=%s a=%d b=%d",
++                ms,(long)getpid(),reason,a,b);
++ if(n>0&&(size_t)n<sizeof(buf)){
++#ifdef __ANDROID__
++   (void)__android_log_write(priority,"FlameAudioVerify",buf);
++#else
++   (void)priority;
++   (void)fprintf(stderr,"FlameAudioVerify: %s\n",buf);
++#endif
++ }
++ errno=saved;
++}
++static void fl_diag_once(unsigned slot,int id,const char*reason,int a,int b){
++ static struct{bool valid;int id;unsigned count;} last[FL_SLOT_COUNT];
++ if(slot>=FL_SLOT_COUNT||last[slot].count>=12||
++    (last[slot].valid&&last[slot].id==id))return;
++ last[slot].valid=true;last[slot].id=id;last[slot].count++;
++ fl_diag_event(FL_LOG_INFO,reason,a,b);
++}
++/* run("inspect") may be polled repeatedly; don't flood logd with the same
++ * negative reason. All callers pass static literals, never user data. */
++static void fl_diag_error_once(const char *reason){
++ static const char *last;static unsigned count;
++ if(count>=20||(last&&!strcmp(last,reason)))return;
++ last=reason;count++;
++ fl_diag_event(FL_LOG_ERROR,reason,0,0);
++}
++#endif
+--- a/flame_card_ready.h
++++ b/flame_card_ready.h
+@@ -44,9 +44,19 @@
+     /* Stage8 intentionally retains the card after provider admission failure.
+      * Thus existence of a card alone is not sufficient. Any actual claim,
+      * manual ARM, or consumed state prohibits this service-lifecycle gate. */
+-    return oneline(FLAME_F5_STAGE,"7",false) &&
+-           oneline(FLAME_F5_ERRNO,"0",false) &&
+-           oneline(FLAME_F5_OWNER,"unarmed",false);
++    if (!oneline(FLAME_F5_STAGE,"7",false)) {
++        fl_diag_once(FL_SLOT_CARD,1,"card_stage_not7_or_unreadable",0,0);
++        return false;
++    }
++    if (!oneline(FLAME_F5_ERRNO,"0",false)) {
++        fl_diag_once(FL_SLOT_CARD,2,"card_errno_nonzero_or_unreadable",0,0);
++        return false;
++    }
++    if (!oneline(FLAME_F5_OWNER,"unarmed",false)) {
++        fl_diag_once(FL_SLOT_CARD,3,"owner_not_unarmed_or_unreadable",0,0);
++        return false;
++    }
++    return true;
+ }
+ 
+ static bool flame_card_ready(void)
+@@ -54,9 +64,13 @@
+     /* The measured Pixel4 exposes the sole primary sound card at C0. Do not
+      * guess another card index/path; allow only this board's explicit ALSA id.
+      * The native HAL independently performs the full mixer ABI self-check. */
+-    if(!flame_local_card_state() ||
+-       !flame_class_matches("/sys/class/sound/card0",FLAME_F5_CARD_SYS) ||
+-       !oneline(FLAME_F5_CARD_SYS "/id","GooglePixel4",false)) return false;
++    if(!flame_local_card_state()) return false;
++    if(!flame_class_matches("/sys/class/sound/card0",FLAME_F5_CARD_SYS)) {
++        fl_diag_once(FL_SLOT_CARD,4,"card_class_identity_failed",0,0);return false;
++    }
++    if(!oneline(FLAME_F5_CARD_SYS "/id","GooglePixel4",false)) {
++        fl_diag_once(FL_SLOT_CARD,5,"card_id_failed",0,0);return false;
++    }
+ 
+     static const struct {
+         const char *node,*classnode,*realnode,*devfile; unsigned maj;
+@@ -67,9 +81,18 @@
+         {"/dev/msm_cirrus_playback","/sys/class/misc/msm_cirrus_playback",FLAME_F5_MISC_SYS "/msm_cirrus_playback",FLAME_F5_MISC_SYS "/msm_cirrus_playback/dev",10},
+     };
+     for(size_t i=0;i<sizeof(expected)/sizeof(expected[0]);++i){
+-        if(!flame_class_matches(expected[i].classnode,expected[i].realnode) ||
+-           !flame_char_matches(expected[i].node,expected[i].devfile,expected[i].maj)) return false;
++        if(!flame_class_matches(expected[i].classnode,expected[i].realnode)) {
++            fl_diag_once(FL_SLOT_CARD,10+(int)i,"endpoint_class_identity_failed",(int)i,0);return false;
++        }
++        if(!flame_char_matches(expected[i].node,expected[i].devfile,expected[i].maj)) {
++            fl_diag_once(FL_SLOT_CARD,20+(int)i,"endpoint_metadata_failed",(int)i,0);return false;
++        }
++    }
++    if (!flame_local_card_state())return false;
++    if (!oneline(FLAME_F5_CARD_SYS "/id","GooglePixel4",false)){
++        fl_diag_once(FL_SLOT_CARD,5,"card_id_failed",0,0);return false;
+     }
+-    return flame_local_card_state() && oneline(FLAME_F5_CARD_SYS "/id","GooglePixel4",false);
++    fl_diag_once(FL_SLOT_CARD,100,"exact_card_and_four_endpoints_verified",0,0);
++    return true;
+ }
+ #endif
+--- a/flame_recovery.h
++++ b/flame_recovery.h
+@@ -7,7 +7,12 @@
+  if(!fl_transition(stage,"blocked"))return err("verifier phase changed; no action");
+  return err(reason);
+ }
+-static bool fl_guard(void){return ready()&&flame_card_ready()&&run("inspect")==0;}
++static bool fl_guard(void){
++ if (!ready()){fl_diag_once(FL_SLOT_GUARD,1,"suppliers_or_boot_floor_unready",0,0);return false;}
++ if (!flame_card_ready()){fl_diag_once(FL_SLOT_GUARD,2,"card_gate_unready",0,0);return false;}
++ if (run("inspect")!=0){fl_diag_once(FL_SLOT_GUARD,3,"readonly_revalidation_failed",0,0);return false;}
++ fl_diag_once(FL_SLOT_GUARD,4,"source_card_owner_gate_verified",0,0);return true;
++}
+ static bool fl_current(int pid,int fd){return pid>1&&fl_alive(fd)==1&&fl_authority()==pid;}
+ static bool fl_valid_target(int pid,int fd){
+  if (!fl_current(pid,fd)||fl_prop_pid(FL_PRIMARY)!=pid||!fl_guard())return false;
+@@ -15,6 +20,7 @@
+ }
+ static int fl_advance_ready(const char *stage,int p,int fd){
+  if(!fl_valid_target(p,fd)||!fl_stage(stage))return fl_block(stage,"physical primary or source lost before release");
++ fl_diag_event(FL_LOG_INFO,"real_primary_marker_matches_pinned_service",p,0);
+  return fl_transition(stage,"ready")?0:err("verified primary release rejected");
+ }
+ static int flame_cycle(void){
+@@ -22,6 +28,7 @@
+  if(now<0||!fl_stage(s))return err("not eligible; no recovery");
+  for(int64_t t=now;t>=now&&t-now<60000;t=fl_now()){
+     int a=fl_authority(), c=fl_prop_pid(FL_COLD), p=fl_prop_pid(FL_PRIMARY);
++    fl_diag_once(FL_SLOT_REPORT,c>1?1:p>1?2:0,"hal_phase_pid_reports",c,p);
+     if(c<0||p<0)return fl_block(s,"invalid HAL report");
+     if(a>1 && p>1 && p==a && c==0){
+       int f=fl_pidfd(a);if(f<0)return fl_block(s,"cannot pin ordinary HAL process");
+@@ -39,6 +46,7 @@
+  if(!fl_guard()||!fl_current(old,fd)||fl_prop_pid(FL_COLD)!=old||fl_prop_pid(FL_PRIMARY)!=0){
+    fl_close(fd);return fl_block(s,"stale pre-stop snapshot; no action");
+  }
++ fl_diag_event(FL_LOG_INFO,"cold_miss_target_pinned",old,0);
+  if(!fl_transition(s,"recovery_stop")){fl_close(fd);return err("single stop not admitted");}
+  const int64_t stop=fl_now();int newpid=-1,newfd=-1;
+  for(int64_t t=stop;stop>=0&&t>=stop&&t-stop<12000;t=fl_now()){
+@@ -58,6 +66,7 @@
+     * causes init's watchdog to restore audioserver and latch BLOCKED. */
+    return err("new HAL generation not proven or source changed; restore only");
+  }
++ fl_diag_event(FL_LOG_INFO,"new_hal_pid_pinned",old,newpid);
+  if(!fl_transition("recovery_stop","recovery_start")){
+    fl_close(newfd);return err("start request not admitted; watchdog restores");
+  }
+@@ -65,9 +74,15 @@
+   * successor found by a second process. Never repeat stop/start. */
+  const char *next="recovery_start";const int64_t began=fl_now();
+  for(int64_t t=began;began>=0&&t>=began&&t-began<60000;t=fl_now()){
+-   if(!fl_current(newpid,newfd)||!fl_stage(next)||fl_prop_pid(FL_COLD)!=old)break;
++   if(!fl_current(newpid,newfd)){fl_diag_event(FL_LOG_ERROR,"pinned_new_service_lost",newpid,0);break;}
++   if(!fl_stage(next)){fl_diag_event(FL_LOG_ERROR,"recovery_phase_lost",newpid,0);break;}
++   if(fl_prop_pid(FL_COLD)!=old){fl_diag_event(FL_LOG_ERROR,"immutable_cold_marker_lost",old,0);break;}
+    int current=fl_prop_pid(FL_PRIMARY);
+-   if(current<0||(current>0&&current!=newpid))break;
++   if(current<0||(current>0&&current!=newpid)){
++     fl_diag_event(FL_LOG_ERROR,"unexpected_primary_report",current,newpid);break;
++   }
++   if(!current)fl_diag_once(FL_SLOT_FINISH,1,"new_primary_marker_pending",newpid,0);
++   else fl_diag_once(FL_SLOT_FINISH,2,"new_primary_marker_observed",newpid,0);
+    if(current==newpid&&fl_valid_target(newpid,newfd)){
+      int r=fl_advance_ready(next,newpid,newfd);fl_close(newfd);return r;
+    }
+--- a/flame_recovery_io.h
++++ b/flame_recovery_io.h
+@@ -16,10 +16,17 @@
+  memcpy(out,buf,n);out[n]=0;return true;
+ }
+ static bool fl_stage(const char *want){char s[96];return fl_prop(STAGE_PROP,s,sizeof(s))&&!strcmp(s,want);}
++/* Logs only literal phase requests already admitted, not arbitrary property
++ * contents. Preserve the exact return value and errno of the real setter. */
++static int fl_stage_publish(const char *to) {
++ int ret=__system_property_set(STAGE_PROP,to);
++ fl_diag_event(ret?FL_LOG_ERROR:FL_LOG_INFO,to,ret,0);
++ return ret;
++}
+ static bool fl_transition(const char *from,const char *to){
+  /* Each nonterminal stage has only one writer service; no backwards transitions. */
+  if(!fl_stage(from))return false;
+- return __system_property_set(STAGE_PROP,to)==0;
++ return fl_stage_publish(to)==0;
+ }
+ static int fl_parse(const char*s){
+  if(!*s||!strcmp(s,"0"))return 0;
+@@ -29,16 +36,16 @@
+ }
+ static int fl_prop_pid(const char*k){char b[96];return fl_prop(k,b,sizeof(b))?fl_parse(b):-1;}
+ static int fl_authority(void){
+- int fd=open(FL_PIDFILE,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);if(fd<0)return -1;
++ int fd=open(FL_PIDFILE,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);if(fd<0){fl_diag_once(FL_SLOT_PID,1,"pidfile_open_failed",errno,0);return -1;}
+  char b[32]={0}, label[120];struct stat st;int r=-1;
+  const char want[]="u:object_r:vendor_flame_audio_hal_pidfile:s0";
+  ssize_t ln=fgetxattr(fd,"security.selinux",label,sizeof(label));
+- if((ln!=(ssize_t)sizeof(want)&&ln!=(ssize_t)sizeof(want)-1)||memcmp(label,want,(size_t)ln))goto end;
++ if((ln!=(ssize_t)sizeof(want)&&ln!=(ssize_t)sizeof(want)-1)||memcmp(label,want,(size_t)ln)){fl_diag_once(FL_SLOT_PID,2,"pidfile_label_failed",0,0);goto end;}
+  if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid||st.st_gid||st.st_nlink!=1||
+-    (st.st_mode&0022)||st.st_size<1||st.st_size>15)goto end;
+- ssize_t n=read(fd,b,sizeof(b)-1);if(n!=st.st_size||n<=0||memchr(b,0,n))goto end;
++    (st.st_mode&0022)||st.st_size<1||st.st_size>15){fl_diag_once(FL_SLOT_PID,3,"pidfile_metadata_failed",0,0);goto end;}
++ ssize_t n=read(fd,b,sizeof(b)-1);if(n!=st.st_size||n<=0||memchr(b,0,n)){fl_diag_once(FL_SLOT_PID,4,"pidfile_torn_read",0,0);goto end;}
+  if(b[n-1]=='\n')b[--n]=0;
+- r=fl_parse(b);if(r<=1)r=-1;
++ r=fl_parse(b);if(r<=1){r=-1;fl_diag_once(FL_SLOT_PID,5,"pidfile_bad_pid",0,0);}else fl_diag_once(FL_SLOT_PID,6,"pidfile_valid",r,0);
+ end: close(fd);return r;
+ }
+ static int fl_pidfd(int p){

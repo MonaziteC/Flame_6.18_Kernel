@@ -1,0 +1,75 @@
+{
+  "F5_develop_commit": "39a82055dc97cf1556946c9cd200770315a1adcc",
+  "F5_source_manifest_sha256": "13041058df372b63751040a78973eb99ee6744c8c0bf891983f343447833614a",
+  "hal_patch": "r23-f6-native-mixer-scan-observe.patch",
+  "boot_patch": "observer-only.patch",
+  "hal_files_before_after": [
+    [
+      "hal/audio_extn/utils.c",
+      "79298a382099ecc5f48456b9e4cc5aeb1f04b53c291943e06dcd055437c25a35",
+      "1997e73994fe0f2c6f2c9dc891c84284cd555e5a177a3ed418ab3cb16a12902a"
+    ],
+    [
+      "hal/audio_extn/audio_extn.h",
+      "d3cb9d99cb989018bd69948044152c587de5ee133fa5d766109c237037635d44",
+      "a5265c2fe16f042622a290ea17fc865fab7168ed114212ad7cc26a2c44be0cfe"
+    ],
+    [
+      "hal/audio_hw.c",
+      "e323463f02e81bff44546f9f933cab6f0a2fd7ae6ff9336e2a33f14ee0375b66",
+      "aaf38520b78e720cfb422ebf041d5d5417bc1c7b5c1849e438bdf4f209bc41ea"
+    ],
+    [
+      "hal/msm8974/platform.c",
+      "47a758a868dd36cfee3f31e7f9f80b3274fd7a4052ac6861ce64282b58d99ab1",
+      "0d35d1f5e1a24864148d1c2632a867107ce1c97ef1fdfb8c27c2483143944f58"
+    ],
+    [
+      "hal/platform_api.h",
+      "ca0d51f990fb69a4f5f3499f1af556024f280d0b4d7f7315eb35f8f44b924320",
+      "b326622f895326ce72ed7b25c97e244048ea698bbf8ea6487c9f3fe6113674cc"
+    ]
+  ],
+  "boot_files_before_after": [
+    [
+      "flame_audio_persist_check.c",
+      "e63c0c45ab84c8f5ec1c0d2f1fcd6d7a337282c788272e6905a4720090d8c467",
+      "18457d3da519c4c725ea703cd70a987dab18676b6f1ce0a16247ef882b720452"
+    ],
+    [
+      "flame_boot_diag.h",
+      null,
+      "758f6d896a8bca80484e4aa6ed8910fef1c52484a86f96274a42db25b4ef2a48"
+    ],
+    [
+      "flame_card_ready.h",
+      "0bc193264b7ebb3152a3fa86dc583403e3e852dd2d7c3472541bcbee7a62e24f",
+      "b2671ff1e5ddcab1385e1091fa65e1899199f91e7391b891776a1ab277d5c614"
+    ],
+    [
+      "flame_recovery.h",
+      "f28065d7424df392453b3b2e532069d261650aef5f8d9ca73dc9f9742436d4f6",
+      "c5039296e7babbecdc3fe1ae273f2310b5be14bccf77058cbd8057cfa9f290fa"
+    ],
+    [
+      "flame_recovery_io.h",
+      "f1975f91852f06d8758cd12d3d8061cc057345c9b430b516eacce18d43adca1f",
+      "2309c759f03208ea29fc569b66d79a53bbccb0c037347a3ba9b43f9ee7359ae9"
+    ]
+  ],
+  "archive_files_sha256": {
+    "BUILD-EVIDENCE.json": "3ef2a4b29a329f09cd1040ced7fc2d403e866210f3c6768e9679ce4efdc77996",
+    "DSP-COVERAGE.md": "7b08153cd8cbe0f46f931219afc7e8d4a3281629121eaaf255186555fd7b0d01",
+    "README.md": "476e4666f546c01985446e68a61c06c2106e577c30c19602f4cd092b8c70785a",
+    "replay.py": "6cc2b2a826bf96a180a07f18baacfd51511aec77a964a6680ca7a598bcaaac9c",
+    "source/observer-only.patch": "7dd549b6e7ab969fc9d40fec400bb1d1b66d1f4c7ee38d35d2e3f8d2f160774c",
+    "source/r23-f6-native-mixer-scan-observe.patch": "8da87659cc200a800659941144b21cfcf229a6226d9da08ac4f6885e23cf347d",
+    "tests/check-vendor-cases.c": "21369d9a62c19c7c74425505f174d040bdfb4a927d658a352446702c405dff92",
+    "tests/full-cold-observer.c": "afc2c7ca6c2f97285c1b65701276d5cb3308562d5b4e9a046b09400050671b8a",
+    "tests/test-f5-regression.py": "48323b4ea0782d008605cb342f718bdb14ce31b905860e5bb129302ae5a1a0bd",
+    "tests/test-f6.py": "aa7a8f5f71c8672510881b28c0961f7695db25ce613206a8767567a911de0c2e",
+    "tests/test-observe.py": "5f5ad084812931e7c5b08bc547cd5e8da072dba9a5829e9b0d568256d6dd0fe2",
+    "tests/verify-vendor-cases.py": "d6833ab9aa7ee2db1543677ad236231deaf98f04fdc647f37ec9fc99d43a78ff",
+    "verify-host.sh": "df392a91eefdfcd9bc379789e7012add953fbc67413ae1078517f2976aee1fde"
+  }
+}

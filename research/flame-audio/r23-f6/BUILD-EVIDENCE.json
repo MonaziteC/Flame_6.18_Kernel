@@ -1,0 +1,55 @@
+{
+  "status": "internal-development-only; F4 real silent; F5 and F6 not real booted",
+  "ack_ref": "3dd93d5f1d922d5aa97103f2322c46b724c62e17",
+  "kernel_ram_modules_dtb_and_cirrus": "exact F4 / F5 unchanged",
+  "F5_source_vendor_sha256": "14e62876ebabfe823a8af810e648118b618dfcc75969173e4aeb37eab6885a09",
+  "F4_source_vendor_sha256": "c89409cee7fa7f6fbf5cf4fce41d762321b7704ff4254d12f1ac4296136e705a",
+  "F6_target_vendor_sha256": "ab5a7da5bccbd081ed6b4e4e60fe4754f576b31999018cfa3a15779f839c67e1",
+  "F6_target_vendor_bytes": 941215744,
+  "F6_HAL_sha256": "36b1fc652aceea3adeed63d1c1f925f288c3712bcdb285259958773ca4feb028",
+  "F6_verifier_sha256": "4a0a40c3c7b3e16ee908536344ebbe4d76bd6024c49f82f4c82066081eb29891",
+  "F5_to_F6_local_delta": {
+    "sha256": "72aea02241f9a902981127bc469cfaf20c4b05eda0bbb8b18ee34c945bb4b8d3",
+    "bytes": 276624,
+    "records": 9,
+    "changed_blocks": 165,
+    "changed_files": 2
+  },
+  "F4_to_F6_local_delta": {
+    "sha256": "21b25901c8e65995835693c727abbe196684ed5e548d26dfbbec35f891cc51a9",
+    "bytes": 292760,
+    "records": 15,
+    "changed_blocks": 181,
+    "changed_files": 7
+  },
+  "filesystem": {
+    "inode_comparisons": 3328,
+    "changed_block_owner_check": "PASS",
+    "e2fsck_exit": 0,
+    "independent_full_delta_replay": "PASS",
+    "policy_and_metadata_unchanged_from_F5": true
+  },
+  "HAL_abi": "same F5 object/exports/imports/SONAME/NEEDED; Cirrus unchanged",
+  "host_tests": {
+    "scanner_parser_groups": 20,
+    "scanner_scenarios": 17,
+    "ready_helpers": 600,
+    "previous_absence_scan": 9,
+    "previous_boot_pid": 47,
+    "retained_stream_groups": 12,
+    "route_patch_close_races": 6,
+    "observer_full_cold_replay": 15,
+    "actual_vendor_profile_cases": 4,
+    "actual_vendor_volume_proofs": 36,
+    "AFE_ASM_cases": 327799,
+    "ADM_UBSan_cases": 312
+  },
+  "limitations": "No raw device log, OEM data, executable, image or delta included. F6 has no physical evidence. Actual F4 OEM assets tested locally in memory; downstream source unmodified.",
+  "internal_source_bridge_archive": {
+    "sha256": "88fefa1fb3e3bb6a558f45069dcb5f86f411622edf2f32ca319d8f8891bd7f30",
+    "bytes": 298681,
+    "members": 6,
+    "replay": "PASS",
+    "status": "internal only; not distributed"
+  }
+}

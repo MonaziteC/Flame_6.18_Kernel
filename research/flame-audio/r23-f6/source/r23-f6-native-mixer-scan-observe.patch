@@ -1,0 +1,400 @@
+diff --git a/hal/audio_extn/utils.c b/hal/audio_extn/utils.c
+--- a/hal/audio_extn/utils.c
++++ b/hal/audio_extn/utils.c
+@@ -21,6 +21,8 @@
+ /* #define LOG_NDEBUG 0 */
+ 
+ #include <inttypes.h>
++#include <limits.h>
++#include <stdio.h>
+ #include <errno.h>
+ #include <cutils/properties.h>
+ #include <cutils/config_utils.h>
+@@ -2756,6 +2758,137 @@
+     return n>0 && n<(int)sizeof(path) && lstat(path,&st)<0 && errno==ENOENT;
+ }
+ 
++/* ACK uses CONFIG_SND_DYNAMIC_MINORS=y and CONFIG_SND_MAX_CARDS=32.
++ * The kernel's cards proc file enumerates actual registered snd_cards[];
++ * snd_card_register publishes the entry only after snd_device_register_all.
++ * Unlike /dev/snd/controlCN, this is not a ueventd readiness/permission
++ * indicator and does not include tinyalsa's optional userspace plugins. */
++#define FLAME_REGISTERED_CARDS 32
++static int flame_registered_target_stream(FILE *f)
++{
++    char line[512];
++    int target=-1;
++    bool saw_card=false,no_cards=false,expect_longname=false;
++    bool seen[FLAME_REGISTERED_CARDS]={0};
++    if (!f) return -EIO;
++    while (fgets(line,sizeof(line),f)) {
++        const size_t len=strlen(line);
++        if (!len || line[len-1]!='\n') return -EPROTO;
++        line[len-1]='\0';
++        if (expect_longname) {
++            /* Exactly snd_card_info_read's second, descriptive line. It
++             * is not a card header and must never classify target absence. */
++            static const char pad[]="                      ";
++            if (strncmp(line,pad,sizeof(pad)-1) || !line[sizeof(pad)-1]) return -EPROTO;
++            expect_longname=false;
++            continue;
++        }
++        if (!strcmp(line,"--- no soundcards ---")) {
++            if (saw_card || no_cards) return -EPROTO;
++            no_cards=true;
++            continue;
++        }
++        if (no_cards) return -EPROTO;
++        char *p=line;
++        while (*p==' ') ++p;
++        if (*p<'0' || *p>'9') return -EPROTO;
++        errno=0;
++        char *end=NULL;
++        long card=strtol(p,&end,10);
++        if (errno || card<0 || card>=FLAME_REGISTERED_CARDS || !end ||
++            end[0]!=' ' || end[1]!='[' || seen[card]) return -EPROTO;
++        char *id=end+2,*close_id=strchr(id,']');
++        if (!close_id || close_id==id || strncmp(close_id,"]: ",3)) return -EPROTO;
++        char *driver=close_id+3,*sep=strstr(driver," - ");
++        if (!sep || sep==driver || !sep[3]) return -EPROTO;
++        char *name=sep+3;
++        char *id_end=close_id;
++        while (id_end>id && id_end[-1]==' ') --id_end;
++        if (id_end==id) return -EPROTO;
++        *id_end='\0'; *sep='\0';
++        const bool by_id=!strcmp(id,"GooglePixel4");
++        const bool by_name=flame_native_name(name);
++        if (by_id || by_name) {
++            if (!by_id || !by_name || strcmp(driver,"sm8150") || target>=0) return -EPROTO;
++            target=(int)card;
++        }
++        seen[card]=true;
++        saw_card=true;
++        expect_longname=true;
++    }
++    if (ferror(f) || expect_longname || (!saw_card && !no_cards)) return -EIO;
++    /* ENOENT is only returned for a complete and valid inventory in which
++     * no matching id/name exists, never for a failed proc read. */
++    return target<0 ? -ENOENT : target;
++}
++
++static int flame_registered_target(void)
++{
++    FILE *f=fopen("/proc/asound/cards","re");
++    if (!f) return -EIO;
++    int ret=flame_registered_target_stream(f);
++    if (fclose(f)) return -EIO;
++    return ret;
++}
++
++static struct mixer *flame_try_exact_mixer(unsigned int card)
++{
++    struct mixer *m=mixer_open(card);
++    if (!m) return NULL;
++    const char *name=mixer_get_name(m);
++    if (!flame_native_name(name)) {
++        mixer_close(m);
++        return NULL;
++    }
++    /* Keep the original eligible-mixer hw_info allocation/recognition
++     * contract. platform_init independently repeats the full native mixer
++     * ABI, route hashes, platform XML and hw_info checks after selection. */
++    void *info=hw_info_init(name);
++    if (!info) {mixer_close(m);return NULL;}
++    hw_info_deinit(info);
++    return m;
++}
++
++static int flame_open_registered_mixer(struct mixer **mixer_handle,
++                                       bool *target_absent_timeout)
++{
++    bool absent=true;
++    int last_report=INT_MIN;
++    *target_absent_timeout=false;
++    *mixer_handle=NULL;
++    for (unsigned round=0; round<RETRY_NUMBER; ++round) {
++        int before=flame_registered_target();
++        if (before!=-ENOENT) absent=false;
++        if (before!=last_report) {
++            ALOGI("Flame Native registered mixer inventory=%d",before);
++            last_report=before;
++        }
++        if (before>=0) {
++            struct mixer *m=flame_try_exact_mixer(before);
++            if (m) {*mixer_handle=m;return before;}
++        } else if (before!=-ENOENT) {
++            /* Unreadable/unrecognized metadata cannot authorize recovery.
++             * It must not, however, prevent the original exact native
++             * mixer from opening successfully. Never choose a foreign
++             * card or plugin and never permanently blacklist an index. */
++            for (unsigned card=0;card<FLAME_REGISTERED_CARDS;++card) {
++                struct mixer *m=flame_try_exact_mixer(card);
++                if (m) {*mixer_handle=m;return (int)card;}
++            }
++        }
++        int after=flame_registered_target();
++        if (after!=-ENOENT) absent=false;
++        if (before==-ENOENT && after>=0) {
++            struct mixer *m=flame_try_exact_mixer(after);
++            if (m) {*mixer_handle=m;return after;}
++        }
++        usleep(RETRY_US);
++    }
++    *target_absent_timeout=absent;
++    ALOGE("Flame Native initial mixer scan exhausted; registered target absent throughout=%d",absent);
++    return -1;
++}
++
+ int audio_extn_utils_open_snd_mixer(struct mixer **mixer_handle)
+ {
+     return audio_extn_utils_open_snd_mixer_reason(mixer_handle,NULL);
+@@ -2778,6 +2911,11 @@
+         return -1;
+     }
+     *mixer_handle = NULL;
++    if (all_missing_timeout) {
++        char product[PROPERTY_VALUE_MAX];
++        if (property_get("ro.product.vendor.device",product,"")==5 && !strcmp(product,"flame"))
++            return flame_open_registered_mixer(mixer_handle,all_missing_timeout);
++    }
+     /*
+     * Try with all the sound cards ( 0 to 7 ) and if none of them were detected
+     * sleep for 1 sec and try detections with sound card 0 again.
+diff --git a/hal/audio_extn/audio_extn.h b/hal/audio_extn/audio_extn.h
+--- a/hal/audio_extn/audio_extn.h
++++ b/hal/audio_extn/audio_extn.h
+@@ -830,7 +830,7 @@
+                                        char* platform_info_file);
+ int audio_extn_utils_get_snd_card_num();
+ int audio_extn_utils_open_snd_mixer(struct mixer **mixer_handle);
+-/* F5: internal platform-only report of the exact all-node-absent timeout.
++/* F5: internal platform-only report of the exact registered-target-absent timeout.
+  * Preserve the original exported utility ABI for all other callers. */
+ __attribute__((visibility("hidden"))) int audio_extn_utils_open_snd_mixer_reason(
+         struct mixer **mixer_handle, bool *all_missing_timeout);
+diff --git a/hal/audio_hw.c b/hal/audio_hw.c
+--- a/hal/audio_hw.c
++++ b/hal/audio_hw.c
+@@ -6315,6 +6315,7 @@
+     ssize_t ret = 0;
+     size_t native_accepted = 0;
+     bool native_uncertain = false;
++    bool native_readiness_refused = false;
+     int channels = 0;
+     const size_t frame_size = audio_stream_out_frame_size(stream);
+     const size_t frames = (frame_size != 0) ? bytes / frame_size : bytes;
+@@ -6352,7 +6353,8 @@
+          out->usecase==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER) &&
+         (compare_device_type(&out->device_list,AUDIO_DEVICE_OUT_SPEAKER) ||
+          compare_device_type(&out->device_list,AUDIO_DEVICE_OUT_SPEAKER_SAFE)) &&
+-        !platform_flame_normal_ready(adev->platform)) {
++        !platform_flame_normal_ready_for_write(adev->platform,out->handle,out->standby)) {
++        native_readiness_refused=true;
+         ret=out->standby?-EAGAIN:-EIO;
+         goto exit;
+     }
+@@ -6793,7 +6795,8 @@
+         if (stop_ret && !out->flame_route_error)
+             out->flame_route_error=stop_ret<0?stop_ret:-EIO;
+         pthread_mutex_unlock(&out->lock);
+-        ALOGE("Flame Native real playback write refused ret=%zd",ret);
++        if (!native_readiness_refused || stop_ret)
++            ALOGE("Flame Native real playback write refused ret=%zd",ret);
+         ATRACE_END();
+         return native_accepted ? (ssize_t)native_accepted : (ret<0?ret:-EIO);
+     }
+@@ -8374,18 +8377,22 @@
+     const bool native_output=adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
+     if (native_output) {
+         *stream_out=NULL;
++        const unsigned original_rate=config->sample_rate;
++        const unsigned original_channels=(unsigned)config->channel_mask;
++        const unsigned original_format=(unsigned)config->format;
+         const bool deep=(flags&AUDIO_OUTPUT_FLAG_DEEP_BUFFER)!=0;
+         if (devices==AUDIO_DEVICE_OUT_SPEAKER_SAFE) {
+             int r = flame_safe_speaker_abi(adev->mixer);
+-            if (r) { ALOGI("Flame Native playback open io=%d dev=%#x flags=%#x ret=%d",
+-                           handle, (unsigned)devices, (unsigned)flags, r); return r; }
++            if (r) { ALOGI("Flame Native playback open io=%d dev=%#x flags=%#x reason=safe-abi rate=%u mask=%#x format=%#x ret=%d",
++                           handle, (unsigned)devices, (unsigned)flags,original_rate,
++                           original_channels,original_format,r); return r; }
+         }
+         if ((devices!=AUDIO_DEVICE_OUT_SPEAKER && devices!=AUDIO_DEVICE_OUT_SPEAKER_SAFE) ||
+             (flags & ~(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST|AUDIO_OUTPUT_FLAG_DEEP_BUFFER)) ||
+             (deep && (flags&(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST))) ||
+             (config->channel_mask & AUDIO_CHANNEL_HAPTIC_ALL)) {
+-            ALOGI("Flame Native playback open io=%d dev=%#x flags=%#x ret=%d", handle,
+-                  (unsigned)devices, (unsigned)flags, -EOPNOTSUPP);
++            ALOGI("Flame Native playback open io=%d dev=%#x flags=%#x reason=endpoint-flags rate=%u mask=%#x format=%#x ret=%d", handle,
++                  (unsigned)devices, (unsigned)flags,original_rate,original_channels,original_format,-EOPNOTSUPP);
+             return -EOPNOTSUPP;
+         }
+         const audio_format_t fmt=deep?AUDIO_FORMAT_PCM_24_BIT_PACKED:AUDIO_FORMAT_PCM_16_BIT;
+@@ -8395,6 +8402,9 @@
+         if (config->sample_rate!=48000 || config->channel_mask!=AUDIO_CHANNEL_OUT_STEREO || config->format!=fmt) {
+             /* Standard HAL negotiation: disclose the actual supported FE
+              * so AudioFlinger may resample/convert, never silently change data. */
++            ALOGE("Flame Native playback open io=%d dev=%#x flags=%#x reason=pcm-profile rate=%u mask=%#x format=%#x expected=48000/%#x/%#x ret=%d",
++                  handle,(unsigned)devices,(unsigned)flags,original_rate,original_channels,
++                  original_format,(unsigned)AUDIO_CHANNEL_OUT_STEREO,(unsigned)fmt,-EINVAL);
+             config->sample_rate=48000;
+             config->channel_mask=AUDIO_CHANNEL_OUT_STEREO;
+             config->format=fmt;
+@@ -9144,7 +9154,10 @@
+          * period of user samples followed by an unsubmitted tail. */
+         out->config.start_threshold=out->config.period_size;
+         ret=flame_native_output_profile(adev,out);
+-        if (ret) goto error_open;
++        if (ret) {
++            ALOGE("Flame Native playback open io=%d reason=oem-app-profile usecase=%d ret=%d",handle,out->usecase,ret);
++            goto error_open;
++        }
+     } else audio_extn_utils_update_stream_output_app_type_cfg(adev->platform,
+                                                 &adev->streams_output_cfg_list,
+                                                 &out->device_list, out->flags,
+@@ -11411,8 +11424,8 @@
+     adev->platform = platform_init(adev);
+     if (!adev->platform) {
+         ALOGE("%s: Failed to init platform data, aborting.", __func__);
+-        /* Only the first real missing-node scan exhausted its complete
+-         * interval and found NO mixer at all. No usable platform or worker
++        /* Only the first exact hardware-inventory scan exhausted its
++         * interval without any registered native target. No usable platform or worker
+          * may ever have existed in this PID. The sticky latch is committed
+          * under adev_init_lock before exposing any failure marker. */
+         if (first_adev_attempt && !audio_device_ref_count && !adev->mixer &&
+diff --git a/hal/msm8974/platform.c b/hal/msm8974/platform.c
+--- a/hal/msm8974/platform.c
++++ b/hal/msm8974/platform.c
+@@ -333,6 +333,7 @@
+     pthread_t native_cal_thread;
+     bool native_cal_thread_started, native_cal_wake_initialized, native_cal_loader_configured;
+     atomic_uint native_cal_state;
++    atomic_uint native_last_write_gate_state; /* observations only */
+     atomic_bool native_card_online, native_cal_wake_pending, native_open_finished;
+     atomic_uint native_card_generation;
+     sem_t native_cal_wake;
+@@ -3175,7 +3176,8 @@
+     adev->snd_card = audio_extn_utils_open_snd_mixer_reason(&adev->mixer,
+                                   &adev->flame_initial_mixer_absent_timeout);
+     if (adev->snd_card < 0) {
+-        ALOGE("%s: Unable to find correct sound card", __func__);
++        ALOGE("%s: Unable to find correct sound card; stage=mixer target_absent_timeout=%d ret=%d",
++              __func__,adev->flame_initial_mixer_absent_timeout,adev->snd_card);
+         return NULL;
+     }
+     ALOGD("%s: Opened sound card:%d", __func__, adev->snd_card);
+@@ -3191,13 +3193,20 @@
+     if (native) {
+         strlcpy(mixer_xml_file, "/vendor/etc/" FLAME_NATIVE_MIXER, sizeof(mixer_xml_file));
+         ALOGI("Flame Native init actual Google-Pixel-4 card matched");
++        const char *stage="route-assets";
+         int native_ret=flame_native_config_files();
+-        if (!native_ret) ALOGI("Flame Native init exact route XML hashes verified");
+-        if (!native_ret) native_ret=flame_native_mixer_abi(adev->mixer);
+-        if (!native_ret) ALOGI("Flame Native init current mixer ABI verified");
+-        if (!native_ret) native_ret=audio_extn_utils_get_platform_info(snd_card_name, platform_info_file);
++        if (!native_ret) {
++            ALOGI("Flame Native init exact route XML hashes verified");
++            stage="mixer-abi";
++            native_ret=flame_native_mixer_abi(adev->mixer);
++        }
++        if (!native_ret) {
++            ALOGI("Flame Native init current mixer ABI verified");
++            stage="platform-info";
++            native_ret=audio_extn_utils_get_platform_info(snd_card_name, platform_info_file);
++        }
+         if (native_ret) {
+-            ALOGE("Flame Native init route/config refusal ret=%d",native_ret);
++            ALOGE("Flame Native init route/config refusal stage=%s ret=%d",stage,native_ret);
+             free(snd_card_name);
+             audio_extn_utils_close_snd_mixer(adev->mixer);
+             return NULL;
+@@ -3239,6 +3248,7 @@
+     my_data->adev = adev;
+     my_data->native_physical_card=native;
+     atomic_init(&my_data->native_cal_state, FL_NATIVE_COLD);
++    atomic_init(&my_data->native_last_write_gate_state, (unsigned)-1);
+     atomic_init(&my_data->native_card_online, true);
+     atomic_init(&my_data->native_card_generation, 0);
+     atomic_init(&my_data->native_cal_wake_pending,false);
+@@ -3405,8 +3415,9 @@
+     set_platform_defaults(my_data);
+     /* Initialize ACDB ID's */
+     if (native) {
+-        if (platform_info_init(platform_info_file, my_data, PLATFORM)) {
+-            ALOGE("Flame native platform XML rejected");
++        int platform_xml_ret=platform_info_init(platform_info_file, my_data, PLATFORM);
++        if (platform_xml_ret) {
++            ALOGE("Flame native platform XML rejected stage=platform-xml ret=%d",platform_xml_ret);
+             platform_release_acdb_metainfo_key(my_data);
+             platform_release_custom_mtmx_params(my_data);
+             platform_release_custom_mtmx_in_params(my_data);
+@@ -3499,6 +3510,7 @@
+                                  adev->perf_lock_opts_size);
+     if (native) {
+         adev->audio_route = audio_route_init(adev->snd_card, mixer_xml_file);
++        if (!adev->audio_route) ALOGE("Flame Native init stage=audio-route errno_observed=%d",errno);
+     } else if (platform_is_i2s_ext_modem(snd_card_name, my_data) &&
+         !is_auto_snd_card(snd_card_name)) {
+         ALOGD("%s: Call MIXER_XML_PATH_I2S", __func__);
+@@ -4091,6 +4103,7 @@
+     audio_extn_keep_alive_init(adev);
+ 
+     platform_reset_edid_info(my_data);
++    if (native) ALOGI("Flame Native platform initialized; loader_configured=%d",my_data->native_cal_loader_configured);
+     free(snd_card_name);
+     return my_data;
+ }
+@@ -4486,13 +4499,35 @@
+      * local readiness check may have observed WAIT before STOPPED. */
+ }
+ 
+-bool platform_flame_normal_ready(void *platform)
+-{
+-    struct platform_data *pd=platform;
+-    if (!pd || !pd->native_physical_card) return false;
++static unsigned flame_native_observe_ready_state(struct platform_data *pd)
++{
+     unsigned state=atomic_load(&pd->native_cal_state);
+     if (state==FL_NATIVE_WAIT && !atomic_exchange(&pd->native_cal_wake_pending,true))
+         sem_post(&pd->native_cal_wake);
++    return state;
++}
++
++bool platform_flame_normal_ready(void *platform)
++{
++    struct platform_data *pd=platform;
++    if (!pd || !pd->native_physical_card) return false;
++    return flame_native_observe_ready_state(pd)==FL_NATIVE_READY;
++}
++
++__attribute__((visibility("hidden"))) bool platform_flame_normal_ready_for_write(
++        void *platform,int io_handle,bool standby)
++{
++    struct platform_data *pd=platform;
++    if (!pd || !pd->native_physical_card) return false;
++    unsigned state=flame_native_observe_ready_state(pd);
++    if (state!=FL_NATIVE_READY && atomic_exchange(&pd->native_last_write_gate_state,state)!=state) {
++        static const char *const names[]={"COLD","WAIT","CLAIMING","READY","FAILED","STOPPED"};
++        ALOGE("Flame Native playback readiness rejected io=%d phase=%s(%u) standby=%d ret=%d",
++              io_handle,state<sizeof(names)/sizeof(names[0])?names[state]:"UNKNOWN",state,
++              standby,standby?-EAGAIN:-EIO);
++    } else if (state==FL_NATIVE_READY) {
++        atomic_store(&pd->native_last_write_gate_state,(unsigned)-1);
++    }
+     return state==FL_NATIVE_READY;
+ }
+ 
+diff --git a/hal/platform_api.h b/hal/platform_api.h
+--- a/hal/platform_api.h
++++ b/hal/platform_api.h
+@@ -369,6 +369,8 @@
+ void platform_flame_publish_normal(void *platform);
+ void platform_flame_stop_normal(void *platform);
+ bool platform_flame_normal_ready(void *platform);
++__attribute__((visibility("hidden"))) bool platform_flame_normal_ready_for_write(
++        void *platform,int io_handle,bool standby);
+ const char * platform_get_snd_card_name_for_acdb_loader(const char *snd_card_name);
+ 
+ bool platform_set_microphone_characteristic(void *platform,
