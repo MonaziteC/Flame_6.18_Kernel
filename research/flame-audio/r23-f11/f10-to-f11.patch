@@ -1,0 +1,14 @@
+--- a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
++++ b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+@@ -1730,7 +1730,10 @@
+ 	};
+ 
+ 	tert_mi2s_active: tert-mi2s-active-state {
+-		pins = "gpio131", "gpio133", "gpio134";
++		/* Floral TERT TDM needs SD0 (135) and SD1 (131) as well as
++		 * both clock pins. GPIO132 is the bottom amplifier IRQ.
++		 */
++		pins = "gpio131", "gpio133", "gpio134", "gpio135";
+ 		function = "ter_mi2s";
+ 		drive-strength = <8>;
+ 		bias-disable;
