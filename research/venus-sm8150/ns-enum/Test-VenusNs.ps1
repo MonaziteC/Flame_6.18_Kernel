@@ -2,6 +2,8 @@
 $ErrorActionPreference = 'Stop'
 $adb = (Resolve-Path -LiteralPath "$PSScriptRoot\adb.exe").Path
 $kit = (Resolve-Path -LiteralPath "$PSScriptRoot\venus-manual.tar.gz").Path
+$cvpHash = '2229a0d875f307c5e1cb4764b2b946f7257ee81b7f08d10c7143bddf452ebcde'
+if ((Get-FileHash -LiteralPath $kit -Algorithm SHA256).Hash -ne $cvpHash) { throw 'Expected original 032712 CVP archive' }
 $ns = (Resolve-Path -LiteralPath "$PSScriptRoot\Venus-NS").Path
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $prefix = Join-Path $PSScriptRoot "Venus-NS-$stamp"
@@ -20,7 +22,7 @@ try {
     Invoke-VenusAdb @('shell',"mkdir $dir && mkdir $dir/core $dir/enum")
     Invoke-VenusAdb @('push',"$ns\.","$dir/enum/")
     Invoke-VenusAdb @('push',$kit,"$dir/core/")
-    Invoke-VenusAdb @('shell',"cd $dir/core && tar -xzf venus-manual.tar.gz && sha256sum -c SHA256SUMS && (strings venus-core.ko | grep -q 'SM8150 CVP: CTRL_INIT=') && cp ../enum/stage1.sh . && sh venus-manual.sh check 2>&1")
+    Invoke-VenusAdb @('shell',"cd $dir/core && echo '$cvpHash  venus-manual.tar.gz' | sha256sum -c - && tar -xzf venus-manual.tar.gz && sha256sum -c SHA256SUMS && cp ../enum/stage1.sh . && sh venus-manual.sh check 2>&1")
     Invoke-VenusAdb @('shell',"cd $dir/enum && sh enum.sh check 2>&1")
     if ($log.HasExited) { throw 'Log stream ended before enumeration' }
     Invoke-VenusAdb @('shell',"cd $dir/enum && sh enum.sh enumerate 2>&1")
@@ -31,7 +33,7 @@ try {
         if ($log.HasExited) { throw 'Log stream lost' }
         if (Select-String -LiteralPath "$prefix-live.log" -Pattern 'Unhandled context fault|arm-smmu.*fault|remoteproc.*crash detected|Kernel panic|watchdog: BUG|SError Interrupt' -Quiet) { throw 'Fault in live log' }
     }
-    Invoke-VenusAdb @('shell',"cd $dir/core && grep -qx $boot /proc/sys/kernel/random/boot_id && grep -qx Y /sys/module/flame_venus_enum/parameters/ns_ready && sh stage1.sh start 2>&1")
+    Invoke-VenusAdb @('shell',"cd $dir/core && grep -qx $boot /proc/sys/kernel/random/boot_id && sh ../enum/enum.sh verify && sh stage1.sh start 2>&1 && dmesg | grep -F 'aa00000.video-codec: SM8150 HFI SYS_INIT complete'")
 } catch {
     $failed = $true
     Write-Warning $_.Exception.Message
