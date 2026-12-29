@@ -1,0 +1,304 @@
+Subject: [PATCH] media: venus: match Coral CNOC units and handle VPU5 boot and queue replies
+
+Restore the config vote in kB/s. Wait for an init or error bit, close
+the empty queue wakeup race, and limit static H.264 capabilities with
+the actual firmware mask when the reply contains a known property.
+
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -474,6 +474,9 @@
+ 	core->cpucfg_path = devm_of_icc_get(dev, "cpu-cfg");
+ 	if (IS_ERR(core->cpucfg_path))
+ 		return PTR_ERR(core->cpucfg_path);
++	if (of_device_is_compatible(dev->of_node, "qcom,sm8150-venus") &&
++	    (!core->cpucfg_path || !core->video_path))
++		return dev_err_probe(dev, -ENODEV, "missing Venus interconnect path\n");
+ 
+ 	core->irq = platform_get_irq(pdev, 0);
+ 	if (core->irq < 0)
+@@ -735,6 +738,12 @@
+ 	pm_runtime_put_sync(core->dev);
+ }
+ 
++/* Coral cnoc and __devfreq_target use decimal kB/s, not kbit/s. */
++static u32 venus_cfg_vote(struct venus_core *core)
++{
++	return IS_SM8150(core) ? kBps_to_icc(1000) : kbps_to_icc(1000);
++}
++
+ static __maybe_unused int venus_runtime_suspend(struct device *dev)
+ {
+ 	struct venus_core *core = dev_get_drvdata(dev);
+@@ -766,7 +775,7 @@
+ 	return ret;
+ 
+ err_video_path:
+-	icc_set_bw(core->cpucfg_path, kbps_to_icc(1000), 0);
++	icc_set_bw(core->cpucfg_path, venus_cfg_vote(core), 0);
+ err_cpucfg_path:
+ 	if (pm_ops->core_power)
+ 		pm_ops->core_power(core, POWER_ON);
+@@ -804,7 +813,7 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = icc_set_bw(core->cpucfg_path, kbps_to_icc(1000), 0);
++	ret = icc_set_bw(core->cpucfg_path, venus_cfg_vote(core), 0);
+ 	if (ret) {
+ 		if (IS_SM8150(core))
+ 			icc_set_bw(core->video_path, 0, 0);
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -200,6 +200,12 @@
+ 	if (qsize > IFACEQ_QUEUE_SIZE / 4)
+ 		return -EINVAL;
+ 
++	if (IS_SM8150(hdev->core) &&
++	    (qsize != queue->qmem.size / sizeof(u32) ||
++	     wr_idx >= qsize || rd_idx >= qsize ||
++	     !IS_ALIGNED(*(u32 *)packet, sizeof(u32)) || dwords < 2))
++		return -EINVAL;
++
+ 	if (wr_idx >= rd_idx)
+ 		empty_space = qsize - (wr_idx - rd_idx);
+ 	else
+@@ -237,8 +243,12 @@
+ 	/* make sure packet is written before updating the write index */
+ 	wmb();
+ 
+-	qhdr->write_idx = new_wr_idx;
+-	*rx_req = qhdr->rx_req ? 1 : 0;
++	WRITE_ONCE(qhdr->write_idx, new_wr_idx);
++	if (IS_SM8150(hdev->core)) {
++		/* Publish the command before sampling the firmware request. */
++		mb();
++	}
++	*rx_req = READ_ONCE(qhdr->rx_req) ? 1 : 0;
+ 
+ 	/* make sure write index is updated before an interrupt is raised */
+ 	mb();
+@@ -251,7 +261,7 @@
+ {
+ 	struct hfi_pkt_hdr *pkt_hdr = NULL;
+ 	struct hfi_queue_header *qhdr;
+-	u32 dwords, new_rd_idx;
++	u32 dwords, new_rd_idx, bytes;
+ 	u32 rd_idx, wr_idx, type, qsize;
+ 	u32 *rd_ptr;
+ 	u32 recv_request = 0;
+@@ -285,6 +295,22 @@
+ 	if (type & HFI_CTRL_TO_HOST_MSG_Q)
+ 		recv_request = 1;
+ 
++	if (IS_SM8150(hdev->core)) {
++		if (qsize != queue->qmem.size / sizeof(u32) ||
++		    rd_idx >= qsize || wr_idx >= qsize)
++			return -EINVAL;
++		if (rd_idx == wr_idx && recv_request) {
++			WRITE_ONCE(qhdr->rx_req, 1);
++			/* Publish the request before rechecking the producer. */
++			mb();
++			wr_idx = READ_ONCE(qhdr->write_idx);
++			if (wr_idx >= qsize)
++				return -EINVAL;
++			/* Order the new producer index before the packet load. */
++			rmb();
++		}
++	}
++
+ 	if (rd_idx == wr_idx) {
+ 		qhdr->rx_req = recv_request;
+ 		*tx_req = 0;
+@@ -299,7 +325,16 @@
+ 	    rd_ptr > (u32 *)(queue->qmem.kva + queue->qmem.size - sizeof(*rd_ptr)))
+ 		return -EINVAL;
+ 
+-	dwords = *rd_ptr >> 2;
++	bytes = READ_ONCE(*rd_ptr);
++	dwords = bytes >> 2;
++	if (IS_SM8150(hdev->core)) {
++		u32 available = wr_idx >= rd_idx ? wr_idx - rd_idx :
++				qsize - rd_idx + wr_idx;
++
++		if (!IS_ALIGNED(bytes, sizeof(u32)) || bytes < sizeof(*pkt_hdr) ||
++		    bytes > IFACEQ_VAR_HUGE_PKT_SIZE || dwords > available)
++			return -EBADMSG;
++	}
+ 	if (!dwords)
+ 		return -EINVAL;
+ 
+@@ -316,7 +351,8 @@
+ 			memcpy(pkt + len, queue->qmem.kva, new_rd_idx << 2);
+ 		}
+ 		pkt_hdr = (struct hfi_pkt_hdr *)(pkt);
+-		if ((pkt_hdr->size >> 2) != dwords)
++		if ((pkt_hdr->size >> 2) != dwords ||
++		    (IS_SM8150(hdev->core) && pkt_hdr->size != bytes))
+ 			return -EINVAL;
+ 	} else {
+ 		/* bad packet received, dropping */
+@@ -519,7 +555,11 @@
+ static int venus_boot_core(struct venus_hfi_device *hdev)
+ {
+ 	struct device *dev = hdev->core->dev;
+-	const unsigned int max_tries = IS_SM8150(hdev->core) ? 2000 : 100;
++	/* Sample the old 20 ms blind interval at Coral's 50-100 us
++	 * cadence, then retain the original slow polling budget.
++	 */
++	const unsigned int early = IS_SM8150(hdev->core) ? 256 : 0;
++	const unsigned int max_tries = early ? early + 2000 : 100;
+ 	u32 ctrl_status = 0, mask_val = 0;
+ 	u32 ctrl_init = BIT(VIDC_CTRL_INIT_CTRL_SHIFT);
+ 	u32 first_status = 0;
+@@ -551,13 +591,23 @@
+ 		writel(1, cpu_cs_base + CPU_CS_SCIACMDARG3);
+ 
+ 	writel(ctrl_init, cpu_cs_base + VIDC_CTRL_INIT);
+-	if (IS_SM8150(hdev->core))
+-		usleep_range(20000, 21000);
+ 
+-	while (!ctrl_status && count < max_tries) {
++	while (count < max_tries) {
+ 		ctrl_status = readl(cpu_cs_base + CPU_CS_SCIACMDARG0);
+ 		if (!count)
+ 			first_status = ctrl_status;
++		if (IS_SM8150(hdev->core)) {
++			count++;
++			/* Idle and PC-ready alone do not acknowledge CTRL_INIT. */
++			if (ctrl_status & (CPU_CS_SCIACMDARG0_INIT_STATUS_MASK |
++					   CPU_CS_SCIACMDARG0_ERROR_STATUS_MASK))
++				break;
++			if (count <= early)
++				usleep_range(50, 100);
++			else
++				usleep_range(500, 1000);
++			continue;
++		}
+ 		if ((ctrl_status & CPU_CS_SCIACMDARG0_ERROR_STATUS_MASK) == 4) {
+ 			dev_err(dev, "invalid setting for UC_REGION\n");
+ 			ret = -EINVAL;
+@@ -566,18 +616,20 @@
+ 
+ 		usleep_range(500, 1000);
+ 		count++;
++		if (ctrl_status)
++			break;
+ 	}
+ 
+ 	if (IS_SM8150(hdev->core)) {
+ 		dev_info(dev, "SM8150 F: CTRL_STATUS first=%#x last=%#x polls=%u/%u\n",
+-			 first_status, ctrl_status, count + (ret ? 1U : 0U), max_tries);
++			 first_status, ctrl_status, count, max_tries);
+ 		dev_info(dev, "SM8150 F: queue=%pad size=%u dsp=%pad sfr=%pad\n",
+ 			 &hdev->ifaceq_table.da, (unsigned int)SHARED_QSIZE,
+ 			 &hdev->dsp_queue.da, &hdev->sfr.da);
+ 		if (ctrl_status & CPU_CS_SCIACMDARG0_ERROR_STATUS_MASK)
+ 			return dev_err_probe(dev, -EIO, "HFI status %#x\n", ctrl_status);
+ 		if (!(ctrl_status & CPU_CS_SCIACMDARG0_INIT_STATUS_MASK)) {
+-			if (!ctrl_status && count == max_tries)
++			if (count == max_tries)
+ 				sm8150_boot_timeout_snapshot(hdev);
+ 			return -ETIMEDOUT;
+ 		}
+diff --git a/drivers/media/platform/qcom/venus/hfi_msgs.c b/drivers/media/platform/qcom/venus/hfi_msgs.c
+--- a/drivers/media/platform/qcom/venus/hfi_msgs.c
++++ b/drivers/media/platform/qcom/venus/hfi_msgs.c
+@@ -250,10 +250,50 @@
+ 	}
+ }
+ 
++/* Read only known, bounded Coral properties. Never scan unknown payload
++ * words for a codec tag. Absence of a mask is not a positive H.264 report.
++ */
++static int sm8150_dec_mask(const u32 *data, u32 words, u32 props, u32 *mask)
++{
++	if (!props || props > words)
++		return -EINVAL;
++	while (props--) {
++		u32 id, skip;
++
++		if (!words)
++			return -EINVAL;
++		id = *data++;
++		words--;
++		switch (id) {
++		case HFI_PROPERTY_PARAM_CODEC_SUPPORTED:
++			if (words < 2 || props > words - 2)
++				return -EINVAL;
++			*mask = data[0];
++			return 0;
++		case HFI_PROPERTY_PARAM_MAX_SESSIONS_SUPPORTED:
++			skip = 1;
++			break;
++		case HFI_PROPERTY_PARAM_PROPERTIES_SUPPORTED:
++			if (!words || data[0] >= words)
++				return -EINVAL;
++			skip = 1 + data[0];
++			break;
++		default:
++			return -ENODATA;
++		}
++		if (skip > words)
++			return -EINVAL;
++		data += skip;
++		words -= skip;
++	}
++	return -ENODATA;
++}
++
+ static void hfi_sys_init_done(struct venus_core *core, struct venus_inst *inst,
+ 			      void *packet)
+ {
+ 	struct hfi_msg_sys_init_done_pkt *pkt = packet;
++	u32 mask = ~0U;
+ 	int rem_bytes;
+ 	u32 error;
+ 
+@@ -273,7 +313,30 @@
+ 		goto done;
+ 	}
+ 
++	if (IS_SM8150(core)) {
++		int ret;
++
++		if (rem_bytes % sizeof(u32)) {
++			error = HFI_ERR_SYS_INVALID_PARAMETER;
++			goto done;
++		}
++		ret = sm8150_dec_mask(pkt->data, rem_bytes / sizeof(u32),
++				      pkt->num_properties, &mask);
++		if (ret == -EINVAL) {
++			error = HFI_ERR_SYS_INVALID_PARAMETER;
++			goto done;
++		}
++		if (!ret)
++			dev_info(core->dev, "SM8150 firmware decoder mask=%#x\n", mask);
++		else
++			dev_info(core->dev, "SM8150 codec mask unknown, session required\n");
++	}
+ 	error = hfi_parser(core, inst, pkt->data, rem_bytes);
++	if (!error && IS_SM8150(core)) {
++		/* Keep the handshake distinct from permission to expose a codec. */
++		core->dec_codecs &= mask & HFI_VIDEO_CODEC_H264;
++		core->enc_codecs = 0;
++	}
+ 
+ done:
+ 	core->error = error;
+@@ -831,6 +894,14 @@
+ 	if (!found)
+ 		return hdr->pkt_type;
+ 
++	/* A zero alternate size cannot validate a short SYS_INIT reply. */
++	if (IS_SM8150(core) && hdr->pkt_type == HFI_MSG_SYS_INIT &&
++	    hdr->size < sizeof(struct hfi_msg_sys_init_done_pkt)) {
++		core->error = HFI_ERR_SYS_INVALID_PARAMETER;
++		complete(&core->done);
++		return 0;
++	}
++
+ 	if (hdr->size && hdr->size < handler->pkt_sz &&
+ 	    hdr->size < handler->pkt_sz2) {
+ 		dev_err(dev, "bad packet size (%d should be %d, pkt type:%x)\n",
