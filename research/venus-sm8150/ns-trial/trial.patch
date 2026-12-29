@@ -1,0 +1,237 @@
+Subject: [PATCH] media: venus: isolate Coral VIDEO_VAR and validate VPU5 DMA backing
+
+Use an explicit stage 1 opt-in on the isolated Coral non-secure stream.
+Check backing pages before publishing the HFI tables. Keep the extra SCM
+call separate from the DMA-only control and abort on any SCM error.
+
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -4,6 +4,8 @@
+  * Copyright (C) 2017 Linaro Ltd.
+  */
+ #include <linux/init.h>
++#include <linux/iommu.h>
++#include <linux/firmware/qcom/qcom_scm.h>
+ #include <linux/interrupt.h>
+ #include <linux/interconnect.h>
+ #include <linux/io.h>
+@@ -393,6 +395,57 @@
+ static void venus_remove_dynamic_nodes(struct venus_core *core) {}
+ #endif
+ 
++/* Explicit, one-shot stage 1 experiments. Never run on the mixed B fwspec. */
++static unsigned int sm8150_trial;
++module_param(sm8150_trial, uint, 0400);
++MODULE_PARM_DESC(sm8150_trial, "0=CVP, 1=NS DMA audit, 2=NS DMA audit with Coral VIDEO_VAR");
++
++static atomic_t sm8150_attempt = ATOMIC_INIT(0);
++
++static int sm8150_only_member(struct device *member, void *expected)
++{
++	return member == expected ? 0 : -EBUSY;
++}
++
++static int sm8150_check_ns(struct device *dev)
++{
++	struct iommu_fwspec *fw = dev_iommu_fwspec_get(dev);
++	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
++	struct device_node *root, *smmu;
++	struct iommu_group *group;
++	u32 ids[2], cells[3];
++	bool ok;
++	int ret;
++
++	if (sm8150_stage != 1 || sm8150_trial > 2 ||
++	    !fw || fw->num_ids != 1 || fw->ids[0] != 0x602300 ||
++	    !domain || !iommu_is_dma_domain(domain) ||
++	    strcmp(dev_name(dev), "aa00000.video-codec"))
++		return -EINVAL;
++
++	root = of_find_node_by_path("/");
++	smmu = of_find_node_by_path("/soc@0/iommu@15000000");
++	ok = root && smmu && of_device_is_compatible(root, "google,floral-sm8150") &&
++	     !of_property_match_string(root, "model", "Google Pixel 4") &&
++	     !of_property_read_u32_array(root, "qcom,msm-id", ids, 2) &&
++	     ids[0] == 339 && ids[1] == 0x20000 &&
++	     !of_property_read_bool(smmu, "qcom,skip-init") &&
++	     of_property_count_u32_elems(dev->of_node, "iommus") == 3 &&
++	     !of_property_read_u32_array(dev->of_node, "iommus", cells, 3) &&
++	     cells[0] == smmu->phandle && cells[1] == 0x2300 && cells[2] == 0x60;
++	of_node_put(smmu);
++	of_node_put(root);
++	if (!ok)
++		return -ENODEV;
++
++	group = iommu_group_get(dev);
++	if (!group)
++		return -ENODEV;
++	ret = iommu_group_for_each_dev(group, dev, sm8150_only_member);
++	iommu_group_put(group);
++	return ret;
++}
++
+ static int venus_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -493,15 +546,37 @@
+ 	if (ret)
+ 		goto err_runtime_disable;
+ 
++	if (IS_SM8150(core) && sm8150_trial) {
++		ret = sm8150_check_ns(dev);
++		if (ret || !core->use_tz || atomic_xchg(&sm8150_attempt, 1)) {
++			ret = ret ?: -EPERM;
++			dev_err(dev, "SM8150 NS trial refused: %d\n", ret);
++			goto err_firmware_deinit;
++		}
++	}
++
+ 	ret = venus_boot(core);
+ 	if (ret)
+ 		goto err_firmware_deinit;
+ 
+ 	if (IS_SM8150(core)) {
+-		dev_info(dev, "SM8150 G: PAS authenticated, allocating HFI queues\n");
+-		ret = venus_hfi_sm8150_init_queues(core);
++		/* Coral __load_fw: after PAS and before any queue DMA mapping.
++		 * The first size is the NS pool start, not its length.
++		 */
++		if (sm8150_trial == 2) {
++			ret = qcom_scm_mem_protect_video_var(0, 0x25800000,
++							     0x01000000, 0x24800000);
++			dev_info(dev, "SM8150 VIDEO_VAR result=%d\n", ret);
++			if (ret) {
++				if (ret > 0)
++					ret = -EIO;
++				goto err_venus_shutdown;
++			}
++		}
++		dev_info(dev, "SM8150 PAS authenticated, queue trial=%u\n", sm8150_trial);
++		ret = venus_hfi_sm8150_init_queues(core, sm8150_trial != 0);
+ 		if (ret) {
+-			dev_err(dev, "SM8150 G: queue allocation failed: %d\n", ret);
++			dev_err(dev, "SM8150 queue setup failed: %d\n", ret);
+ 			goto err_venus_shutdown;
+ 		}
+ 		enable_irq(core->irq);
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -10,6 +10,8 @@
+ #include <linux/dma-mapping.h>
+ #include <linux/interrupt.h>
+ #include <linux/iopoll.h>
++#include <linux/iommu.h>
++#include <linux/scatterlist.h>
+ #include <linux/kernel.h>
+ #include <linux/slab.h>
+ 
+@@ -922,10 +924,81 @@
+ 	hdr[IFACEQ_DBG_IDX].rx_req = 0;
+ }
+ 
++/* Compare each mapped page with the backing pages of the actual allocation.
++ * Never log a physical address. An IOMMU lookup can be a software walk.
++ */
++static int sm8150_check_pages(struct device *dev, struct iommu_domain *domain,
++			      const struct mem_desc *mem, const char *name)
++{
++	struct sg_page_iter it;
++	struct sg_table sgt = {};
++	unsigned int offset = 0;
++	int ret;
++
++	ret = dma_get_sgtable_attrs(dev, &sgt, mem->kva, mem->da,
++				    mem->size, mem->attrs);
++	if (ret)
++		return ret;
++	for_each_sg_page(sgt.sgl, &it, sgt.orig_nents, 0) {
++		phys_addr_t pa;
++
++		if (offset >= mem->size)
++			break;
++		pa = iommu_iova_to_phys(domain, mem->da + offset);
++		if (!pa || pa != page_to_phys(sg_page_iter_page(&it))) {
++			dev_err(dev, "SM8150 %s DMA mismatch at page %u\n",
++				name, offset / (unsigned int)PAGE_SIZE);
++			ret = -EFAULT;
++			goto out;
++		}
++		offset += PAGE_SIZE;
++	}
++	if (offset != mem->size)
++		ret = -EIO;
++out:
++	sg_free_table(&sgt);
++	return ret;
++}
++
++static int sm8150_validate_dma(struct venus_hfi_device *hdev)
++{
++	struct device *dev = hdev->core->dev;
++	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
++	const struct mem_desc *buf[] = {
++		&hdev->ifaceq_table, &hdev->dsp_queue, &hdev->sfr,
++	};
++	static const char * const names[] = { "host", "dsp", "sfr" };
++	unsigned int i, j;
++	int ret;
++
++	if (!domain || !iommu_is_dma_domain(domain))
++		return -ENODEV;
++	for (i = 0; i < ARRAY_SIZE(buf); i++) {
++		const struct mem_desc *m = buf[i];
++
++		if (!m->kva || m->size != (i == 2 ? ALIGNED_SFR_SIZE : SHARED_QSIZE) ||
++		    !IS_ALIGNED(m->da, i == 2 ? SZ_4K : SZ_1M) ||
++		    m->da < 0x25800000ULL || m->da > 0xe0000000ULL - m->size)
++			return -ERANGE;
++
++		for (j = 0; j < i; j++)
++			if (m->da < buf[j]->da + buf[j]->size &&
++			    buf[j]->da < m->da + m->size)
++				return -EINVAL;
++	}
++	for (i = 0; i < ARRAY_SIZE(buf); i++) {
++		ret = sm8150_check_pages(dev, domain, buf[i], names[i]);
++		if (ret)
++			return ret;
++	}
++	dev_info(dev, "SM8150 host, DSP and SFR DMA backing verified\n");
++	return 0;
++}
++
+ /* Called after PAS authentication, with IRQF_NO_AUTOEN still in effect.
+  * On error the probe unwind stops PAS and then frees any partial set.
+  */
+-int venus_hfi_sm8150_init_queues(struct venus_core *core)
++int venus_hfi_sm8150_init_queues(struct venus_core *core, bool audit)
+ {
+ 	struct venus_hfi_device *hdev = to_hfi_priv(core);
+ 	struct mem_desc *mem = &hdev->ifaceq_table;
+@@ -947,6 +1020,12 @@
+ 	if (ret)
+ 		return ret;
+ 
++	if (audit) {
++		ret = sm8150_validate_dma(hdev);
++		if (ret)
++			return ret;
++	}
++
+ 	sm8150_init_table(mem);
+ 	sm8150_init_table(&hdev->dsp_queue);
+ 	sfr = hdev->sfr.kva;
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.h b/drivers/media/platform/qcom/venus/hfi_venus.h
+--- a/drivers/media/platform/qcom/venus/hfi_venus.h
++++ b/drivers/media/platform/qcom/venus/hfi_venus.h
+@@ -10,7 +10,7 @@
+ 
+ void venus_hfi_destroy(struct venus_core *core);
+ int venus_hfi_create(struct venus_core *core);
+-int venus_hfi_sm8150_init_queues(struct venus_core *core);
++int venus_hfi_sm8150_init_queues(struct venus_core *core, bool audit);
+ void venus_hfi_sm8150_log_queues(struct venus_core *core, int err);
+ void venus_hfi_queues_reinit(struct venus_core *core);
+ 
