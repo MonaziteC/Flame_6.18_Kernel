@@ -1,0 +1,344 @@
+--- a/android.hardware.audio.service.rc
++++ b/android.hardware.audio.service.rc
+@@ -1,5 +1,6 @@
+ service vendor.audio-hal /vendor/bin/hw/android.hardware.audio.service
+     class hal
++    writepid /dev/flame-audio-hal-owner.pid
+     user audioserver
+     # media gid needed for /dev/fm (radio) and for /data/misc/media (tee)
+     group audio camera drmrpc inet media mediadrm net_bt net_bt_admin net_bw_acct wakelock context_hub system
+--- a/flame_audio_persist_check.c
++++ b/flame_audio_persist_check.c
+@@ -57,6 +57,8 @@
+ static void await_suppliers(void){
+  unsigned good=0;while(good<2){if(ready())good++;else good=0;if(good<2)sleep(3);}
+ }
++#include "flame_card_ready.h"
++#include "flame_recovery_io.h"
+ static bool empty(const char*p){DIR*d=opendir(p);if(!d)return false;bool ok=true;struct dirent *e;errno=0;while((e=readdir(d)))if(strcmp(e->d_name,".")&&strcmp(e->d_name,"..")){ok=false;break;} if(errno)ok=false;closedir(d);return ok;}
+ static bool partition(dev_t *dev){char resolved[PATH_MAX],p[PATH_MAX],sys[64],id[64];struct stat st;if(!realpath(BYNAME,resolved)||!ispart(resolved)||lstat(resolved,&st)||!S_ISBLK(st.st_mode))return false;
+ const char *b=strrchr(resolved,'/')+1;if(snprintf(sys,sizeof(sys),"/sys/class/block/%s",b)>=(int)sizeof(sys))return false;
+@@ -76,10 +78,16 @@
+ } if(ferror(f))ok=false;free(line);return ok&&nm&&m->ram&&(!m->sub||m->src);}
+ static bool metadata(const char*p,struct stat*s){char label[128]; if(!exact(p,s,false)||s->st_nlink!=1||(s->st_size!=24 && s->st_size!=32))return false;
+ ssize_t n=lgetxattr(p,"security.selinux",label,sizeof(label));const char want[]="u:object_r:persist_audio_file:s0";return (n==(ssize_t)sizeof(want)||n==(ssize_t)sizeof(want)-1)&&!memcmp(label,want,(size_t)n);}
+-static int run(const char *phase){const bool first=!strcmp(phase,"pre"),second=!strcmp(phase,"source"),final=!strcmp(phase,"bound");if(!first&&!second&&!final)return err("bad phase");
++static int run(const char *phase){const bool first=!strcmp(phase,"pre"),second=!strcmp(phase,"source"),proof_only=!strcmp(phase,"inspect"),final=proof_only||!strcmp(phase,"bound");if(!first&&!second&&!final)return err("bad phase");
++if (!proof_only) {
++ char stage[96];
++ if(!fl_prop(STAGE_PROP,stage,sizeof(stage)))return err("stage inaccessible");
++ if ((first&&*stage)||(second&&strcmp(stage,"mount"))||(final&&strcmp(stage,"bind")&&strcmp(stage,"verify")))
++  return err("phase already advanced; no replay");
++}
+ retry_suppliers:
+ if(!oneline("/sys/fs/selinux/enforce","1",false))return err("SELinux not Enforcing");
+-await_suppliers();
++if(proof_only) {if(!ready())return err("lost suppliers");}else await_suppliers();
+ dev_t dev;if(!partition(&dev))return err("original read-only GPT source not proven");
+ struct stat ram,s,src,cal,checked;struct statfs tmp;if(!exact("/mnt",&ram,true)||statfs("/mnt",&tmp)||tmp.f_type!=TMPFS_MAGIC)return err("not original RAM mount");
+ const char *dirs[]={"/mnt/vendor",ROOT,ROOT "/data",ROOT "/secnvm"};for(size_t i=0;i<sizeof(dirs)/sizeof(dirs[0]);i++)if(!exact(dirs[i],&s,true)||s.st_dev!=ram.st_dev)return err("existing RAM/security paths changed");
+@@ -87,12 +95,19 @@
+ FILE *f=fopen("/proc/self/mountinfo","re");struct snapshot st;bool ok=f&&inventory(f,dev,&st);if(f)fclose(f);if(!ok)return err("mount inventory unexpected");
+ if(!exact(AUDIO,&s,true))return err("stock audio destination redirected or absent");
+ if(!st.sub&&(s.st_dev!=ram.st_dev||!empty(AUDIO)))return err("would shadow existing audio data");
+-if(!st.src){if(!first)return err("init source mount failed"); if(lstat(SOURCE,&s)==0){if(!exact(SOURCE,&s,true)||s.st_dev!=ram.st_dev||s.st_uid!=0||(s.st_mode&0022)||!empty(SOURCE))return err("source target not dedicated empty RAM");}else if(errno!=ENOENT)return err("uninspectable source target"); if(!ready())goto retry_suppliers; return __system_property_set(STAGE_PROP,"mount")?err("publish mount request rejected"):0;}
++if(!st.src){if(!first)return err("init source mount failed"); if(lstat(SOURCE,&s)==0){if(!exact(SOURCE,&s,true)||s.st_dev!=ram.st_dev||s.st_uid!=0||(s.st_mode&0022)||!empty(SOURCE))return err("source target not dedicated empty RAM");}else if(errno!=ENOENT)return err("uninspectable source target"); if(!ready()){if(proof_only)return err("lost suppliers");goto retry_suppliers;} return __system_property_set(STAGE_PROP,"mount")?err("publish mount request rejected"):0;}
+ if(!exact(SOURCE,&s,true)||s.st_dev!=dev||!exact(SOURCE "/audio",&src,true)||src.st_dev!=dev||!metadata(SOURCE "/audio" XCAL,&cal)||cal.st_dev!=dev)return err("original mounted calibration metadata not verified");
+-if(!st.sub){if(final)return err("init subtree bind failed");if(!ready())goto retry_suppliers; return __system_property_set(STAGE_PROP,"bind")?err("publish bind request rejected"):0;}
++if(!st.sub){if(final)return err("init subtree bind failed");if(!ready()){if(proof_only)return err("lost suppliers");goto retry_suppliers;} return __system_property_set(STAGE_PROP,"bind")?err("publish bind request rejected"):0;}
+ if(!exact(AUDIO,&s,true)||!same(&src,&s)||!metadata(AUDIO XCAL,&checked)||!same(&cal,&checked))return err("different physical calibration object");
+-if(!ready())goto retry_suppliers;
++if(!ready()){if(proof_only)return err("lost suppliers");goto retry_suppliers;}
+ if(!final)return __system_property_set(STAGE_PROP,"verify")?err("publish final verification request rejected"):0;
+-if(__system_property_set(STAGE_PROP,"ready"))return err("publish verified source failed");
++if(proof_only)return 0;
++if(__system_property_set(STAGE_PROP,"verified_hold"))return err("publish verified HOLD failed");
+ fprintf(stderr,"flame-audio-persist: original read-only calibration subtree verified (no bytes read)\n");return 0;}
+-int main(int n,char**v){if(n!=2)return err("wrong argument count");return run(v[1]);}
++#include "flame_recovery.h"
++int main(int n,char**v){if(n!=2)return err("wrong argument count");
++ if(!strcmp(v[1],"cycle"))return flame_cycle();
++ if(!strcmp(v[1],"finish")){return fl_transition("recovery_start","blocked")?0:1;}
++ if(!strcmp(v[1],"aborted")){return fl_transition("recovery_stop","blocked")?0:1;}
++ if(!strcmp(v[1],"inspect"))return err("internal phase only");
++ return run(v[1]);}
+--- /dev/null
++++ b/flame_card_ready.h
+@@ -0,0 +1,75 @@
++#ifndef FLAME_CARD_READY_H
++#define FLAME_CARD_READY_H
++/* F5 pre-ready gate: only read kernel-owned sysfs metadata and lstat device nodes.
++ * No fd opened for ALSA/PCM/calibration; no mixer GET, no ioctl, no DSP claim.
++ * This deliberately does not substitute for the real HAL mixer ABI checks.
++ * Include after verifier's oneline() implementation (exact single line). */
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <stdio.h>
++#include <stdbool.h>
++#include <string.h>
++#include <limits.h>
++#include <stdlib.h>
++
++#define FLAME_F5_STAGE "/sys/module/snd_soc_sm8250/parameters/flame_r9_stage"
++#define FLAME_F5_ERRNO "/sys/module/snd_soc_sm8250/parameters/flame_r9_errno"
++#define FLAME_F5_OWNER "/sys/module/flame_audio_owner/parameters/normal_init"
++#define FLAME_F5_CARD_SYS "/sys/devices/platform/sound/sound/card0"
++#define FLAME_F5_MISC_SYS "/sys/devices/platform/sound/misc"
++
++static bool flame_class_matches(const char *classnode, const char *actual)
++{
++    char resolved[PATH_MAX];
++    return realpath(classnode,resolved) && !strcmp(resolved,actual);
++}
++
++static bool flame_char_matches(const char *node,const char *sysdev,unsigned maj)
++{
++    struct stat s,t; char id[64];
++    /* lstat refuses symlinks; st_rdev must match the own class device.
++     * No assumption of static minors (ACK uses dynamic minors). */
++    if(lstat(node,&s) || !S_ISCHR(s.st_mode) || major(s.st_rdev)!=maj ||
++       s.st_uid!=1000 || s.st_gid!=1005 || (s.st_mode&07777)!=0660)
++        return false;
++    int n=snprintf(id,sizeof(id),"%u:%u",major(s.st_rdev),minor(s.st_rdev));
++    if(n<0 || (size_t)n>=sizeof(id) || !oneline(sysdev,id,false)) return false;
++    return lstat(node,&t)==0 && S_ISCHR(t.st_mode) && s.st_dev==t.st_dev &&
++           s.st_ino==t.st_ino && s.st_rdev==t.st_rdev && s.st_uid==t.st_uid &&
++           s.st_gid==t.st_gid && s.st_mode==t.st_mode;
++}
++
++static bool flame_local_card_state(void)
++{
++    /* Stage8 intentionally retains the card after provider admission failure.
++     * Thus existence of a card alone is not sufficient. Any actual claim,
++     * manual ARM, or consumed state prohibits this service-lifecycle gate. */
++    return oneline(FLAME_F5_STAGE,"7",false) &&
++           oneline(FLAME_F5_ERRNO,"0",false) &&
++           oneline(FLAME_F5_OWNER,"unarmed",false);
++}
++
++static bool flame_card_ready(void)
++{
++    /* The measured Pixel4 exposes the sole primary sound card at C0. Do not
++     * guess another card index/path; allow only this board's explicit ALSA id.
++     * The native HAL independently performs the full mixer ABI self-check. */
++    if(!flame_local_card_state() ||
++       !flame_class_matches("/sys/class/sound/card0",FLAME_F5_CARD_SYS) ||
++       !oneline(FLAME_F5_CARD_SYS "/id","GooglePixel4",false)) return false;
++
++    static const struct {
++        const char *node,*classnode,*realnode,*devfile; unsigned maj;
++    } expected[]={
++        {"/dev/snd/controlC0","/sys/class/sound/controlC0",FLAME_F5_CARD_SYS "/controlC0",FLAME_F5_CARD_SYS "/controlC0/dev",116},
++        {"/dev/snd/pcmC0D42c","/sys/class/sound/pcmC0D42c",FLAME_F5_CARD_SYS "/pcmC0D42c",FLAME_F5_CARD_SYS "/pcmC0D42c/dev",116},
++        {"/dev/msm_audio_cal","/sys/class/misc/msm_audio_cal",FLAME_F5_MISC_SYS "/msm_audio_cal",FLAME_F5_MISC_SYS "/msm_audio_cal/dev",10},
++        {"/dev/msm_cirrus_playback","/sys/class/misc/msm_cirrus_playback",FLAME_F5_MISC_SYS "/msm_cirrus_playback",FLAME_F5_MISC_SYS "/msm_cirrus_playback/dev",10},
++    };
++    for(size_t i=0;i<sizeof(expected)/sizeof(expected[0]);++i){
++        if(!flame_class_matches(expected[i].classnode,expected[i].realnode) ||
++           !flame_char_matches(expected[i].node,expected[i].devfile,expected[i].maj)) return false;
++    }
++    return flame_local_card_state() && oneline(FLAME_F5_CARD_SYS "/id","GooglePixel4",false);
++}
++#endif
+--- /dev/null
++++ b/flame_recovery.h
+@@ -0,0 +1,78 @@
++#ifndef FLAME_RECOVERY_H
++#define FLAME_RECOVERY_H
++/* Every action runs inside init's ordinary service graph. The verifier cannot
++ * kill or start anything. A nonpersistent per-boot state requests two fixed
++ * init actions. No retries, sysfs writes, APR or synthetic audio cookies. */
++static int fl_block(const char *stage,const char *reason){
++ if(!fl_transition(stage,"blocked"))return err("verifier phase changed; no action");
++ return err(reason);
++}
++static bool fl_guard(void){return ready()&&flame_card_ready()&&run("inspect")==0;}
++static bool fl_current(int pid,int fd){return pid>1&&fl_alive(fd)==1&&fl_authority()==pid;}
++static bool fl_valid_target(int pid,int fd){
++ if (!fl_current(pid,fd)||fl_prop_pid(FL_PRIMARY)!=pid||!fl_guard())return false;
++ return fl_current(pid,fd)&&fl_prop_pid(FL_PRIMARY)==pid;
++}
++static int fl_advance_ready(const char *stage,int p,int fd){
++ if(!fl_valid_target(p,fd)||!fl_stage(stage))return fl_block(stage,"physical primary or source lost before release");
++ return fl_transition(stage,"ready")?0:err("verified primary release rejected");
++}
++static int flame_cycle(void){
++ const char *s="verified_hold"; const int64_t now=fl_now();int old=-1,fd=-1;
++ if(now<0||!fl_stage(s))return err("not eligible; no recovery");
++ for(int64_t t=now;t>=now&&t-now<60000;t=fl_now()){
++    int a=fl_authority(), c=fl_prop_pid(FL_COLD), p=fl_prop_pid(FL_PRIMARY);
++    if(c<0||p<0)return fl_block(s,"invalid HAL report");
++    if(a>1 && p>1 && p==a && c==0){
++      int f=fl_pidfd(a);if(f<0)return fl_block(s,"cannot pin ordinary HAL process");
++      if(fl_valid_target(a,f)){int r=fl_advance_ready(s,a,f);fl_close(f);return r;}fl_close(f);
++    }
++    if(c>1 && a==c && p==0 && fl_guard()){
++      fd=fl_pidfd(c);if(fd<0)return fl_block(s,"cannot pin cold HAL process");
++      if(fl_current(c,fd)&&fl_prop_pid(FL_COLD)==c&&fl_prop_pid(FL_PRIMARY)==0){old=c;break;}
++      fl_close(fd);fd=-1;
++    }
++    if(c>1&&p>1)return fl_block(s,"conflicting cold/success reports");
++    fl_pause();
++ }
++ if(old<=1||fd<0)return fl_block(s,"no live primary or proven cold-only miss; no recovery");
++ if(!fl_guard()||!fl_current(old,fd)||fl_prop_pid(FL_COLD)!=old||fl_prop_pid(FL_PRIMARY)!=0){
++   fl_close(fd);return fl_block(s,"stale pre-stop snapshot; no action");
++ }
++ if(!fl_transition(s,"recovery_stop")){fl_close(fd);return err("single stop not admitted");}
++ const int64_t stop=fl_now();int newpid=-1,newfd=-1;
++ for(int64_t t=stop;stop>=0&&t>=stop&&t-stop<12000;t=fl_now()){
++   /* All generations fenced: the failed process cannot open again; any
++    * spontaneous successor is blocked by the immutable marker until START. */
++   int p=fl_authority(),ex=fl_alive(fd);
++   if(!fl_stage("recovery_stop")||ex<0)break;
++   if(ex==0&&p>1&&p!=old){int nf=fl_pidfd(p);
++     if(nf>=0 && fl_current(p,nf)){newpid=p;newfd=nf;break;}if(nf>=0)fl_close(nf);
++   }
++   fl_pause();
++ }
++ fl_close(fd);
++ if(newfd<0||!fl_current(newpid,newfd)||!fl_guard()||fl_prop_pid(FL_PRIMARY)!=0){
++   if(newfd>=0)fl_close(newfd);
++   /* Do NOT clear the gate or publish START to a candidate HAL. Returning
++    * causes init's watchdog to restore audioserver and latch BLOCKED. */
++   return err("new HAL generation not proven or source changed; restore only");
++ }
++ if(!fl_transition("recovery_stop","recovery_start")){
++   fl_close(newfd);return err("start request not admitted; watchdog restores");
++ }
++ /* Pin the precise generation proven across PID1's START action, not any
++  * successor found by a second process. Never repeat stop/start. */
++ const char *next="recovery_start";const int64_t began=fl_now();
++ for(int64_t t=began;began>=0&&t>=began&&t-began<60000;t=fl_now()){
++   if(!fl_current(newpid,newfd)||!fl_stage(next)||fl_prop_pid(FL_COLD)!=old)break;
++   int current=fl_prop_pid(FL_PRIMARY);
++   if(current<0||(current>0&&current!=newpid))break;
++   if(current==newpid&&fl_valid_target(newpid,newfd)){
++     int r=fl_advance_ready(next,newpid,newfd);fl_close(newfd);return r;
++   }
++   fl_pause();
++ }
++ fl_close(newfd);return fl_block(next,"no ordinary MM5 primary from that new service; no second cycle");
++}
++#endif
+--- /dev/null
++++ b/flame_recovery_io.h
+@@ -0,0 +1,60 @@
++#ifndef FLAME_RECOVERY_IO_H
++#define FLAME_RECOVERY_IO_H
++#include <poll.h>
++#include <sys/syscall.h>
++#include <ctype.h>
++#include <stdint.h>
++#ifndef __ANDROID__
++extern int __system_property_get(const char*,char*);
++#endif
++#define FL_PIDFILE "/dev/flame-audio-hal-owner.pid"
++#define FL_COLD "ro.vendor.flame.audio.cold_missing_pid"
++#define FL_PRIMARY "vendor.flame.audio.primary_open_pid"
++static bool fl_prop(const char *key,char *out,size_t cap){
++ char buf[96]={0};int n=__system_property_get(key,buf);
++ if(n<0 || (size_t)n>=sizeof(buf) || (size_t)n>=cap)return false;
++ memcpy(out,buf,n);out[n]=0;return true;
++}
++static bool fl_stage(const char *want){char s[96];return fl_prop(STAGE_PROP,s,sizeof(s))&&!strcmp(s,want);}
++static bool fl_transition(const char *from,const char *to){
++ /* Each nonterminal stage has only one writer service; no backwards transitions. */
++ if(!fl_stage(from))return false;
++ return __system_property_set(STAGE_PROP,to)==0;
++}
++static int fl_parse(const char*s){
++ if(!*s||!strcmp(s,"0"))return 0;
++ if(*s<'1'||*s>'9')return -1;
++ int v=0;for(;*s;s++){if(*s<'0'||*s>'9'||v>(INT_MAX-(*s-'0'))/10)return -1;v=v*10+*s-'0';}
++ return v>1?v:-1;
++}
++static int fl_prop_pid(const char*k){char b[96];return fl_prop(k,b,sizeof(b))?fl_parse(b):-1;}
++static int fl_authority(void){
++ int fd=open(FL_PIDFILE,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);if(fd<0)return -1;
++ char b[32]={0}, label[120];struct stat st;int r=-1;
++ const char want[]="u:object_r:vendor_flame_audio_hal_pidfile:s0";
++ ssize_t ln=fgetxattr(fd,"security.selinux",label,sizeof(label));
++ if((ln!=(ssize_t)sizeof(want)&&ln!=(ssize_t)sizeof(want)-1)||memcmp(label,want,(size_t)ln))goto end;
++ if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid||st.st_gid||st.st_nlink!=1||
++    (st.st_mode&0022)||st.st_size<1||st.st_size>15)goto end;
++ ssize_t n=read(fd,b,sizeof(b)-1);if(n!=st.st_size||n<=0||memchr(b,0,n))goto end;
++ if(b[n-1]=='\n')b[--n]=0;
++ r=fl_parse(b);if(r<=1)r=-1;
++end: close(fd);return r;
++}
++static int fl_pidfd(int p){
++#ifdef __NR_pidfd_open
++ return p>1 ? (int)syscall(__NR_pidfd_open,p,0) : -1;
++#else
++ (void)p;return -1; /* a target without real pidfds must not stop services */
++#endif
++}
++static int fl_alive(int fd){struct pollfd x={.fd=fd,.events=POLLIN};int n;
++ do{n=poll(&x,1,0);}while(n<0&&errno==EINTR);
++ if(n==0)return 1;
++ if(n==1&&(x.revents&(POLLIN|POLLHUP)))return 0;
++ return -1;
++}
++static void fl_close(int fd){close(fd);}
++static int64_t fl_now(void){struct timespec t;if(clock_gettime(CLOCK_BOOTTIME,&t))return -1;return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;}
++static void fl_pause(void){struct timespec delay={0,200000000L};while(nanosleep(&delay,&delay)&&errno==EINTR){}}
++#endif
+--- a/init.flame-audio-persist.rc
++++ b/init.flame-audio-persist.rc
+@@ -37,3 +37,55 @@
+     user root
+     group root media audio
+     capabilities
++
++
++# Never wait inside init: the original audioserver stop hook must be free to
++# cycle vendor.audio-hal. Do not change the four known remoteproc actions.
++on property:vendor.flame.audio.persist_stage=verified_hold
++    start vendor.flame-audio-cycle
++
++on property:vendor.flame.audio.persist_stage=recovery_stop
++    stop audioserver
++
++on property:vendor.flame.audio.persist_stage=recovery_start
++    start audioserver
++
++# Coordinator exit after START can only block; this watcher never authorizes
++# readiness and can neither restart nor grant a second activation.
++on property:init.svc.vendor.flame-audio-cycle=stopped && property:vendor.flame.audio.persist_stage=recovery_start
++    start vendor.flame-audio-finish
++
++# If our watchdog is killed after it requested a stop, restore availability.
++# PID1 performs this fixed named action; helper has NO ctl.* permission.
++# Vendor actions must not depend on the platform's private init.svc.audioserver.
++# Start is idempotent on a live audioserver and re-enables an in-flight stop.
++# No further stop or source release is possible from recovery_stop after exit.
++on property:init.svc.vendor.flame-audio-cycle=stopped && property:vendor.flame.audio.persist_stage=recovery_stop
++    start vendor.flame-audio-abort
++    start audioserver
++
++service vendor.flame-audio-cycle /vendor/bin/flame_audio_persist_check cycle
++    class late_start
++    disabled
++    oneshot
++    timeout_period 155
++    user root
++    group root media audio
++    capabilities
++
++service vendor.flame-audio-finish /vendor/bin/flame_audio_persist_check finish
++    class late_start
++    disabled
++    oneshot
++    timeout_period 5
++    user root
++    group root media audio
++    capabilities
++
++service vendor.flame-audio-abort /vendor/bin/flame_audio_persist_check aborted
++    class late_start
++    disabled
++    oneshot
++    user root
++    group root media audio
++    capabilities

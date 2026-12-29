@@ -1,0 +1,90 @@
+{
+  "F4_archived_source_manifest_sha256": "e88cf2b44cda58cfff30b0769f4101ca0fd328572ba05f16561d174ad863bf4a",
+  "F4_vendor_source_sha256": "c89409cee7fa7f6fbf5cf4fce41d762321b7704ff4254d12f1ac4296136e705a",
+  "archive_files_sha256": {
+    "BUILD-EVIDENCE.json": "e378e87f626bd6e1d218008bd05938db1a2386f68bafbacd362e66f19d66249c",
+    "README.md": "d33dfbba0cf084d522d44e6fb852e0ba57cd0a3653b4a70f55879d93f744d327",
+    "replay.py": "e94c35a84df436ec0474fa2e9480613472e52e081510ea3cb9bc97abc069437c",
+    "source/f5-boot-review.patch": "0ccd94bcf4e30fb7ee48314b0ad63f958c053f48dba3e54d0b0ca1591bd24c2c",
+    "source/file_contexts": "035023a490d4a020a0be72f9d653a8153b7573662753024c6b94644eef47781d",
+    "source/property_contexts": "9493868cffb218c0001e998945c2fed0d3de955af00c38268ef7ccf97b98fa8c",
+    "source/r23-f5-hal-boot-recovery.patch": "c1840836d4a2d24149aa53d0f42f577de45ac87bad42bfe4e0010461db1b3fc9",
+    "source/vendor-policy-extension.cil": "f60ff0777ea674c749ecb072233fcbdd575ce66b29dfb539b2f454f48837d3ce",
+    "source/vendor.cil": "c8f34858914e1e719f7feb160bf3e433a23666509e52f39df73a13aba57d2f72",
+    "tests/check-labels.c": "9a694ce92e3947b23e237f06bb20645402275096a4dc52d92cb975b7344bdc76",
+    "tests/test-card-ready.c": "89a67f916cca7cba91090729679c271b925042d94020e3b6106f0c55f5ab7c2a",
+    "tests/test-cycle.c": "4aeb3824cbc50d074ed5620b602b893e5ec87b3a2bbc6e64b6fa9e9eabe02de3",
+    "tests/test-f5.py": "87d220ed3b041cc82e9da2c7052e00199ab09d4992071e92fa546452bcb4a73a",
+    "tests/test-io.c": "0ee18a05d767781406cfc6a2245f660d3b8b25b6afda0403037d00ccb945669f",
+    "tests/test-persist.c": "6e75522af3c8794d5f53585696e81af130adfcecd4c293deb6f2d312235f3db1",
+    "verify-host.sh": "bbb8eedcc9ed4a8df81c6490310c1ecf8882f60b3dbdd080269cbd663a160b47"
+  },
+  "boot_files_before_after": [
+    [
+      "android.hardware.audio.service.rc",
+      "52681678233c58f2c5511d50e1228c678ae04e35b628a62afa4156038ae04c42",
+      "89e9075daa9a251614f3b58bd1181f824767689b1902c0f147c7f795444f4f1b"
+    ],
+    [
+      "flame_audio_persist_check.c",
+      "04cdf4022430a8e4897a2c5823d41a2bc4d3469a2b67cff00900b2f12748200d",
+      "e63c0c45ab84c8f5ec1c0d2f1fcd6d7a337282c788272e6905a4720090d8c467"
+    ],
+    [
+      "flame_card_ready.h",
+      null,
+      "0bc193264b7ebb3152a3fa86dc583403e3e852dd2d7c3472541bcbee7a62e24f"
+    ],
+    [
+      "flame_recovery.h",
+      null,
+      "f28065d7424df392453b3b2e532069d261650aef5f8d9ca73dc9f9742436d4f6"
+    ],
+    [
+      "flame_recovery_io.h",
+      null,
+      "f1975f91852f06d8758cd12d3d8061cc057345c9b430b516eacce18d43adca1f"
+    ],
+    [
+      "init.flame-audio-persist.rc",
+      "74e5008c2248296d18f27d91ae5755b0869e7408c530aeff3cedb5b1e932c694",
+      "82cb18ca34725b2a7743e0b6ca6eb6f03f628e86828e496fe59dee58c53e7b95"
+    ]
+  ],
+  "device_result": "F4 real ringtone silent; F5 not started on device, no acoustic evidence.",
+  "hal_files_before_after": [
+    [
+      "hal/audio_hw.c",
+      "85a3fef1e5df378c94f4bd99d89b32b31f7254a29307989e2be2e9ee2bd6183c",
+      "e323463f02e81bff44546f9f933cab6f0a2fd7ae6ff9336e2a33f14ee0375b66"
+    ],
+    [
+      "hal/audio_hw.h",
+      "9fa404c44760235cc1faf5fe75a29019669e7e9b663b736a20051f4a4c183da5",
+      "5b04482a06b123c213a855a4d494f6ed04230e8eba841339bc730d55bed4e05e"
+    ],
+    [
+      "hal/audio_extn/utils.c",
+      "b5a4838e59a63be7230a9548a471bcd2f1b170c377904bf6b48019465e197bf2",
+      "79298a382099ecc5f48456b9e4cc5aeb1f04b53c291943e06dcd055437c25a35"
+    ],
+    [
+      "hal/audio_extn/audio_extn.h",
+      "aa53dff63d8d2a23eb8ec3a5eef10a97132e84b93062a775fbd03f01972a8878",
+      "d3cb9d99cb989018bd69948044152c587de5ee133fa5d766109c237037635d44"
+    ],
+    [
+      "hal/msm8974/platform.c",
+      "52e866d982ea49b0e7a29045da4aa90d55f0fc1ffca1e837094d0bca0a8a9e0a",
+      "47a758a868dd36cfee3f31e7f9f80b3274fd7a4052ac6861ce64282b58d99ab1"
+    ]
+  ],
+  "kernel_ACK": "3dd93d5f1d922d5aa97103f2322c46b724c62e17",
+  "kernel_and_ram": "unchanged from exact F4, do not rebuild or replace with develop default kernel",
+  "local_build_payload_hashes": {
+    "audio.primary.msmnile.so": "c6c1915f82b31aafa383b3f0c780646c270a94961f59daa3a7cc2c5216e4a522",
+    "flame_audio_persist_check": "5ff641bed774e5f80cb5bb6965ad143551d9e0d92dc7243352249ba1463858e6",
+    "libflamecirrusspkrprot.so": "ae03021fde5630585878d790f0accfae2cdabab34ba52eb582a1b58532e5ef6a"
+  },
+  "source_base_commit": "78aeb63855d856e5bb74b4e4ab3e4af406bbc01b"
+}

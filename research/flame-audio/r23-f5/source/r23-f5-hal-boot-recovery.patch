@@ -1,0 +1,478 @@
+diff --git a/hal/audio_hw.c b/hal/audio_hw.c
+--- a/hal/audio_hw.c
++++ b/hal/audio_hw.c
+@@ -524,6 +524,160 @@
+ static struct audio_device *adev = NULL;
+ static pthread_mutex_t adev_init_lock = PTHREAD_MUTEX_INITIALIZER;
+ static unsigned int audio_device_ref_count;
++/* These are process lifetime latches, not per-device refcount state.
++ * A successful or even partially constructed first adev is NEVER a cold miss.
++ * The genuine failed old PID must remain unable to construct an adev while
++ * the separately privileged boot coordinator decides whether to recover. */
++static bool flame_first_adev_attempted;
++static bool flame_cold_missing_terminal;
++static pthread_mutex_t flame_boot_primary_lock=PTHREAD_MUTEX_INITIALIZER;
++static bool flame_primary_open_attempted;
++static struct stream_out *flame_boot_primary_candidate;
++static struct stream_out *flame_boot_primary_owner;
++#define FLAME_BOOT_STAGE_PROP "vendor.flame.audio.persist_stage"
++#define FLAME_COLD_MISSING_PID_PROP "ro.vendor.flame.audio.cold_missing_pid"
++#define FLAME_PRIMARY_OPEN_PID_PROP "vendor.flame.audio.primary_open_pid"
++static bool flame_board(void)
++{
++    char device[PROPERTY_VALUE_MAX];
++    return property_get("ro.product.vendor.device",device,"")==5 && !strcmp(device,"flame");
++}
++/* This only recognizes the boot coordinator's pre-recovery phases. Never
++ * create a restart candidate during new-PID startup or after ready/blocked. */
++static bool flame_cold_miss_pre_ready(void)
++{
++    char phase[PROPERTY_VALUE_MAX],old_pid[PROPERTY_VALUE_MAX];
++    if (!flame_board() || property_get(FLAME_COLD_MISSING_PID_PROP,old_pid,"")>0)
++        return false;
++    property_get(FLAME_BOOT_STAGE_PROP,phase,"");
++    return !phase[0] || !strcmp(phase,"mount") || !strcmp(phase,"bind") ||
++        !strcmp(phase,"verify") || !strcmp(phase,"verified_hold");
++}
++/* A cold-miss property is immutable for this boot. While the trusted
++ * coordinator is still deciding/stopping the failed instance, do not let
++ * an unexpected replacement start a real device and be stopped by a stale
++ * action intended for the original failed PID. */
++static int flame_boot_adev_admission(void)
++{
++    char failed_pid[PROPERTY_VALUE_MAX],phase[PROPERTY_VALUE_MAX],mine[PROPERTY_VALUE_MAX];
++    if (property_get(FLAME_COLD_MISSING_PID_PROP,failed_pid,"")<=0) {
++        property_get(FLAME_BOOT_STAGE_PROP,phase,"");
++        return flame_board() && !strcmp(phase,"blocked") ? -EAGAIN : 0;
++    }
++    int n=snprintf(mine,sizeof(mine),"%ld",(long)getpid());
++    if (n<=0 || n>=(int)sizeof(mine)) return -EINVAL;
++    if (failed_pid[0]=='0') return -EPROTO;
++    for (const char *p=failed_pid; *p; ++p)
++        if (*p<'0' || *p>'9') return -EPROTO;
++    char *end=NULL;
++    errno=0;
++    long failed=strtol(failed_pid,&end,10);
++    if (errno || failed<=0 || failed>INT_MAX || !end || *end || !*failed_pid) return -EPROTO;
++    if (!strcmp(failed_pid,mine) || failed==(long)getpid()) return -ENODEV;
++    property_get(FLAME_BOOT_STAGE_PROP,phase,"");
++    return !strcmp(phase,"recovery_start") || !strcmp(phase,"ready") ? 0 : -EAGAIN;
++}
++
++static int flame_boot_publish_pid(const char *property)
++{
++    char pid[PROPERTY_VALUE_MAX];
++    int n=snprintf(pid,sizeof(pid),"%ld",(long)getpid());
++    return n>0 && n<(int)sizeof(pid) ? property_set(property,pid) : -EINVAL;
++}
++static bool flame_primary_pre_ready(void)
++{
++    char phase[PROPERTY_VALUE_MAX];
++    property_get(FLAME_BOOT_STAGE_PROP,phase,"");
++    return !phase[0] || !strcmp(phase,"mount") || !strcmp(phase,"bind") ||
++        !strcmp(phase,"verify") || !strcmp(phase,"verified_hold") ||
++        !strcmp(phase,"recovery_start");
++}
++/* Called under flame_boot_primary_lock. Never clear another PID's marker. */
++static void flame_boot_primary_clear_own_pid(void)
++{
++    char mine[PROPERTY_VALUE_MAX],current[PROPERTY_VALUE_MAX];
++    int n=snprintf(mine,sizeof(mine),"%ld",(long)getpid());
++    if (n<=0 || n>=(int)sizeof(mine) ||
++        property_get(FLAME_PRIMARY_OPEN_PID_PROP,current,"")!=n || strcmp(mine,current)) return;
++    const int ret=property_set(FLAME_PRIMARY_OPEN_PID_PROP,"0");
++    ALOGI("Flame Native boot MM5 removed pid=%ld ret=%d",(long)getpid(),ret);
++}
++/* The real HAL open nominates an exact primary candidate. It does not
++ * publish readiness: AudioFlinger may still reject that open or APM may
++ * fail before installing its initial default-Speaker patch. */
++static void flame_boot_primary_nominate(struct stream_out *out)
++{
++    if (!flame_board()) return;
++    pthread_mutex_lock(&flame_boot_primary_lock);
++    if (!flame_primary_open_attempted && !flame_boot_primary_candidate &&
++        flame_primary_pre_ready())
++        flame_boot_primary_candidate=out;
++    pthread_mutex_unlock(&flame_boot_primary_lock);
++}
++/* Called only after the matching real patch was successfully committed.
++ * Close can first revoke the candidate while waiting for patch_lifetime;
++ * in that case an in-flight patch must not resurrect its retired stream. */
++static void flame_boot_primary_report(struct stream_out *out)
++{
++    if (!flame_board()) return;
++    pthread_mutex_lock(&flame_boot_primary_lock);
++    if (!flame_primary_open_attempted && flame_boot_primary_candidate==out &&
++        flame_primary_pre_ready()) {
++        flame_primary_open_attempted=true;
++        flame_boot_primary_candidate=NULL;
++        const int published=flame_boot_publish_pid(FLAME_PRIMARY_OPEN_PID_PROP);
++        if (!published) flame_boot_primary_owner=out;
++        else flame_boot_primary_clear_own_pid();
++        ALOGI("Flame Native boot actual MM5 standby Speaker patch pid=%ld ret=%d",(long)getpid(),published);
++    }
++    pthread_mutex_unlock(&flame_boot_primary_lock);
++}
++static void flame_boot_primary_retire(struct stream_out *out)
++{
++    pthread_mutex_lock(&flame_boot_primary_lock);
++    if (flame_boot_primary_candidate==out) flame_boot_primary_candidate=NULL;
++    if (flame_boot_primary_owner==out) {
++        /* Drop local proof BEFORE the external clear. A failed property
++         * service call can never preserve the local prerequisite to claim. */
++        flame_boot_primary_owner=NULL;
++        flame_boot_primary_clear_own_pid();
++    }
++    pthread_mutex_unlock(&flame_boot_primary_lock);
++}
++static void flame_boot_primary_retire_device(struct audio_device *adev)
++{
++    pthread_mutex_lock(&flame_boot_primary_lock);
++    if (flame_boot_primary_candidate && flame_boot_primary_candidate->dev==adev)
++        flame_boot_primary_candidate=NULL;
++    if (flame_boot_primary_owner && flame_boot_primary_owner->dev==adev) {
++        flame_boot_primary_owner=NULL;
++        flame_boot_primary_clear_own_pid();
++    }
++    pthread_mutex_unlock(&flame_boot_primary_lock);
++}
++/* Called only by the existing initial calibration worker. The claim is
++ * still the same kernel-authorized ioctl; the marker is only an additional
++ * local prerequisite, not an authority to claim or enable output. Never
++ * re-check this boot condition to tear down an existing/consumed claim. */
++__attribute__((visibility("hidden"))) bool flame_boot_primary_live(struct audio_device *adev)
++{
++    pthread_mutex_lock(&flame_boot_primary_lock);
++    bool live=flame_boot_primary_owner && flame_boot_primary_owner->dev==adev;
++    pthread_mutex_unlock(&flame_boot_primary_lock);
++    return live;
++}
++__attribute__((visibility("hidden"))) int flame_boot_claim_live_primary(
++        struct audio_device *adev, struct mixer_ctl *ctl)
++{
++    pthread_mutex_lock(&flame_boot_primary_lock);
++    char phase[PROPERTY_VALUE_MAX];
++    bool ready=property_get(FLAME_BOOT_STAGE_PROP,phase,"")==5 && !strcmp(phase,"ready");
++    int ret=-ESTALE;
++    if (ready && flame_boot_primary_owner && flame_boot_primary_owner->dev==adev)
++        ret=mixer_ctl_set_value(ctl,0,1);
++    pthread_mutex_unlock(&flame_boot_primary_lock);
++    return ret;
++}
+ //cache last MBDRC cal step level
+ static int last_known_cal_step = -1 ;
+ 
+@@ -5161,6 +5315,7 @@
+         if (ret > 0) ret = -EIO;
+     }
+     if (detached || ret) {
++        flame_boot_primary_retire(out);
+         /* This function's callers do not hold either lock. Keep the stream
+          * lock across existing teardown and state transition to exclude a write. */
+         int stop_ret=out_standby_locked_by_stream(&out->stream.common);
+@@ -9132,18 +9287,37 @@
+ 
+     pthread_mutex_lock(&adev->lock);
+     list_add_tail(&adev->active_outputs_list, &out_ctxt->list);
++    /* Nominate only after the real immutable primary profile was selected
++     * and the actual stream registration succeeded. Actual APM routing must
++     * still commit a successful Speaker patch before any external marker. */
++    const bool flame_primary_open=native_output &&
++        devices==AUDIO_DEVICE_OUT_SPEAKER &&
++        flags==(AUDIO_OUTPUT_FLAG_PRIMARY|AUDIO_OUTPUT_FLAG_FAST) &&
++        adev->primary_output==out && *stream_out==&out->stream && out->standby &&
++        out->usecase==USECASE_AUDIO_PLAYBACK_LOW_LATENCY &&
++        platform_get_pcm_device_id(out->usecase,PCM_PLAYBACK)==13 &&
++        out->app_type_cfg.app_type==69936 && out->app_type_cfg.sample_rate==48000 &&
++        out->app_type_cfg.bit_width==16 && out->sample_rate==48000 &&
++        out->channel_mask==AUDIO_CHANNEL_OUT_STEREO && out->format==AUDIO_FORMAT_PCM_16_BIT;
+     pthread_mutex_unlock(&adev->lock);
+ 
+     if (native_output)
+         ALOGI("Flame Native playback open io=%d dev=%#x flags=%#x usecase=%d ret=0", handle,
+               (unsigned)devices, (unsigned)flags, out->usecase);
++    if (flame_primary_open) flame_boot_primary_nominate(out);
+     ALOGV("%s: exit", __func__);
+     return 0;
+ 
+ error_open:
+-    if (native_output)
++    if (native_output) {
++        /* An earlier primary pointer assignment is ownership of this
++         * failed allocation, not a successful output. Preserve others. */
++        pthread_mutex_lock(&adev->lock);
++        if (adev->primary_output==out) adev->primary_output=NULL;
++        pthread_mutex_unlock(&adev->lock);
+         ALOGI("Flame Native playback open io=%d dev=%#x flags=%#x ret=%d",
+               handle, (unsigned)devices, (unsigned)flags, ret);
++    }
+     if (out->convert_buffer)
+         free(out->convert_buffer);
+     free(out);
+@@ -9161,6 +9335,7 @@
+ 
+     ALOGD("%s: enter:stream_handle(%s)",__func__, use_case_table[out->usecase]);
+ 
++    flame_boot_primary_retire(out);
+     io_streams_map_remove(adev, out->handle);
+ 
+     // must deregister from sndmonitor first to prevent races
+@@ -10706,6 +10881,7 @@
+     }
+ 
+     // Add new patch to patch map
++    bool speaker_patch_committed=false;
+     if (!ret && (new_patch || native_txn)) {
+         pthread_mutex_lock(&adev->lock);
+         if (native_txn) {
+@@ -10719,10 +10895,31 @@
+         if (new_patch)
+             hashmapPut(adev->patch_map, (void *) (intptr_t) *handle, (void *) p_info);
+         ALOGD("%s: Added a new patch with handle %d", __func__, *handle);
++        /* A successful route is not enough if the actual patch map never
++         * retained it. Restrict the boot report to the ordinary initial
++         * APM mix->default Speaker transaction on this registered stream. */
++        speaker_patch_committed=native_txn && new_patch && stream &&
++            num_sinks==1 && sinks[0].type==AUDIO_PORT_TYPE_DEVICE &&
++            sinks[0].ext.device.type==AUDIO_DEVICE_OUT_SPEAKER &&
++            s_info && s_info->stream==stream && s_info->patch_handle==*handle &&
++            hashmapGet(adev->patch_map,(void *)(intptr_t)*handle)==p_info;
+         pthread_mutex_unlock(&adev->lock);
+     }
++    if (speaker_patch_committed) {
++        struct stream_out *out=(struct stream_out *)stream;
++        /* flame_patch_lifetime already keeps the stream alive across this
++         * check. Acquire only its normal stream lock (not under adev->lock).
++         * No DSP command and no calibration dependency in standby routing. */
++        lock_output_stream(out);
++        if (out->standby && !out->flame_route_error &&
++            is_single_device_type_equal(&out->device_list,AUDIO_DEVICE_OUT_SPEAKER))
++            flame_boot_primary_report(out);
++        pthread_mutex_unlock(&out->lock);
++    }
+ 
+ done:
++    if (native_txn && ret<0 && stream)
++        flame_boot_primary_retire((struct stream_out *)stream);
+     clear_devices(&devices);
+     if (native) pthread_mutex_unlock(&flame_patch_lifetime);
+     if (native_txn && ret < 0) {
+@@ -10866,6 +11063,7 @@
+     pthread_mutex_lock(&adev_init_lock);
+ 
+     if ((--audio_device_ref_count) == 0) {
++        flame_boot_primary_retire_device(adev_temp);
+         /* Stop/join before releasing mixer, protection or route; no worker
+          * touches adev_init_lock or a stream lock, so there is no cross-wait. */
+ #ifdef PLATFORM_MSMNILE
+@@ -11089,6 +11287,22 @@
+     if (strcmp(name, AUDIO_HARDWARE_INTERFACE) != 0) return -EINVAL;
+ 
+     pthread_mutex_lock(&adev_init_lock);
++    if (flame_cold_missing_terminal) {
++        *device=NULL;
++        pthread_mutex_unlock(&adev_init_lock);
++        return -ENODEV;
++    }
++    if (!audio_device_ref_count) {
++        const int admitted=flame_boot_adev_admission();
++        if (admitted) {
++            ALOGE("Flame Native boot adev admission pid=%ld ret=%d",(long)getpid(),admitted);
++            *device=NULL;
++            pthread_mutex_unlock(&adev_init_lock);
++            return admitted;
++        }
++    }
++    const bool first_adev_attempt=!flame_first_adev_attempted;
++    flame_first_adev_attempted=true;
+     if (audio_device_ref_count != 0){
+             *device = &adev->device.common;
+             audio_device_ref_count++;
+@@ -11197,6 +11411,13 @@
+     adev->platform = platform_init(adev);
+     if (!adev->platform) {
+         ALOGE("%s: Failed to init platform data, aborting.", __func__);
++        /* Only the first real missing-node scan exhausted its complete
++         * interval and found NO mixer at all. No usable platform or worker
++         * may ever have existed in this PID. The sticky latch is committed
++         * under adev_init_lock before exposing any failure marker. */
++        if (first_adev_attempt && !audio_device_ref_count && !adev->mixer &&
++            adev->flame_initial_mixer_absent_timeout && flame_cold_miss_pre_ready())
++            flame_cold_missing_terminal=true;
+         ret = -EINVAL;
+         goto adev_open_err;
+     }
+@@ -11434,6 +11655,10 @@
+     free(adev);
+     adev = NULL;
+     *device = NULL;
++    if (flame_cold_missing_terminal) {
++        const int published=flame_boot_publish_pid(FLAME_COLD_MISSING_PID_PROP);
++        ALOGE("Flame Native boot terminal pre-card miss pid=%ld ret=%d",(long)getpid(),published);
++    }
+     pthread_mutex_unlock(&adev_init_lock);
+     return ret;
+ }
+diff --git a/hal/audio_hw.h b/hal/audio_hw.h
+--- a/hal/audio_hw.h
++++ b/hal/audio_hw.h
+@@ -757,6 +757,7 @@
+     /* Native FE reset not confirmed, under adev->lock; appended for ABI. */
+     unsigned int flame_fe_reset_pending;
+     int flame_retirement_error; /* retained unknown old native route; adev lock */
++    bool flame_initial_mixer_absent_timeout; /* platform_init result, before any worker */
+ };
+ 
+ struct audio_patch_record {
+@@ -766,6 +767,9 @@
+     struct audio_patch patch;
+ };
+ 
++__attribute__((visibility("hidden"))) bool flame_boot_primary_live(struct audio_device *adev);
++__attribute__((visibility("hidden"))) int flame_boot_claim_live_primary(
++        struct audio_device *adev, struct mixer_ctl *ctl);
+ int select_devices(struct audio_device *adev,
+                           audio_usecase_t uc_id);
+ int disable_audio_route(struct audio_device *adev,
+diff --git a/hal/audio_extn/utils.c b/hal/audio_extn/utils.c
+--- a/hal/audio_extn/utils.c
++++ b/hal/audio_extn/utils.c
+@@ -31,6 +31,7 @@
+ #include <cutils/misc.h>
+ #include <unistd.h>
+ #include <sys/ioctl.h>
++#include <sys/stat.h>
+ 
+ 
+ #include "audio_hw.h"
+@@ -2744,9 +2745,27 @@
+     return snd_card_num;
+ }
+ 
++/* A nonexistent ALSA control node is materially different from an
++ * existing inaccessible, invalid or incompatible device. Observe before
++ * and after the actual mixer_open to reject a raced registration. */
++static bool flame_control_absent(unsigned card)
++{
++    char path[64];
++    struct stat st;
++    const int n=snprintf(path,sizeof(path),"/dev/snd/controlC%u",card);
++    return n>0 && n<(int)sizeof(path) && lstat(path,&st)<0 && errno==ENOENT;
++}
++
+ int audio_extn_utils_open_snd_mixer(struct mixer **mixer_handle)
+ {
+-
++    return audio_extn_utils_open_snd_mixer_reason(mixer_handle,NULL);
++}
++
++__attribute__((visibility("hidden"))) int audio_extn_utils_open_snd_mixer_reason(
++        struct mixer **mixer_handle, bool *all_missing_timeout)
++{
++    bool all_missing=all_missing_timeout!=NULL;
++    if (all_missing_timeout) *all_missing_timeout=false;
+     void *hw_info = NULL;
+     struct mixer *mixer = NULL;
+     int retry_num = 0;
+@@ -2770,11 +2789,15 @@
+         snd_card_num = 0;
+         while (snd_card_num < MAX_SND_CARD) {
+             if (snd_card_detection_info[snd_card_num] == 0) {
++                const bool absent_before=all_missing && flame_control_absent(snd_card_num);
+                 mixer = mixer_open(snd_card_num);
+-                if (!mixer)
++                if (!mixer) {
++                    all_missing=absent_before && flame_control_absent(snd_card_num);
+                     snd_card_num++;
+-                else
++                } else {
++                    all_missing=false;
+                     break;
++                }
+             } else
+                 snd_card_num++;
+         }
+@@ -2814,7 +2837,9 @@
+         hw_info_deinit(hw_info);
+ 
+     if (retry_num >= RETRY_NUMBER) {
+-        ALOGE("%s: Unable to find correct sound card, aborting.", __func__);
++        if (all_missing_timeout) *all_missing_timeout=all_missing;
++        ALOGE("%s: Unable to find correct sound card, aborting. Flame all_missing_timeout=%d",
++              __func__,all_missing);
+         return -1;
+     }
+ 
+diff --git a/hal/audio_extn/audio_extn.h b/hal/audio_extn/audio_extn.h
+--- a/hal/audio_extn/audio_extn.h
++++ b/hal/audio_extn/audio_extn.h
+@@ -830,6 +830,10 @@
+                                        char* platform_info_file);
+ int audio_extn_utils_get_snd_card_num();
+ int audio_extn_utils_open_snd_mixer(struct mixer **mixer_handle);
++/* F5: internal platform-only report of the exact all-node-absent timeout.
++ * Preserve the original exported utility ABI for all other callers. */
++__attribute__((visibility("hidden"))) int audio_extn_utils_open_snd_mixer_reason(
++        struct mixer **mixer_handle, bool *all_missing_timeout);
+ void audio_extn_utils_close_snd_mixer(struct mixer *mixer);
+ bool audio_extn_is_dsp_bit_width_enforce_mode_supported(audio_output_flags_t flags);
+ bool audio_extn_utils_is_dolby_format(audio_format_t format);
+diff --git a/hal/msm8974/platform.c b/hal/msm8974/platform.c
+--- a/hal/msm8974/platform.c
++++ b/hal/msm8974/platform.c
+@@ -3172,7 +3172,8 @@
+     list_init(&operator_info_list);
+     list_init(&app_type_entry_list);
+ 
+-    adev->snd_card = audio_extn_utils_open_snd_mixer(&adev->mixer);
++    adev->snd_card = audio_extn_utils_open_snd_mixer_reason(&adev->mixer,
++                                  &adev->flame_initial_mixer_absent_timeout);
+     if (adev->snd_card < 0) {
+         ALOGE("%s: Unable to find correct sound card", __func__);
+         return NULL;
+@@ -4292,6 +4293,12 @@
+     return n==5 && !strcmp(stage,"ready");
+ }
+ 
++static bool flame_native_boot_blocked(void)
++{
++    char stage[PROPERTY_VALUE_MAX];
++    return property_get("vendor.flame.audio.persist_stage",stage,"")==7 && !strcmp(stage,"blocked");
++}
++
+ static int flame_native_wait_local(struct platform_data *pd)
+ {
+     struct timespec until;
+@@ -4343,6 +4350,11 @@
+      * Keep checking LOCAL prerequisites even after a very late mount or
+      * card: no playback traffic is required to wake an eligible worker. */
+     while (atomic_load(&pd->native_cal_state)==FL_NATIVE_WAIT) {
++        if (flame_native_boot_blocked() ||
++            (flame_native_source_published() && !flame_boot_primary_live(pd->adev))) {
++            ret=-ESTALE;
++            goto done;
++        }
+         if (atomic_load(&pd->native_open_finished) &&
+             atomic_load(&pd->native_card_online) && flame_native_source_published()) {
+             generation=atomic_load(&pd->native_card_generation);
+@@ -4398,7 +4410,7 @@
+     if (!m || !ctl || !atomic_load(&pd->native_card_online) ||
+         generation!=atomic_load(&pd->native_card_generation) ||
+         !flame_native_source_published()) {ret=-ESTALE; goto done;}
+-    ret=mixer_ctl_set_value(ctl,0,1);
++    ret=flame_boot_claim_live_primary(pd->adev,ctl);
+     if (ret!=0) {if (ret>0) ret=-EPROTO; goto done;}
+     if (atomic_load(&pd->native_cal_state)!=FL_NATIVE_CLAIMING) goto out;
+     ret=acdb_init_v2(m); /* existing verified ACDB, remote proof + instance ID */
+@@ -4430,6 +4442,11 @@
+     if (!pd || !pd->native_physical_card || !pd->native_cal_loader_configured ||
+         atomic_load(&pd->native_cal_state)!=FL_NATIVE_COLD)
+         return;
++    if (flame_native_boot_blocked()) {
++        atomic_store(&pd->native_cal_state,FL_NATIVE_FAILED);
++        ALOGE("Flame Native boot coordinator blocked initial calibration");
++        return;
++    }
+     if (sem_init(&pd->native_cal_wake,0,0)) {
+         atomic_store(&pd->native_cal_state,FL_NATIVE_FAILED);
+         ALOGE("Flame Native calibration wake init errno=%d",errno);

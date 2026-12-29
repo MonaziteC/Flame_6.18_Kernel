@@ -1,0 +1,3 @@
+vendor.flame.audio.persist_stage u:object_r:vendor_flame_audio_stage_prop:s0 exact enum mount bind verify ready verified_hold recovery_stop recovery_start blocked
+ro.vendor.flame.audio.cold_missing_pid u:object_r:vendor_flame_audio_primary_report_prop:s0 exact int
+vendor.flame.audio.primary_open_pid u:object_r:vendor_flame_audio_primary_report_prop:s0 exact int
