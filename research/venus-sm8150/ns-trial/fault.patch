@@ -1,0 +1,231 @@
+Subject: [PATCH] media: venus: fail VPU5 waiters on watchdog and accept Coral buffer tables
+
+Wake the core before taking its initialization mutex. Bound SFR reads
+and decode the Coral buffer type list without growing the shared ABI.
+
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -76,11 +76,24 @@
+ 		return;
+ 	}
+ 
++	/* SYS_INIT waits with core->lock held. Latch failure and wake it
++	 * before taking that lock, including faults during CTRL_INIT.
++	 */
++	if (IS_SM8150(core)) {
++		if (test_and_set_bit(0, &core->sys_error))
++			return;
++		complete(&core->done);
++		dev_err(core->dev, "SM8150 fatal event %u\n", event);
++	}
++
+ 	mutex_lock(&core->lock);
+ 	set_bit(0, &core->sys_error);
+ 	set_bit(0, &core->dump_core);
+-	list_for_each_entry(inst, &core->instances, list)
++	list_for_each_entry(inst, &core->instances, list) {
++		if (IS_SM8150(core))
++			complete(&inst->done);
+ 		inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
++	}
+ 	mutex_unlock(&core->lock);
+ 
+ 	disable_irq_nosync(core->irq);
+diff --git a/drivers/media/platform/qcom/venus/hfi.c b/drivers/media/platform/qcom/venus/hfi.c
+--- a/drivers/media/platform/qcom/venus/hfi.c
++++ b/drivers/media/platform/qcom/venus/hfi.c
+@@ -57,6 +57,10 @@
+ 		goto unlock;
+ 
+ 	reinit_completion(&core->done);
++	if (IS_SM8150(core) && test_bit(0, &core->sys_error)) {
++		ret = -EIO;
++		goto unlock;
++	}
+ 
+ 	ret = core->ops->core_init(core);
+ 	if (ret)
+@@ -70,7 +74,8 @@
+ 
+ 	ret = 0;
+ 
+-	if (core->error != HFI_ERR_NONE) {
++	if (core->error != HFI_ERR_NONE ||
++	    (IS_SM8150(core) && test_bit(0, &core->sys_error))) {
+ 		ret = -EIO;
+ 		goto unlock;
+ 	}
+@@ -146,7 +151,8 @@
+ 	if (!ret)
+ 		return -ETIMEDOUT;
+ 
+-	if (inst->error != HFI_ERR_NONE)
++	if (inst->error != HFI_ERR_NONE ||
++	    (IS_SM8150(inst->core) && test_bit(0, &inst->core->sys_error)))
+ 		return -EIO;
+ 
+ 	return 0;
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -593,6 +593,8 @@
+ 	writel(ctrl_init, cpu_cs_base + VIDC_CTRL_INIT);
+ 
+ 	while (count < max_tries) {
++		if (IS_SM8150(hdev->core) && test_bit(0, &hdev->core->sys_error))
++			return -EIO;
+ 		ctrl_status = readl(cpu_cs_base + CPU_CS_SCIACMDARG0);
+ 		if (!count)
+ 			first_status = ctrl_status;
+@@ -1368,7 +1370,18 @@
+ 	if (!sfr)
+ 		return;
+ 
+-	size = sfr->buf_size;
++	size = READ_ONCE(sfr->buf_size);
++	if (IS_SM8150(hdev->core)) {
++		/* The advertised page includes the length word. Never append
++		 * a terminator to a possibly full firmware-owned allocation.
++		 */
++		if (hdev->sfr.size <= sizeof(*sfr) || !size)
++			return;
++		size = min_t(u32, size, hdev->sfr.size - sizeof(*sfr));
++		dev_err_ratelimited(dev, "SFR message from FW: %.*s\n",
++				    (int)size, sfr->data);
++		return;
++	}
+ 	if (!size)
+ 		return;
+ 
+@@ -1409,6 +1422,13 @@
+ 	if (!hdev)
+ 		return IRQ_NONE;
+ 
++	/* On VPU5 watchdog is bit 4 even with the shared 6xx packet code. */
++	if (IS_SM8150(core) &&
++	    (READ_ONCE(hdev->irq_status) & WRAPPER_INTR_STATUS_A2HWD_MASK)) {
++		hfi_process_watchdog_timeout(core);
++		return IRQ_HANDLED;
++	}
++
+ 	res = hdev->core->res;
+ 	pkt = hdev->pkt_buf;
+ 
+@@ -1418,6 +1438,8 @@
+ 		switch (msg_ret) {
+ 		case HFI_MSG_EVENT_NOTIFY:
+ 			venus_process_msg_sys_error(hdev, pkt);
++			if (IS_SM8150(core) && test_bit(0, &core->sys_error))
++				return IRQ_HANDLED;
+ 			break;
+ 		case HFI_MSG_SYS_INIT:
+ 			venus_hfi_core_set_resource(core, res->vmem_id,
+diff --git a/drivers/media/platform/qcom/venus/hfi_msgs.c b/drivers/media/platform/qcom/venus/hfi_msgs.c
+--- a/drivers/media/platform/qcom/venus/hfi_msgs.c
++++ b/drivers/media/platform/qcom/venus/hfi_msgs.c
+@@ -513,6 +513,39 @@
+ 	return HFI_ERR_NONE;
+ }
+ 
++/* Coral enumerates 1..12. Type 9 is RECON, unused by this decoder.
++ * Keep the shared 11-slot ABI and preserve all decoder entries.
++ */
++static unsigned int sm8150_bufreq(struct hfi_msg_session_property_info_pkt *pkt,
++				  struct hfi_buffer_requirements *out)
++{
++	const struct hfi_buffer_requirements *in = (const void *)pkt->data;
++	u32 bytes, i, n = 0, seen = 0;
++
++	if (pkt->num_properties != 1 || pkt->shdr.hdr.size <= sizeof(*pkt))
++		return HFI_ERR_SESSION_INVALID_PARAMETER;
++	bytes = pkt->shdr.hdr.size - sizeof(*pkt);
++	if (bytes % sizeof(*in) || bytes / sizeof(*in) > 12)
++		return HFI_ERR_SESSION_INVALID_PARAMETER;
++
++	for (i = 0; i < bytes / sizeof(*in); i++) {
++		u32 type = in[i].type;
++
++		if (!type || type > 12 || (seen & BIT(type)))
++			return HFI_ERR_SESSION_INVALID_PARAMETER;
++		seen |= BIT(type);
++		if (type == 9)
++			continue;
++		if (n >= HFI_BUFFER_TYPE_MAX)
++			return HFI_ERR_SESSION_INVALID_PARAMETER;
++		out[n] = in[i];
++		/* Coral count_min precedes the host count. */
++		swap(out[n].hold_count, out[n].count_min);
++		n++;
++	}
++	return n ? HFI_ERR_NONE : HFI_ERR_SESSION_INVALID_PARAMETER;
++}
++
+ static void hfi_session_prop_info(struct venus_core *core,
+ 				  struct venus_inst *inst, void *packet)
+ {
+@@ -530,15 +563,10 @@
+ 	switch (pkt->property) {
+ 	case HFI_PROPERTY_CONFIG_BUFFER_REQUIREMENTS:
+ 		memset(hprop->bufreq, 0, sizeof(hprop->bufreq));
+-		error = session_get_prop_buf_req(pkt, hprop->bufreq);
+-		if (!error && IS_SM8150(core)) {
+-			unsigned int i;
+-
+-			/* 5.2 places count_min before the host count. */
+-			for (i = 0; i < HFI_BUFFER_TYPE_MAX; i++)
+-				swap(hprop->bufreq[i].hold_count,
+-				     hprop->bufreq[i].count_min);
+-		}
++		if (IS_SM8150(core))
++			error = sm8150_bufreq(pkt, hprop->bufreq);
++		else
++			error = session_get_prop_buf_req(pkt, hprop->bufreq);
+ 		break;
+ 	case HFI_PROPERTY_PARAM_PROFILE_LEVEL_CURRENT:
+ 		memset(&hprop->profile_level, 0, sizeof(hprop->profile_level));
+@@ -902,6 +930,25 @@
+ 		return 0;
+ 	}
+ 
++	if (IS_SM8150(core)) {
++		/* Only the decoder is enabled. Do not accept the shorter
++		 * compressed (encoder) alternate for a decoded-frame reply.
++		 */
++		if (hdr->size < handler->pkt_sz)
++			return 0;
++		if (hdr->pkt_type == HFI_MSG_EVENT_NOTIFY) {
++			struct hfi_msg_event_notify_pkt *event = (void *)hdr;
++
++			/* Core faults carry no usable session ID. Looking one up
++			 * takes core->lock, held by the SYS_INIT waiter.
++			 */
++			if (event->event_id == HFI_EVENT_SYS_ERROR) {
++				handler->done(core, NULL, hdr);
++				return hdr->pkt_type;
++			}
++		}
++	}
++
+ 	if (hdr->size && hdr->size < handler->pkt_sz &&
+ 	    hdr->size < handler->pkt_sz2) {
+ 		dev_err(dev, "bad packet size (%d should be %d, pkt type:%x)\n",
+@@ -915,6 +962,8 @@
+ 	} else {
+ 		struct hfi_session_pkt *pkt;
+ 
++		if (IS_SM8150(core) && !atomic_read(&core->insts_count))
++			return 0;
+ 		pkt = (struct hfi_session_pkt *)hdr;
+ 		inst = to_instance(core, pkt->shdr.session_id);
+ 
+@@ -927,6 +976,9 @@
+ 		 * Event of type HFI_EVENT_SYS_ERROR will not have any session
+ 		 * associated with it
+ 		 */
++		if (!inst && IS_SM8150(core))
++			return 0;
++
+ 		if (!inst && hdr->pkt_type != HFI_MSG_EVENT_NOTIFY) {
+ 			dev_err(dev, "got invalid session id:%x\n",
+ 				pkt->shdr.session_id);

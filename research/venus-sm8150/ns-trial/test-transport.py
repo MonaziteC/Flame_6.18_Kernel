@@ -47,6 +47,7 @@ typedef uint64_t u64, dma_addr_t;
 #define strscpy(d,s,n) snprintf(d,n,"%s",s)
 #define venus_dump_packet(h,p) ((void)0)
 #define IS_SM8150(c) ((c)->flame)
+#define test_bit(n,p) ((*(p) >> (n)) & 1u)
 #define IS_IRIS2(c) 0
 #define IS_IRIS2_1(c) 0
 #define IS_V1(c) 0
@@ -66,7 +67,7 @@ struct venus_core {
     struct device *dev;
     struct resources *res;
     void *cpu_cs_base, *wrapper_base;
-    u32 done, error, dec_codecs, enc_codecs, flame;
+    u32 done, error, dec_codecs, enc_codecs, flame, sys_error;
 };
 static int hfi_parser(struct venus_core *c,struct venus_inst *i,u32 *p,int n) {
     c->dec_codecs=~0u; c->enc_codecs=~0u; return 0;
@@ -106,6 +107,7 @@ int main(void) {
     struct venus_core c={.res=&res,.cpu_cs_base=cs,.wrapper_base=wr,.flame=1};
     struct venus_hfi_device h={.core=&c,.dsp_queue={.kva=&c,.size=SHARED_QSIZE}};
     assert(venus_cfg_vote(&c)==1000); c.flame=0; assert(venus_cfg_vote(&c)==125); c.flame=1;
+    c.sys_error=1; assert(venus_boot_core(&h)==-EIO && polls==0); c.sys_error=0;
     wr[4]=0xff;
     assert(venus_boot_core(&h)==-ETIMEDOUT && polls==2256 && snap==1);
     assert(cs[0x48/4]==3 && wr[4]==0xeb);
