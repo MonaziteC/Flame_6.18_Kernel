@@ -1,0 +1,30 @@
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -709,6 +709,16 @@
+ 
+ struct flame_machine_prerequisites;
+ 
++/* A supplier that has not bound yet can become ready after the base
++ * sound card is already usable. Publishing that card would permanently
++ * lose the hostless VI link and both calibration devices for this boot.
++ * Before the child has bound there is no child-triggered reprobe loop.
++ */
++static bool sm8250_flame_wait_for_suppliers(int ret, bool child_bound)
++{
++	return ret == -EPROBE_DEFER && !child_bound;
++}
++
+ /* driver_probe_device() immediately requeues -EPROBE_DEFER if the
+  * deferred trigger counter advanced while this probe ran. Our successful
+  * ephemeral hostless child bind itself advances that counter; repeatedly
+@@ -782,6 +792,10 @@
+ 	if (sm8250_is_flame(card)) {
+ 		flame_stage_set(card, 2, 0);
+ 		ret = flame_machine_binding_prepare_normal(card, &data->flame_binding, &child_bound);
++		if (sm8250_flame_wait_for_suppliers(ret, child_bound)) {
++			flame_stage_set(card, 2, ret);
++			return dev_err_probe(dev, ret, "Flame protected audio suppliers pending\n");
++		}
+ 		if (!ret) {
+ 			data->flame_normal_path = true;
+ 			/* A real normal provider graph uses a single pair, source,
