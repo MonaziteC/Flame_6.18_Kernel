@@ -32,5 +32,6 @@ Unified delta on top of the exact R21-CalFix integrated ACK (`android17-6.18` `3
   - `DTB` SHA-256: `10c423ad1c7b4dbc5514f47d095e3f46168cb394f54bf87a8429542b544153af`
   - `IKCFG` SHA-256: `b015b3488d75c88696cda32b3097a074429264b52fc63c6dd67861ecce1c15db`
   - Ramdisk 8 `.ko` ABI CRCs: 420/420 match (`missing=0, mismatches=0`)
-  - `2-ram.img` (`Image.gz`, 24,260,608 bytes) SHA-256: `5961ecb11790388d42ed54fb7952af2c9a662c059f3ee53cb2ac337eaf0b08d0`
+  - R22e clean relink + exact `mkbootimg` v2 `boot_id` (`id_match=True`) `2-ram.img` (`Image.gz`, 24,260,608 bytes) SHA-256: `6103d78c33cfc6c8592fc28d438049eff62d4a753de605f452b0df61d5d7cc29`
+  - QEMU ARM64 smoke test (`probe/smoke.sh`): PASS through `FLAME-PROBE PID1_READY` -> `flamelog.ko` -> `boot_watch.ko` -> `mount-android` -> `exec /system/bin/init selinux_setup` (`V18 CI FIRMWARE FSTAB OK`).
 - Real-hardware status: R22c verified through `Cirrus paired config/usecase ACK`; R22d physical speaker audio output remains pending user listening test on device.

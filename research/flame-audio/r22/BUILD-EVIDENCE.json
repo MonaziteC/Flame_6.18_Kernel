@@ -1,16 +1,16 @@
 {
-  "candidate": "R22d-Audio-ION-Q6Core-VIReport",
+  "candidate": "R22e-Audio-ION-Q6Core-VIReport-CleanRelink-BootIdFix",
   "base": "R21-CalFix (107/107 source.sha256 matched on ACK android17-6.18 3dd93d5f1d922d5aa97103f2322c46b724c62e17)",
   "release": "6.18.39-4k-g3dd93d5f1d92-dirty",
   "compiler": "Ubuntu clang 18.1.3 + LLD 18.1.3 + pahole v1.30",
   "base_config_sha256": "a8edc03c4aba68da574172843fcbf49fb559ca50089d97a1b6723fd86a80d8e5",
-  "Image_sha256": "ddba33bbcaf70be3f5768ae8372d994904be6cbff4e34563d56a853816a7f818",
-  "Image_gzip_sha256": "fc2daad48b9dd0b810e5fe2f2df88d306a24eca957e1703ddc7cb6a3bf6243e8",
-  "Image_lz4_sha256": "9aae1a7f6c8f99a3df626d0bf2860d74470d411c3839ab2d3ab0b83aab490d16",
+  "Image_sha256": "69c1cd5edb901dca5dfecea932a7874cf68503d1577b301f91a0dfef6addc87a",
+  "Image_gzip_sha256": "19f0c76a85336d4805fa0f47e7a96e25076211309212e11c95bed5ae85147a9d",
+  "Image_lz4_sha256": "3160d8d0f3ff4f6cba3acc77935128201054dd3b9c0fa6c74b01b73d06bc1a5d",
   "DTB_sha256": "10c423ad1c7b4dbc5514f47d095e3f46168cb394f54bf87a8429542b544153af",
   "ramdisk_sha256": "a443971b11c758ff10c6abff660d82165e8fbc74f3a3a223744b3f1e8cdaa0b1",
   "1-loader.img_sha256": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc",
-  "2-ram.img_sha256": "5961ecb11790388d42ed54fb7952af2c9a662c059f3ee53cb2ac337eaf0b08d0",
+  "2-ram.img_sha256": "6103d78c33cfc6c8592fc28d438049eff62d4a753de605f452b0df61d5d7cc29",
   "ramdisk_modules": 8,
   "ramdisk_abi_references": 420,
   "ramdisk_abi_missing": 0,
@@ -42,7 +42,7 @@
     "sound/soc/qcom/qdsp6/q6core.c"
   ],
   "phone_audio": "unverified_pending_device_test",
-  "boot_img_sha256": "5961ecb11790388d42ed54fb7952af2c9a662c059f3ee53cb2ac337eaf0b08d0",
+  "boot_img_sha256": "6103d78c33cfc6c8592fc28d438049eff62d4a753de605f452b0df61d5d7cc29",
   "boot_img_bytes": 24260608,
   "dtb_sha256": "10c423ad1c7b4dbc5514f47d095e3f46168cb394f54bf87a8429542b544153af",
   "ikcfg_sha256": "b015b3488d75c88696cda32b3097a074429264b52fc63c6dd67861ecce1c15db",
@@ -55,5 +55,8 @@
   "additional_fix_r22b": "drivers/misc/flame_security/flame-ion.c: allow BIT(25)-containing wildcard masks (e.g. Android Codec2 default ~0U) and legacy BIT(0) to route to SELinux-checked dmabuf system heap; allow ION_FLAG_CACHED_NEEDS_SYNC while rejecting secure/unknown flags; switch alloc failure logging to pr_err_ratelimited; QSEE pools (BIT(19)/BIT(27)) and flame_request_ok() unchanged.",
   "additional_fix_r22c": "sound/soc/qcom/qdsp6/q6core.c: only apply core->legacy_faulted gate to zero-token legacy queries so early-boot ADSP timeout cannot poison unique-token (BIT(30)|seq) AVCS READY queries; sound/soc/qcom/qdsp6/q6asm-dai.c + Test-AudioNormal-R21.ps1: add safe non-secret stage diagnostics.",
   "additional_fix_r22d": "sound/soc/qcom/qdsp6/flame-vi-report.c: accept 4-byte-aligned Cirrus GET_TEMP param_size in [64, 384] with strict zero verification of trailing bytes while keeping TX timing exact 24B; sound/soc/qcom/qdsp6/q6afe.c + Test-AudioNormal-R21.ps1: add safe non-secret wire/decode header diagnostics on GET_TEMP failure.",
-  "kernel_compression": "Image.gz (gzip, matching R22c/Pixel 4 ABL)"
+  "kernel_compression": "Image.gz (gzip, matching R22c/Pixel 4 ABL)",
+  "boot_id_mkbootimg_v2_match": true,
+  "qemu_arm64_smoke": "PASS (FLAME-PROBE PID1_READY -> flamelog.ko -> boot_watch.ko -> mount-android -> exec /system/bin/init selinux_setup -> V18 CI FIRMWARE FSTAB OK)",
+  "additional_fix_r22e": "Clean vmlinux relink (removed stale incremental link/BTF/kallsyms intermediates) and restored exact mkbootimg v2 boot_img_hdr_v2.id SHA-1 (including 4-byte recovery_dtbo_size=0, matching R22/R22b/R22c); preserved exact CRLF encoding in Test-AudioNormal-R21.ps1."
 }
