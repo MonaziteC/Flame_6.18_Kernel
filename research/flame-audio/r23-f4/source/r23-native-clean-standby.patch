@@ -1,0 +1,67 @@
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -2433,6 +2433,52 @@
+ 	return ret;
+ }
+ 
++/* A userspace PCM close can hide errors from the ASoC hw_free path.
++ * Revalidate the existing real, same-generation clean retirement marker
++ * and current physical closed readbacks before reporting standby. This
++ * getter cannot mutate the lease, retry teardown or send an APR command.
++ * It is not an authorization for a new playback generation. */
++static int flame_native_clean_standby_get(struct snd_kcontrol *k,
++                                         struct snd_ctl_elem_value *u)
++{
++	struct flame_audio_owner *o = snd_kcontrol_chip(k);
++	struct flame_audio_owner_session *s;
++	struct flame_audio_provider_view view;
++	int ret;
++
++	u->value.integer.value[0] = 0;
++	if (!o || !o->lock)
++		return -ENODEV;
++	ret = flame_audio_cal_normal_cred(current_cred());
++	if (ret)
++		return ret;
++	mutex_lock(o->lock);
++	s = o->session;
++	if (!flame_owner_same_hal_locked(o, s)) {
++		ret = -EACCES;
++		goto out;
++	}
++	ret = flame_owner_view_locked(o, s, &view);
++	if (ret)
++		goto out;
++	if (o->output_fault || o->amp_fault || o->machine->close_error) {
++		ret = -EIO;
++		goto out;
++	}
++	/* No marker is not evidence of retirement, even before a pending
++	 * DAPM/VI close has finished. Do not turn a missing ACK into success. */
++	if (!s->clean_standby) {
++		ret = -EAGAIN;
++		goto out;
++	}
++	ret = flame_owner_standby_quiescent_locked(o, s, s->guard_generation);
++	if (!ret)
++		u->value.integer.value[0] = 1;
++out:
++	mutex_unlock(o->lock);
++	return ret;
++}
++
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+ /* GET is local only; PUT claims at most once and never issues a DSP command.
+  * Both execute as the calling HAL, not a boot script or privileged proxy.
+@@ -2516,6 +2562,11 @@
+ 	  .access = SNDRV_CTL_ELEM_ACCESS_READ,
+ 	  .info = snd_ctl_boolean_mono_info,
+ 	  .get = flame_native_core_ready_get },
++	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++	  .name = "Flame Native Clean Standby",
++	  .access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++	  .info = snd_ctl_boolean_mono_info,
++	  .get = flame_native_clean_standby_get },
+ };
+ int flame_audio_owner_add_spk_controls(struct flame_audio_owner *o)
+ {

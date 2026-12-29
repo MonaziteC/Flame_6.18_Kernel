@@ -1,0 +1,436 @@
+diff --git a/hal/audio_hw.c b/hal/audio_hw.c
+index 2c717c0..83eb882 100644
+--- a/hal/audio_hw.c
++++ b/hal/audio_hw.c
+@@ -3971,6 +3971,18 @@ int start_output_stream(struct stream_out *out)
+         goto error_fatal;
+     }
+ 
++#ifdef PLATFORM_MSMNILE
++    if ((is_speaker_active || is_speaker_safe_active) &&
++        (out->usecase==USECASE_AUDIO_PLAYBACK_LOW_LATENCY ||
++         out->usecase==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER) &&
++        flame_native_hw(adev) && !platform_flame_normal_ready(adev->platform)) {
++        /* Do not hold the audio route mutex waiting for an ACDB/DSP command,
++         * or bring up a partially programmed speaker while WAIT/FAILED. */
++        ret = -EAGAIN;
++        goto error_config;
++    }
++#endif
++
+     //Update incall music usecase to reflect correct voice session
+     if (out->flags & AUDIO_OUTPUT_FLAG_INCALL_MUSIC) {
+         ret = voice_extn_check_and_set_incall_music_usecase(adev, out);
+@@ -6032,6 +6044,21 @@ static ssize_t out_write(struct audio_stream_out *stream, const void *buffer,
+         return !bytes?0:-EINVAL;
+     }
+ 
++#ifdef PLATFORM_MSMNILE
++    /* Native stock sndmonitor does not enumerate GooglePixel4. Its ordinary
++     * active speaker writes must stop on the real read-only CORE proof loss
++     * published by the native worker, not continue reporting bytes written.
++     * The kernel's immediate DSP/physical gate remains authoritative. */
++    if (native_output &&
++        (out->usecase==USECASE_AUDIO_PLAYBACK_LOW_LATENCY ||
++         out->usecase==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER) &&
++        (compare_device_type(&out->device_list,AUDIO_DEVICE_OUT_SPEAKER) ||
++         compare_device_type(&out->device_list,AUDIO_DEVICE_OUT_SPEAKER_SAFE)) &&
++        !platform_flame_normal_ready(adev->platform)) {
++        ret=out->standby?-EAGAIN:-EIO;
++        goto exit;
++    }
++#endif
+     if (CARD_STATUS_OFFLINE == out->card_status) {
+ 
+         if (out->flags & AUDIO_OUTPUT_FLAG_COMPRESS_OFFLOAD) {
+@@ -10675,6 +10702,11 @@ static int adev_close(hw_device_t *device)
+     pthread_mutex_lock(&adev_init_lock);
+ 
+     if ((--audio_device_ref_count) == 0) {
++        /* Stop/join before releasing mixer, protection or route; no worker
++         * touches adev_init_lock or a stream lock, so there is no cross-wait. */
++#ifdef PLATFORM_MSMNILE
++        platform_flame_stop_normal(adev_temp->platform);
++#endif
+         if (audio_extn_spkr_prot_is_enabled()) {
+             int shutdown_ret = audio_extn_spkr_prot_deinit();
+             if (shutdown_ret && adev_temp->mixer &&
+@@ -11173,6 +11205,11 @@ static int adev_open(const hw_module_t *module, const char *name,
+ 
+     adev->multi_offload_enable = property_get_bool("vendor.audio.offload.multiple.enabled", false);
+     adev->ha_proxy_enable = property_get_bool("persist.vendor.audio.ha_proxy.enabled", false);
++    /* Worker lifetime starts under init lock, but no claim is possible until
++     * the full ordinary open (including monitor registration) is published. */
++#ifdef PLATFORM_MSMNILE
++    platform_flame_begin_normal(adev->platform);
++#endif
+     pthread_mutex_unlock(&adev_init_lock);
+ 
+     if (adev->adm_init)
+@@ -11219,6 +11256,9 @@ static int adev_open(const hw_module_t *module, const char *name,
+         adev->use_old_pspd_mix_ctrl = true;
+     }
+ 
++#ifdef PLATFORM_MSMNILE
++    platform_flame_publish_normal(adev->platform);
++#endif
+     ALOGV("%s: exit", __func__);
+     return 0;
+ 
+diff --git a/hal/msm8974/platform.c b/hal/msm8974/platform.c
+index 120d7a0..2e3cf03 100644
+--- a/hal/msm8974/platform.c
++++ b/hal/msm8974/platform.c
+@@ -91,6 +91,9 @@
+ #endif
+ 
+ #include <resolv.h>
++#include <stdatomic.h>
++#include <semaphore.h>
++#include <time.h>
+ 
+ #define QTIME_FREQ_KHZ  19200
+ #define IPC_ERROR_DELAY 10000
+@@ -101,6 +104,10 @@
+ #define TOSTRING_(x) #x
+ #define TOSTRING(x) TOSTRING_(x)
+ 
++enum flame_native_cal_state {
++    FL_NATIVE_COLD, FL_NATIVE_WAIT, FL_NATIVE_CLAIMING,
++    FL_NATIVE_READY, FL_NATIVE_FAILED, FL_NATIVE_STOPPED,
++};
+ #define LIB_ACDB_LOADER "libacdbloader.so"
+ #define CVD_VERSION_MIXER_CTL "CVD Version"
+ 
+@@ -322,7 +329,14 @@ struct platform_data {
+     bool is_i2s_ext_modem;
+     bool is_acdb_initialized;
+     bool native_physical_card;
+-    bool native_acdb_acquired;
++    bool native_acdb_acquired; /* written by worker, read only after join */
++    pthread_t native_cal_thread;
++    bool native_cal_thread_started, native_cal_wake_initialized, native_cal_loader_configured;
++    atomic_uint native_cal_state;
++    atomic_bool native_card_online, native_cal_wake_pending, native_open_finished;
++    atomic_uint native_card_generation;
++    sem_t native_cal_wake;
++    unsigned native_cal_card;
+     bool ec_car_state;
+     /* Vbat monitor related flags */
+     bool is_vbat_speaker;
+@@ -3223,6 +3237,11 @@ void *platform_init(struct audio_device *adev)
+ 
+     my_data->adev = adev;
+     my_data->native_physical_card=native;
++    atomic_init(&my_data->native_cal_state, FL_NATIVE_COLD);
++    atomic_init(&my_data->native_card_online, true);
++    atomic_init(&my_data->native_card_generation, 0);
++    atomic_init(&my_data->native_cal_wake_pending,false);
++    atomic_init(&my_data->native_open_finished,false);
+     my_data->fluence_in_spkr_mode = false;
+     my_data->fluence_in_voice_call = false;
+     my_data->fluence_in_voice_rec = false;
+@@ -3674,18 +3693,22 @@ void *platform_init(struct audio_device *adev)
+             goto acdb_init_fail;
+         }
+ 
+-        int result = acdb_init_v2(adev->mixer);
+-        if (!result) {
+-            my_data->is_acdb_initialized = true;
+-            if (native) my_data->native_acdb_acquired=true;
+-            ALOGD("ACDB initialized");
+-            if (!native) audio_hwdep_send_cal(my_data); /* no unrelated WCD/ANC stream */
++        if (native) {
++            /* No ACDB call from early platform initialization. Expose the
++             * ordinary HIDL service without creating a remote transaction. */
++            my_data->native_cal_loader_configured = true;
+         } else {
+-            my_data->is_acdb_initialized = false;
+-            ALOGD("ACDB initialization failed");
+-            /* Native helper releases only an init it actually acquired. */
+-            if (!native && my_data->acdb_deallocate)
+-                my_data->acdb_deallocate();
++            int result = acdb_init_v2(adev->mixer);
++            if (!result) {
++                my_data->is_acdb_initialized = true;
++                ALOGD("ACDB initialized");
++                audio_hwdep_send_cal(my_data);
++            } else {
++                my_data->is_acdb_initialized = false;
++                ALOGD("ACDB initialization failed");
++                if (my_data->acdb_deallocate)
++                    my_data->acdb_deallocate();
++            }
+         }
+     }
+     /* init keep-alive for compress passthru */
+@@ -4256,6 +4279,206 @@ void platform_release_acdb_metainfo_key(void *platform)
+     }
+ }
+ 
++/* No adev/route/FMQ/stream lock inside the wait or the original ACDB
++ * operation. Use a private mixer handle so registration cannot race shared
++ * mixer cache operations. Metadata checks are passive; PUT and ACDB never
++ * repeat, even across a new HAL process on the same boot. */
++/* Pure local trigger from the restricted init verifier. It is neither the
++ * source identity proof nor authority to submit DSP/enable physical output. */
++static bool flame_native_source_published(void)
++{
++    char stage[PROPERTY_VALUE_MAX];
++    int n=property_get("vendor.flame.audio.persist_stage",stage,"");
++    return n==5 && !strcmp(stage,"ready");
++}
++
++static int flame_native_wait_local(struct platform_data *pd)
++{
++    struct timespec until;
++    if (clock_gettime(CLOCK_MONOTONIC,&until)) return -errno;
++    ++until.tv_sec;
++    int rc;
++    do {rc=sem_timedwait_monotonic_np(&pd->native_cal_wake,&until);} while (rc<0 && errno==EINTR);
++    if (rc<0 && errno!=ETIMEDOUT) return -errno;
++    if (!rc) atomic_store(&pd->native_cal_wake_pending,false);
++    return 0;
++}
++
++/* The CAF sndmonitor ignores GooglePixel4's real ALSA card ID and the old
++ * downstream state proc file is not the native ABI. Reuse the same producer's
++ * local kernel proof instead. APR service loss invalidates this actual
++ * provider/transaction generation before managed consumer teardown. Polling
++ * does not claim again, send DSP requests, or substitute for the immediate
++ * kernel transport and physical-output gates. No suspend wake lock needed. */
++static void flame_native_monitor(struct platform_data *pd, struct mixer *m, unsigned generation)
++{
++    while (atomic_load(&pd->native_cal_state)==FL_NATIVE_READY) {
++        int ret=-ESTALE;
++        if (m && flame_native_source_published() &&
++            atomic_load(&pd->native_card_online) &&
++            generation==atomic_load(&pd->native_card_generation))
++            ret=flame_native_core_v3_ready(m);
++        if (!ret && atomic_load(&pd->native_cal_state)!=FL_NATIVE_READY) break;
++        if (!ret) ret=flame_native_wait_local(pd);
++        if (ret) {
++            unsigned expect=FL_NATIVE_READY;
++            if (atomic_compare_exchange_strong(&pd->native_cal_state,&expect,FL_NATIVE_FAILED))
++                ALOGE("Flame Native live CORE/owner proof lost ret=%d; no replay",ret);
++            break;
++        }
++    }
++}
++
++static void *flame_native_cal_worker(void *arg)
++{
++    struct platform_data *pd=arg;
++    struct mixer *m=NULL;
++    struct mixer_ctl *ctl=NULL;
++    int ret=-ENODEV, last_ready=1;
++    unsigned expect=FL_NATIVE_WAIT, generation=0;
++    /* Init exposes the verified original read-only source only postboot.
++     * The kernel GET/PUT additionally enforce elapsed boottime and validate
++     * that source in this HAL's actual namespace. No system property read
++     * permission, root helper command or timer by itself can authorize DSP IO.
++     * Keep checking LOCAL prerequisites even after a very late mount or
++     * card: no playback traffic is required to wake an eligible worker. */
++    while (atomic_load(&pd->native_cal_state)==FL_NATIVE_WAIT) {
++        if (atomic_load(&pd->native_open_finished) &&
++            atomic_load(&pd->native_card_online) && flame_native_source_published()) {
++            generation=atomic_load(&pd->native_card_generation);
++            m=mixer_open(pd->native_cal_card);
++            if (m) {
++                const char *name=mixer_get_name(m);
++                if (!name || !flame_native_name(name)) {
++                    if (atomic_load(&pd->native_card_online) &&
++                        generation==atomic_load(&pd->native_card_generation)) {ret=-EXDEV; goto done;}
++                } else {
++                    ctl=mixer_get_ctl_by_name(m, "Flame Native Calibration Claim");
++                    if (!ctl || mixer_ctl_get_type(ctl)!=MIXER_CTL_TYPE_BOOL ||
++                        mixer_ctl_get_num_values(ctl)!=1) {
++                        if (atomic_load(&pd->native_card_online) &&
++                            generation==atomic_load(&pd->native_card_generation)) {ret=-EPROTO; goto done;}
++                    } else {
++                        errno=0;
++                        int ready=mixer_ctl_get_value(ctl,0);
++                        if (ready==-1 && errno) ready=-errno;
++                        if (ready==-EALREADY) {ret=ready; goto done;}
++                        /* EACCES may mean a not-yet-exposed mount. Never infer
++                         * readiness or terminate a late boot based on it. */
++                        if (ready!=last_ready && ready!=1) {
++                            ALOGI("Flame Native local claim not ready=%d",ready);
++                            last_ready=ready;
++                        }
++                        if (ready==1) {
++                            /* Validate the immutable board files and actual mixer ABI
++                             * before any one-shot claim; ACDB will verify them again. */
++                            ret=flame_native_mixer_abi(m);
++                            if (!ret) ret=flame_native_profile_files();
++                            if (!ret) {
++                                if (atomic_load(&pd->native_card_online) &&
++                                    generation==atomic_load(&pd->native_card_generation) &&
++                                    flame_native_source_published())
++                                    break;
++                            } else if (atomic_load(&pd->native_card_online) &&
++                                       generation==atomic_load(&pd->native_card_generation) &&
++                                       ret!=-ENODEV && ret!=-EAGAIN) goto done;
++                        }
++                    }
++                }
++                /* Never keep a possibly disconnected mixer/control through a
++                 * WAIT cycle. Re-open fresh after local metadata settles. */
++                mixer_close(m); m=NULL; ctl=NULL;
++            }
++        }
++        ret=flame_native_wait_local(pd);
++        if (ret) goto done;
++    }
++    if (!atomic_compare_exchange_strong(&pd->native_cal_state,&expect,
++                                         FL_NATIVE_CLAIMING)) goto out;
++    if (!m || !ctl || !atomic_load(&pd->native_card_online) ||
++        generation!=atomic_load(&pd->native_card_generation) ||
++        !flame_native_source_published()) {ret=-ESTALE; goto done;}
++    ret=mixer_ctl_set_value(ctl,0,1);
++    if (ret!=0) {if (ret>0) ret=-EPROTO; goto done;}
++    if (atomic_load(&pd->native_cal_state)!=FL_NATIVE_CLAIMING) goto out;
++    ret=acdb_init_v2(m); /* existing verified ACDB, remote proof + instance ID */
++    if (!ret) {
++        pd->native_acdb_acquired=true;
++        /* Do not publish READY if the actual ticket vanished at the end
++         * of proprietary ACDB initialization. This read sends no APR. */
++        ret=flame_native_core_v3_ready(m);
++    }
++done:
++    expect=FL_NATIVE_CLAIMING;
++    if (!atomic_compare_exchange_strong(&pd->native_cal_state,&expect,
++                                         ret?FL_NATIVE_FAILED:FL_NATIVE_READY)) {
++        expect=FL_NATIVE_WAIT;
++        atomic_compare_exchange_strong(&pd->native_cal_state,&expect,FL_NATIVE_FAILED);
++    }
++    ALOGI("Flame Native ordinary calibration state=%u ret=%d",
++          atomic_load(&pd->native_cal_state),ret);
++    flame_native_monitor(pd,m,generation);
++out:
++    if (m) mixer_close(m);
++    return NULL;
++}
++
++void platform_flame_begin_normal(void *platform)
++{
++    struct platform_data *pd=platform;
++    unsigned expect=FL_NATIVE_COLD;
++    if (!pd || !pd->native_physical_card || !pd->native_cal_loader_configured ||
++        atomic_load(&pd->native_cal_state)!=FL_NATIVE_COLD)
++        return;
++    if (sem_init(&pd->native_cal_wake,0,0)) {
++        atomic_store(&pd->native_cal_state,FL_NATIVE_FAILED);
++        ALOGE("Flame Native calibration wake init errno=%d",errno);
++        return;
++    }
++    pd->native_cal_wake_initialized=true;
++    if (!atomic_compare_exchange_strong(&pd->native_cal_state,&expect,FL_NATIVE_WAIT))
++        return;
++    pd->native_cal_card=pd->adev->snd_card;
++    int ret=pthread_create(&pd->native_cal_thread,NULL,flame_native_cal_worker,pd);
++    if (!ret) pd->native_cal_thread_started=true;
++    else {
++        atomic_store(&pd->native_cal_state,FL_NATIVE_FAILED);
++        ALOGE("Flame Native calibration worker create ret=%d",ret);
++    }
++}
++
++void platform_flame_publish_normal(void *platform)
++{
++    struct platform_data *pd=platform;
++    if (!pd || !pd->native_physical_card) return;
++    atomic_store(&pd->native_open_finished,true);
++    if (atomic_load(&pd->native_cal_state)==FL_NATIVE_WAIT &&
++        !atomic_exchange(&pd->native_cal_wake_pending,true))
++        sem_post(&pd->native_cal_wake);
++}
++
++void platform_flame_stop_normal(void *platform)
++{
++    struct platform_data *pd=platform;
++    if (!pd || !pd->native_physical_card || !pd->native_cal_thread_started) return;
++    atomic_store(&pd->native_cal_state,FL_NATIVE_STOPPED);
++    sem_post(&pd->native_cal_wake);
++    pthread_join(pd->native_cal_thread,NULL);
++    pd->native_cal_thread_started=false;
++    /* Keep wake alive until notifier/stream teardown. An already-running
++     * local readiness check may have observed WAIT before STOPPED. */
++}
++
++bool platform_flame_normal_ready(void *platform)
++{
++    struct platform_data *pd=platform;
++    if (!pd || !pd->native_physical_card) return false;
++    unsigned state=atomic_load(&pd->native_cal_state);
++    if (state==FL_NATIVE_WAIT && !atomic_exchange(&pd->native_cal_wake_pending,true))
++        sem_post(&pd->native_cal_wake);
++    return state==FL_NATIVE_READY;
++}
++
+ void platform_deinit(void *platform)
+ {
+     struct platform_data *my_data = (struct platform_data *)platform;
+@@ -4265,6 +4488,8 @@ void platform_deinit(void *platform)
+     struct app_type_entry *ap;
+     struct listnode *node;
+ 
++    if (my_data->native_cal_wake_initialized)
++        sem_destroy(&my_data->native_cal_wake);
+     audio_extn_keep_alive_deinit();
+     platform_reset_edid_info(my_data);
+ 
+@@ -4412,14 +4637,24 @@ void platform_snd_card_update(void *platform, card_status_t card_status)
+ {
+     struct platform_data *my_data = (struct platform_data *)platform;
+ 
+-    if (my_data->adev->mixer && flame_native_name(mixer_get_name(my_data->adev->mixer))) {
++    if (my_data->native_physical_card) {
+         /* The normal owner has one real registration attempt per boot.
+          * Never reopen/re-register automatically after lost or unknown DSP
+          * state; the controlled service lifecycle owns initialization. */
+-        if (card_status != CARD_STATUS_ONLINE || (my_data->is_acdb_initialized &&
+-            flame_native_core_v3_ready(my_data->adev->mixer))) {
+-            my_data->is_acdb_initialized = false;
+-            ALOGW("Flame Native current CORE proof lost; no automatic retry");
++        bool online = card_status == CARD_STATUS_ONLINE;
++        bool was_online=atomic_exchange(&my_data->native_card_online,online);
++        if (was_online!=online)
++            atomic_fetch_add(&my_data->native_card_generation,1);
++        (void)platform_flame_normal_ready(my_data);
++        unsigned state=atomic_load(&my_data->native_cal_state);
++        while ((!online && (state==FL_NATIVE_CLAIMING || state==FL_NATIVE_READY)) ||
++               (online && state==FL_NATIVE_READY && flame_native_core_v3_ready(my_data->adev->mixer))) {
++            /* Never overwrite STOPPED or another terminal state on notifier
++             * races. Claim/remote failure is not recoverable by a new owner. */
++            if (atomic_compare_exchange_strong(&my_data->native_cal_state,&state,FL_NATIVE_FAILED)) {
++                ALOGW("Flame Native current CORE proof lost; no automatic retry");
++                break;
++            }
+         }
+         return;
+     }
+@@ -5410,7 +5645,7 @@ int platform_send_audio_calibration(void *platform, struct audio_usecase *usecas
+         const bool vi = usecase->type==PCM_CAPTURE && usecase->id==USECASE_AUDIO_SPKR_CALIB_TX &&
+             usecase->in_snd_device==SND_DEVICE_IN_CAPTURE_VI_FEEDBACK;
+         if (!media&&!vi) return -EOPNOTSUPP;
+-        if (!my_data->is_acdb_initialized) return -EAGAIN;
++        if (!platform_flame_normal_ready(my_data)) return -EAGAIN;
+         int native_ret=flame_native_core_v3_ready(my_data->adev->mixer);
+         if (native_ret) return native_ret;
+         if (media && app_type != (usecase->id==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER?69940:69936))
+diff --git a/hal/platform_api.h b/hal/platform_api.h
+index 7039d5d..c050b1c 100644
+--- a/hal/platform_api.h
++++ b/hal/platform_api.h
+@@ -365,6 +365,10 @@ int platform_get_max_codec_backend();
+ int platform_get_mmap_data_fd(void *platform, int dev, int dir,
+                                int *fd, uint32_t *size);
+ int platform_get_ec_ref_loopback_snd_device(int channel_count);
++void platform_flame_begin_normal(void *platform);
++void platform_flame_publish_normal(void *platform);
++void platform_flame_stop_normal(void *platform);
++bool platform_flame_normal_ready(void *platform);
+ const char * platform_get_snd_card_name_for_acdb_loader(const char *snd_card_name);
+ 
+ bool platform_set_microphone_characteristic(void *platform,

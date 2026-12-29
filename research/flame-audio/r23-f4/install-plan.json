@@ -1,0 +1,88 @@
+{
+  "base": "3b5e56e51aa715ea3e12e3c9f70952537e763195c298cf47b7d31e369cd9e4dc",
+  "files": [
+    [
+      "lib/hw/audio.primary.msmnile.so",
+      "EXACT_EXISTING_INODE_LABEL",
+      "0644",
+      "c6dfdf08426de5ade94ac22ad9c954bd65e5806bf5f65a6f5d131a1963bf8ab5"
+    ],
+    [
+      "lib/libflamecirrusspkrprot.so",
+      "EXACT_EXISTING_INODE_LABEL",
+      "0644",
+      "ae03021fde5630585878d790f0accfae2cdabab34ba52eb582a1b58532e5ef6a"
+    ],
+    [
+      "etc/audio_policy_configuration.xml",
+      "u:object_r:vendor_configs_file:s0",
+      "0644",
+      "1e2886a1bcffa8d481fbd74e29acd31aff665a8818307e79e388ca423163b4e1"
+    ],
+    [
+      "etc/audio_policy_configuration_a2dp_offload_disabled.xml",
+      "u:object_r:vendor_configs_file:s0",
+      "0644",
+      "fbf2c9b9f6008f423d684b7d9476d6b81da00850394549bce0bbd76d527679dd"
+    ],
+    [
+      "etc/audio_policy_configuration_bluetooth_legacy_hal.xml",
+      "u:object_r:vendor_configs_file:s0",
+      "0644",
+      "10745dfb6d60b78aed71b953ef02dba9262612dac9dd668e3d538e216e4f8933"
+    ],
+    [
+      "bin/flame_audio_persist_check",
+      "u:object_r:vendor_flame_audio_verify_exec:s0",
+      "0755",
+      "54bcdce3691e6693d7f4ef03d6d38e84e5d8654439db666ce354042c09808184"
+    ],
+    [
+      "etc/init/init.flame-audio-persist.rc",
+      "u:object_r:vendor_configs_file:s0",
+      "0644",
+      "74e5008c2248296d18f27d91ae5755b0869e7408c530aeff3cedb5b1e932c694"
+    ],
+    [
+      "etc/selinux/vendor_sepolicy.cil",
+      "EXACT_EXISTING_INODE_LABEL",
+      "0644",
+      "f21d984a50e549ad8692f1cb8dac333788e01a58541de4b6ae13850545920fc7"
+    ],
+    [
+      "etc/selinux/vendor_property_contexts",
+      "EXACT_EXISTING_INODE_LABEL",
+      "0644",
+      "6104d3f485694cc07323a133a67f4767123fb145b1acddb06ed0ba5be388cd5b"
+    ],
+    [
+      "etc/selinux/vendor_file_contexts",
+      "EXACT_EXISTING_INODE_LABEL",
+      "0644",
+      "95e4bf8050bf66bcef506189a1da5f7768a94ba08d20c998d7ddc4c22fb091c0"
+    ]
+  ],
+  "policy-source-pins": {
+    "audio_policy_configuration.xml": {
+      "old_size": 15299,
+      "old_sha256": "e15fb1fb3714721c7e568f48bec6ddace27f4681cab598ff17607f76eda7bb2c",
+      "size": 15167,
+      "sha256": "1e2886a1bcffa8d481fbd74e29acd31aff665a8818307e79e388ca423163b4e1"
+    },
+    "audio_policy_configuration_a2dp_offload_disabled.xml": {
+      "old_size": 12620,
+      "old_sha256": "f993059d07f052ecb0cd2ef05bf248820ad3477a9f6fbf0f89c221cdaeec32fd",
+      "size": 12502,
+      "sha256": "fbf2c9b9f6008f423d684b7d9476d6b81da00850394549bce0bbd76d527679dd"
+    },
+    "audio_policy_configuration_bluetooth_legacy_hal.xml": {
+      "old_size": 12615,
+      "old_sha256": "eaa1523e43056430266d7ccb730eed1717137a6de9d38471fbc454c5ce48ff2c",
+      "size": 12497,
+      "sha256": "10745dfb6d60b78aed71b953ef02dba9262612dac9dd668e3d538e216e4f8933"
+    }
+  },
+  "replace_stock_service": false,
+  "device_action": false,
+  "package_generated": false
+}

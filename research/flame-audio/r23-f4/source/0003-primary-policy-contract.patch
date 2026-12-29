@@ -1,0 +1,16 @@
+diff --git a/hal/flame_native_profile.c b/hal/flame_native_profile.c
+--- a/hal/flame_native_profile.c
++++ b/hal/flame_native_profile.c
+@@ -78,6 +78,12 @@
+         {"/vendor/etc/audio_platform_info_flame_native.xml",1078,"695465a253e149431170141cfe0db65c3847b3ef63bab9db0dd5b37c3d304f10"},
+         {"/vendor/etc/mixer_paths_flame_native.xml",2152,"32900abd7397cc1d82c6bed6c5d4561ac1f6d5ee8ad474c853955f571acfee12"},
+         {"/vendor/etc/audio_io_policy.conf",4425,"b90e2df9fcb28a3c980265963417242075f7ee4b3e8c6f2575a2d962bc8473db"},
++        /* PixelOS may select any of these existing policy variants. Verify
++         * all three immutable contracts; do not query private Bluetooth props
++         * or guess the audio framework's active policy from the HAL domain. */
++        {"/vendor/etc/audio_policy_configuration.xml",15167,"1e2886a1bcffa8d481fbd74e29acd31aff665a8818307e79e388ca423163b4e1"},
++        {"/vendor/etc/audio_policy_configuration_a2dp_offload_disabled.xml",12502,"fbf2c9b9f6008f423d684b7d9476d6b81da00850394549bce0bbd76d527679dd"},
++        {"/vendor/etc/audio_policy_configuration_bluetooth_legacy_hal.xml",12497,"10745dfb6d60b78aed71b953ef02dba9262612dac9dd668e3d538e216e4f8933"},
+     };
+     for(unsigned i=0;i<sizeof(cfg)/sizeof(cfg[0]);i++){
+         int ret=digest_file(&cfg[i],cfg[i].name,NULL); if(ret)return ret;

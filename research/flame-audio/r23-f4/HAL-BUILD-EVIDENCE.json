@@ -1,0 +1,33 @@
+{
+  "CAF": "3ac0f60c063abd720724c6ee2734eed8c0910faa",
+  "cc_sh_sha256": "f55e6b8cbc8eacf9a551b5682d30eb23311aad0adb22bd0efb59616acab128d1",
+  "compile_source": "C only R21-Rebuild original cc.sh and link.sh. The latter omits original optional power hints and inactive HIDL extension registration in audio_hw_rebuild.c; all protected logic retained.",
+  "evidence_kind": "Source verification and two matching local ARM32 build rounds only, no binaries or private link inputs. Full internal build metadata pinned in source-manifest.json.",
+  "f3_hal_sha256": "6ba1887f40a00c1078ee620c43e00b2526272187e1f3d0f6c19adfb143ce0e38",
+  "f3_payload_sha256": {
+    "audio.primary.msmnile.so": "c6dfdf08426de5ade94ac22ad9c954bd65e5806bf5f65a6f5d131a1963bf8ab5",
+    "libflamecirrusspkrprot.so": "ae03021fde5630585878d790f0accfae2cdabab34ba52eb582a1b58532e5ef6a"
+  },
+  "link_sh_sha256": "cbdce29a86e023e38357987aa0af059d48eb22e6ec2cd40048b64125c08b3f3f",
+  "link_validation": [
+    "both ELF32 ARM, SONAME and DT_NEEDED unchanged, RELRO/NOW/NX stack, no TEXTREL",
+    "HMI remains 128-byte object; no old types/sizes/exports removed",
+    "4 prior public native sem imports; companion adds real enum getter/string and snprintf; checked stop export added",
+    "real vendor public PCM fd and real ALSA status/write ioctl; no new provider libraries"
+  ],
+  "original_reference_check": "R21 control rebuild matches original export/import/SONAME/DT_NEEDED/HMI, binary hashes differ across build environments. No claim of byte-identical original.",
+  "project_rev": "0bc0f8a28b4021d932fdad49fcea670cf827afc6",
+  "repo": "MonaziteC/Flame_6.18_Kernel",
+  "source_reconstruction": "F2b frozen exact source + one-file F3 actual acquired retirement correction, git apply --check PASS; two ARM32 rounds byte-identical.",
+  "target": "armv7a-linux-androideabi35, NDK r28c Clang 19.0.1",
+  "unverified": [
+    "Actual selected policy (missing complete system LE/ODM/SKU inventory and runtime Config source)",
+    "Physical speaker output, successful native first write/PCM DONE/end-to-end amp unmute",
+    "Real SSR monitor/power and stream duty-cycle validation",
+    "Transient frame loss on PCM standby/route transition; no claim of seamless output",
+    "Unimplemented combinations/earpiece/telephony/offload/stream haptic remain rejected",
+    "F2 physical successful playback on actual clean current kernel with full-period guard, true DSP RUN/WRITE_DONE, physical mute release and consecutive confirmed writes",
+    "Real User-space framework behavior on unknown partial-write fault: safe fence, cannot promise continuous sound after fault",
+    "Legacy CAF render position reports accepted frames, not DSP completion; presentation position uses kernel htimestamp/accepted accounting. Neither substitutes measured actual output."
+  ]
+}

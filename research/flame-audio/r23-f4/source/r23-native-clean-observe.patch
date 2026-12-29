@@ -1,0 +1,118 @@
+--- a/sound/soc/qcom/flame-vi-machine.h
++++ b/sound/soc/qcom/flame-vi-machine.h
+@@ -30,6 +30,9 @@
+ 	int (*close_output_locked)(void *owner, u64 guard_generation);
+ 	/* Same retained machine and both actual codec readbacks, never opens an amp. */
+ 	int (*confirm_muted_locked)(void *owner, u64 guard_generation);
++	/* Read existing retired physical state only. Never repair/reclose
++	 * either codec or revoke/reinitialize a gate to pass an observation. */
++	int (*observe_muted_locked)(void *owner, u64 guard_generation);
+ 
+ 	struct snd_soc_dai_link *rx_link, *tx_link, *fe_link;
+ 	struct snd_soc_pcm_runtime *rx, *tx, *fe;
+@@ -85,7 +88,7 @@
+ /* Only a retained clean normal standby marker, all actual ports retired,
+  * same old generation, and both physical amps closed may return success. */
+ int qcom_flame_vi_machine_retired_locked(struct qcom_flame_vi_machine *m,
+-					u64 guard_generation);
++					u64 guard_generation, bool observe_only);
+ /* Real AFE DAI prepare holds this same retained owner mutex through the
+  * actual topology/common/START transaction. NULL denotes an ordinary
+  * card without the private graph; ERR_PTR is a real protected-path error.
+--- a/sound/soc/qcom/flame-vi-machine.c
++++ b/sound/soc/qcom/flame-vi-machine.c
+@@ -195,7 +195,7 @@
+ }
+ 
+ int qcom_flame_vi_machine_retired_locked(struct qcom_flame_vi_machine *m,
+-					u64 generation)
++					u64 generation, bool observe_only)
+ {
+ 	struct snd_soc_dai *rx, *tx;
+ 
+@@ -208,7 +208,8 @@
+ 	    m->normal_rx_open || m->normal_rx_substream || m->muted_rx_cookie ||
+ 	    m->muted_rx_start_attempted || !m->guard || m->guard->live ||
+ 	    m->guard->generation != generation || !m->afe || !m->core ||
+-	    !m->confirm_muted_locked || !m->rx || !m->tx)
++	    !(observe_only ? m->observe_muted_locked : m->confirm_muted_locked) ||
++	    !m->rx || !m->tx)
+ 		return -ESTALE;
+ 	rx = snd_soc_rtd_to_cpu(m->rx, 0);
+ 	tx = snd_soc_rtd_to_cpu(m->tx, 0);
+@@ -218,9 +219,12 @@
+ 	    !q6afe_flame_dai_group_idle(rx) || !q6afe_flame_dai_group_idle(tx) ||
+ 	    q6afe_flame_dai_normal_rx_borrowed(rx, m))
+ 		return -EBUSY;
+-	/* Actual same physical pair, real fault check and closed register
+-	 * readback; no output enable or DSP command. */
+-	return m->confirm_muted_locked(m->owner, generation);
++	/* Both modes have the same actual same-generation DSP/AFE/VI
++	 * retirement proof. Only the teardown/rearm path may confirm by
++	 * closing again. A user's GET must observe the already closed
++	 * registers, not repair a bad state before reporting success. */
++	return observe_only ? m->observe_muted_locked(m->owner, generation) :
++		m->confirm_muted_locked(m->owner, generation);
+ }
+ 
+ int qcom_flame_vi_machine_bind_locked(struct qcom_flame_vi_machine *m,
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -1790,7 +1790,7 @@
+  */
+ static int flame_owner_standby_quiescent_locked(struct flame_audio_owner *o,
+ 						struct flame_audio_owner_session *s,
+-						u64 generation)
++						u64 generation, bool observe_only)
+ {
+ 	struct flame_audio_provider_view view;
+ 	struct flame_core_global_ack ticket;
+@@ -1844,7 +1844,7 @@
+ 	 * marker AND current physical muted readbacks. It does not enable
+ 	 * either amplifier or assume a released cookie is sufficient proof.
+ 	 */
+-	return qcom_flame_vi_machine_retired_locked(m, generation);
++	return qcom_flame_vi_machine_retired_locked(m, generation, observe_only);
+ }
+ 
+ int flame_audio_owner_clean_standby_locked(struct flame_audio_owner *o,
+@@ -1859,7 +1859,7 @@
+ 	s = o->session;
+ 	if (!s || s->clean_standby)
+ 		return -ESTALE;
+-	ret = flame_owner_standby_quiescent_locked(o, s, generation);
++	ret = flame_owner_standby_quiescent_locked(o, s, generation, false);
+ 	if (!ret) {
+ 		s->clean_standby = true;
+ 		dev_info(o->card->dev,
+@@ -1895,7 +1895,7 @@
+ 	 */
+ 	if (q6afe_instance_id_pcm_active(card))
+ 		return -EAGAIN;
+-	ret = flame_owner_standby_quiescent_locked(o, s, s->guard_generation);
++	ret = flame_owner_standby_quiescent_locked(o, s, s->guard_generation, false);
+ 	if (ret)
+ 		return ret;
+ 	if (s->guard_generation == U64_MAX || o->last_dsp_epoch == U64_MAX)
+@@ -2436,8 +2436,10 @@
+ /* A userspace PCM close can hide errors from the ASoC hw_free path.
+  * Revalidate the existing real, same-generation clean retirement marker
+  * and current physical closed readbacks before reporting standby. This
+- * getter cannot mutate the lease, retry teardown or send an APR command.
+- * It is not an authorization for a new playback generation. */
++ * GET does not write hardware, retry teardown or send an APR command.
++ * The existing ticket validation may conservatively latch a genuinely
++ * invalid transaction UNKNOWN; it cannot repair one. This is not an
++ * authorization for a new playback generation. */
+ static int flame_native_clean_standby_get(struct snd_kcontrol *k,
+                                          struct snd_ctl_elem_value *u)
+ {
+@@ -2471,7 +2473,7 @@
+ 		ret = -EAGAIN;
+ 		goto out;
+ 	}
+-	ret = flame_owner_standby_quiescent_locked(o, s, s->guard_generation);
++	ret = flame_owner_standby_quiescent_locked(o, s, s->guard_generation, true);
+ 	if (!ret)
+ 		u->value.integer.value[0] = 1;
+ out:

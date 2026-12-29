@@ -1,0 +1,149 @@
+--- a/sound/soc/codecs/cs35l36.c
++++ b/sound/soc/codecs/cs35l36.c
+@@ -45,7 +45,7 @@
+ #define CS35L36_VALID_PDATA 0x80000000
+ /* ALSA SX control min is 0x4d0, and 608 steps is the -26 dB ceiling. */
+ #define FLAME_SAFE_GAIN_MASK (0x1fU << 5)
+-#define FLAME_514_RIGHT_GAIN (17U << 5) /* OEM raw field, not dB */
++#define FLAME_OEM_PCM_GAIN (17U << 5) /* OEM raw field, not dB */
+ #define CS35L36_SAFE_PCM_REG (0x4d0 + 608)
+ #define CS35L36_SAFE_BST_VCTL ((((4500 - 2550) / 100) + 1) << 1)
+ 
+@@ -2098,10 +2098,9 @@
+ 	return ret;
+ }
+ 
+-/* Normal stereo keeps R20 gain. Only validated ACDB 514 may set the
+- * stock right raw gain under hardware mute; paired VERIFY also checks
+- * unchanged boost/current/temperature/digital limits and both VI paths.
+- * Any physical failure closes BOTH sides, never a one-channel fallback. */
++/* Require matching media and current volume proof on both routes.
++ * Program only authorized outputs under mute. Never change boost,
++ * current, digital attenuation, or thermal limits. */
+ static int cs35l36_flame_open_protected_locked(struct cs35l36_flame_dapm_gate *g, int acdb)
+ {
+ 	struct cs35l36_private *t = g->t, *b = g->b;
+@@ -2139,14 +2138,17 @@
+ 	}
+ 	if (!ret)
+ 		ret = cs35l36_flame_power_check_locked(b);
+-	/* In mono the left output remains ZERO/MUTED/AMP_OFF/GLOBAL_OFF.
+-	 * Never raise either gain until the exact same-epoch 514/volume
+-	 * authorization and the muted/right power + live dual VI checks. */
+-	if (!ret && !stereo)
++	/* Both amplifiers are still muted and have zero input. SAFE keeps Top off. */
++	if (!ret && stereo)
++		ret = regmap_write_bits(t->regmap, CS35L36_AMP_GAIN_CTRL,
++					FLAME_SAFE_GAIN_MASK, FLAME_OEM_PCM_GAIN);
++	if (!ret)
+ 		ret = regmap_write_bits(b->regmap, CS35L36_AMP_GAIN_CTRL,
+-					FLAME_SAFE_GAIN_MASK, FLAME_514_RIGHT_GAIN);
+-	if (!ret && !stereo)
+-		ret = cs35l36_flame_vi_route_locked(b, false, FLAME_514_RIGHT_GAIN);
++					FLAME_SAFE_GAIN_MASK, FLAME_OEM_PCM_GAIN);
++	if (!ret)
++		ret = cs35l36_flame_vi_route_locked(t, true, stereo ? FLAME_OEM_PCM_GAIN : 0);
++	if (!ret)
++		ret = cs35l36_flame_vi_route_locked(b, false, FLAME_OEM_PCM_GAIN);
+ 	if (!ret && !stereo)
+ 		ret = cs35l36_flame_closed_check_locked(t);
+ 	if (!ret && stereo)
+@@ -2206,12 +2208,12 @@
+ 		return -ESTALE;
+ 	t = g->t;
+ 	b = g->b;
+-	/* Revalidate the current generation/514 media outcome if already open.
++	/* Revalidate the current generation and media outcome if already open.
+ 	 * This callback reads only the already retained authority, never goes
+ 	 * through the physical-health callback or takes another codec lock. */
+-	if (g->active_acdb == 514) {
++	if (g->active_acdb) {
+ 		ret = g->media_locked(g->ctx, g->request_generation);
+-		if (ret != 514) {
++		if (ret != g->active_acdb) {
+ 			ret = ret < 0 ? ret : -ESTALE;
+ 			cs35l36_flame_dapm_gate_revoke_locked(g);
+ 			return ret;
+@@ -2229,9 +2231,10 @@
+ 	other = cs35l36_flame_fault_status_locked(b);
+ 	ret = ret ?: other;
+ 	if (!ret) {
+-		ret = cs35l36_flame_vi_route_locked(t, true, 0);
++		ret = cs35l36_flame_vi_route_locked(t, true,
++			g->active_acdb == 513 ? FLAME_OEM_PCM_GAIN : 0);
+ 		other = cs35l36_flame_vi_route_locked(b, false,
+-			g->active_acdb == 514 ? FLAME_514_RIGHT_GAIN : 0);
++			g->active_acdb ? FLAME_OEM_PCM_GAIN : 0);
+ 		ret = ret ?: other;
+ 	}
+ 	if (!ret) {
+@@ -2359,7 +2362,7 @@
+ }
+ EXPORT_SYMBOL_GPL(cs35l36_flame_dapm_gate_unbind_locked);
+ 
+-/* If media retires before delayed DAPM PMD, close the right output and
++/* If media retires before delayed DAPM PMD, close active outputs and
+  * invalidate pending intent before the DSP stops protecting this session. */
+ int cs35l36_flame_dapm_gate_media_retire_locked(struct cs35l36_flame_dapm_gate *g)
+ {
+@@ -2368,7 +2371,7 @@
+ 	lockdep_assert_held(g->owner_lock);
+ 	if (g->dead)
+ 		return -ESTALE;
+-	return (g->active_acdb == 514 || g->request_acdb == 514) ?
++	return (g->active_acdb || g->request_acdb) ?
+ 		cs35l36_flame_dapm_gate_revoke_locked(g) : 0;
+ }
+ EXPORT_SYMBOL_GPL(cs35l36_flame_dapm_gate_media_retire_locked);
+@@ -2395,11 +2398,11 @@
+ 		return -ESTALE;
+ 	if ((ad != 513 && ad != 514) || (ad == 514 && g->requested_top))
+ 		return -EACCES;
+-	if (ad == 514) {
++	{
+ 		md = g->media_locked(g->ctx, gen);
+ 		if (from_dapm && md == -EAGAIN && !g->active_acdb)
+ 			return 0; /* absolutely no I/O/open before real media ACK */
+-		if (md != 514)
++		if (md != ad)
+ 			return md < 0 ? md : -EXDEV;
+ 	}
+ 	if (!g->requested_bottom || (ad == 513 && !g->requested_top))
+@@ -2416,8 +2419,8 @@
+ 	if (!g)
+ 		return -ENODEV;
+ 	lockdep_assert_held(g->owner_lock);
+-	/* Regular 513 keeps its already verified DAPM sequence. */
+-	if (g->request_acdb != 514 && !g->dead)
++	/* A later DAPM event can still present its own real intent. */
++	if (!g->request_acdb && !g->dead)
+ 		return 0;
+ 	ret = cs35l36_flame_try_pending_locked(g, false, 0, 0);
+ 	if (ret) {
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -2506,9 +2506,9 @@
+ 	if ((s->media[i].ready | s->asm_ready[mode]) != FL_MEDIA_ALL ||
+ 	    !s->media[i].profile || s->media[i].profile->rx_acdb != ret)
+ 		return -EAGAIN;
+-	if (ret == 514) {
++	if (ret == 513 || ret == 514) {
+ 		ret = flame_audio_owner_safe_volume_policy_locked(o, s->guard_generation,
+-						s->media[i].profile->app, 514);
++						s->media[i].profile->app, s->media[i].profile->rx_acdb);
+ 		if (ret)
+ 			return ret;
+ 	}
+@@ -2615,9 +2615,10 @@
+ 	ret = flame_owner_current_media_ticket_locked(o, s, &s->media_ticket);
+ 	if (ret)
+ 		return ret;
+-	if (s->pcm_acked_acdb == 514) {
++	if (s->pcm_acked_acdb == 513 || s->pcm_acked_acdb == 514) {
+ 		ret = flame_audio_owner_safe_volume_policy_locked(o, generation,
+-			s->media_fedai == MSM_FRONTEND_DAI_MULTIMEDIA5 ? 69936 : 69940, 514);
++			s->media_fedai == MSM_FRONTEND_DAI_MULTIMEDIA5 ? 69936 : 69940,
++			s->pcm_acked_acdb);
+ 		if (ret)
+ 			return ret;
+ 	}

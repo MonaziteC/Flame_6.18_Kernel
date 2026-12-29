@@ -1,0 +1,2 @@
+/vendor/bin/flame_audio_persist_check  u:object_r:vendor_flame_audio_verify_exec:s0
+/mnt/vendor/flame-persist-ro           u:object_r:vendor_flame_audio_mountpoint:s0

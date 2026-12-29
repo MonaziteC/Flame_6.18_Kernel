@@ -1,0 +1,39 @@
+# Import as vendor rc from installed immutable image. No ctl restart, kernel arm or HAL privileges.
+on property:sys.boot_completed=1 && property:ro.product.vendor.device=flame
+    start vendor.flame-audio-pre
+
+on property:vendor.flame.audio.persist_stage=mount && property:sys.boot_completed=1 && property:ro.product.vendor.device=flame
+    mkdir /mnt/vendor/flame-persist-ro 0755 root root
+    mount ext4 /dev/block/platform/soc/1d84000.ufshc/by-name/persist /mnt/vendor/flame-persist-ro ro nosuid nodev noexec noatime noload
+    start vendor.flame-audio-source
+
+on property:vendor.flame.audio.persist_stage=bind && property:sys.boot_completed=1 && property:ro.product.vendor.device=flame
+    mount none /mnt/vendor/flame-persist-ro/audio /mnt/vendor/persist/audio bind
+    start vendor.flame-audio-bound
+
+on property:vendor.flame.audio.persist_stage=verify && property:sys.boot_completed=1 && property:ro.product.vendor.device=flame
+    start vendor.flame-audio-bound
+
+service vendor.flame-audio-pre /vendor/bin/flame_audio_persist_check pre
+    class late_start
+    disabled
+    oneshot
+    user root
+    group root media audio
+    capabilities
+
+service vendor.flame-audio-source /vendor/bin/flame_audio_persist_check source
+    class late_start
+    disabled
+    oneshot
+    user root
+    group root media audio
+    capabilities
+
+service vendor.flame-audio-bound /vendor/bin/flame_audio_persist_check bound
+    class late_start
+    disabled
+    oneshot
+    user root
+    group root media audio
+    capabilities

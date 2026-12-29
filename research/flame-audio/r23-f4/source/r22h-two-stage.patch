@@ -1,0 +1,286 @@
+diff -urN a/include/sound/cs35l36-flame-gate.h b/include/sound/cs35l36-flame-gate.h
+--- a/include/sound/cs35l36-flame-gate.h	2026-12-29 04:03:11.380615848 -0800
++++ b/include/sound/cs35l36-flame-gate.h	2026-12-29 04:03:47.583850045 -0800
+@@ -44,6 +44,7 @@
+ 		struct snd_soc_component *top, struct snd_soc_component *bottom,
+ 		struct mutex *owner_lock, void *ctx, int (*check_locked)(void *, u64 *),
+ 		int (*media_locked)(void *, u64),
++		int (*publish_locked)(void *, u64, int),
+ 		void (*get_ctx)(void *), void (*put_ctx)(void *),
+ 		struct cs35l36_flame_dapm_gate **out);
+ int cs35l36_flame_dapm_gate_media_retire_locked(struct cs35l36_flame_dapm_gate *g);
+diff -urN a/sound/soc/codecs/cs35l36.c b/sound/soc/codecs/cs35l36.c
+--- a/sound/soc/codecs/cs35l36.c	2026-12-29 03:58:39.738771460 -0800
++++ b/sound/soc/codecs/cs35l36.c	2026-12-29 04:03:47.589390664 -0800
+@@ -2018,6 +2018,8 @@
+ 	void *ctx;
+ 	int (*check_locked)(void *, u64 *);
+ 	int (*media_locked)(void *, u64);
++	/* Publish only physically verified output to the retained FE owner. */
++	int (*publish_locked)(void *, u64, int);
+ 	void (*put_ctx)(void *);
+ 	struct snd_soc_card *card;
+ 	struct snd_soc_component *top, *bottom;
+@@ -2183,6 +2185,8 @@
+ 		ret = cs35l36_flame_fault_status_locked(t);
+ 	if (!ret)
+ 		ret = cs35l36_flame_fault_status_locked(b);
++	if (!ret)
++		ret = g->publish_locked(g->ctx, g->request_generation, acdb);
+ 	if (!ret) {
+ 		g->active_acdb = acdb;
+ 		if (stereo)
+@@ -2190,6 +2194,7 @@
+ 		else
+ 			dev_info(b->dev, "Flame SAFE 514 right on left off dual VI readback PASS\n");
+ 	} else {
++		g->publish_locked(g->ctx, 0, 0);
+ 		t->flame_gate_fault = b->flame_gate_fault = true;
+ 		close_top = cs35l36_flame_close_locked(t);
+ 		close_bottom = cs35l36_flame_close_locked(b);
+@@ -2254,6 +2259,7 @@
+ 	}
+ close:
+ 	if (ret) {
++		g->publish_locked(g->ctx, 0, 0);
+ 		g->requested_top = g->requested_bottom = false;
+ 		g->request_generation = 0;
+ 		g->request_acdb = g->active_acdb = 0;
+@@ -2272,6 +2278,7 @@
+ 		struct snd_soc_component *top, struct snd_soc_component *bottom,
+ 		struct mutex *owner_lock, void *ctx, int (*check_locked)(void *, u64 *),
+ 		int (*media_locked)(void *, u64),
++		int (*publish_locked)(void *, u64, int),
+ 		void (*get_ctx)(void *), void (*put_ctx)(void *),
+ 		struct cs35l36_flame_dapm_gate **out)
+ {
+@@ -2279,7 +2286,8 @@
+ 	struct cs35l36_private *t, *b;
+ 	int ret;
+ 
+-	if (!out || *out || !owner_lock || !ctx || !check_locked || !media_locked || !get_ctx || !put_ctx)
++	if (!out || *out || !owner_lock || !ctx || !check_locked || !media_locked ||
++	    !publish_locked || !get_ctx || !put_ctx)
+ 		return -EINVAL;
+ 	lockdep_assert_held(owner_lock);
+ 	ret = cs35l36_flame_pair(card, top, bottom, &t, &b);
+@@ -2293,6 +2301,7 @@
+ 	g->ctx = ctx;
+ 	g->check_locked = check_locked;
+ 	g->media_locked = media_locked;
++	g->publish_locked = publish_locked;
+ 	g->put_ctx = put_ctx;
+ 	g->card = card;
+ 	g->top = top;
+@@ -2330,6 +2339,7 @@
+ 	if (!g)
+ 		return -EINVAL;
+ 	lockdep_assert_held(g->owner_lock);
++	g->publish_locked(g->ctx, 0, 0);
+ 	was_active = g->active_acdb != 0;
+ 	g->requested_top = g->requested_bottom = false;
+ 	g->request_generation = 0;
+@@ -2479,7 +2489,10 @@
+ 		ret = cs35l36_flame_amp_widget_state(g, g->bottom, &bottom);
+ 	if (ret)
+ 		goto reject;
+-	if (!bottom || top != (ad == 513)) {
++	/* An active Top on SAFE is a real wrong-route error, not a defer.
++	 * An absent logical vote can be genuine: __soc_pcm_prepare(fe)
++	 * invokes component prepare before FE DAPM STREAM_START. */
++	if (top && ad == 514) {
+ 		ret = -EXDEV;
+ 		goto reject;
+ 	}
+@@ -2492,6 +2505,15 @@
+ 	g->requested_bottom = bottom;
+ 	g->request_generation = gen;
+ 	g->request_acdb = ad;
++	if (!bottom || (ad == 513 && !top)) {
++		/* Still no hardware authorization. Later genuine DAPM PMU
++		 * may complete intent. Trigger and writes require actual
++		 * post-physical-check publication for this exact FE. */
++		if (!g->active_acdb)
++			return 0;
++		ret = -ESTALE;
++		goto reject;
++	}
+ 	ret = cs35l36_flame_try_pending_locked(g, false, ad, gen);
+ 	if (!ret && g->active_acdb == ad)
+ 		return 0;
+diff -urN a/sound/soc/qcom/flame-machine-binder.c b/sound/soc/qcom/flame-machine-binder.c
+--- a/sound/soc/qcom/flame-machine-binder.c	2026-12-29 04:03:11.388367157 -0800
++++ b/sound/soc/qcom/flame-machine-binder.c	2026-12-29 04:03:47.591388662 -0800
+@@ -1053,6 +1053,14 @@
+ 	return flame_audio_owner_media_rx_acdb_locked(b->owner, gen);
+ }
+ 
++static int flame_machine_publish_media_locked(void *ctx, u64 gen, int acdb)
++{
++	struct flame_machine_binding *b = ctx;
++
++	lockdep_assert_held(b->lock);
++	return flame_audio_owner_publish_gate_locked(b->owner, gen, acdb);
++}
++
+ int flame_machine_media_gate_commit_locked(struct flame_audio_owner *o,
+ 					 struct snd_pcm_substream *substream)
+ {
+@@ -1239,6 +1247,7 @@
+ 		ret = cs35l36_flame_dapm_gate_bind_locked(b->card, b->top, b->bottom,
+ 				b->lock, b, flame_machine_dapm_check_locked,
+ 				flame_machine_confirm_media_locked,
++				flame_machine_publish_media_locked,
+ 				flame_machine_binding_get, flame_machine_binding_put, &b->dapm_gate);
+ 	if (ret)
+ 		flame_audio_owner_amp_fault_locked(b->owner);
+diff -urN a/sound/soc/qcom/qdsp6/flame-audio-owner.c b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c	2026-12-29 03:57:54.393813936 -0800
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c	2026-12-29 04:04:50.671903084 -0800
+@@ -206,6 +206,7 @@
+ 	lockdep_assert_held(o->lock);
+ 	if (s != o->session)
+ 		return;
++	smp_store_release(&o->gate_runtime, NULL);
+ 	flame_static_afe_reset_locked(o);
+ 	if (o->make_playback_case_locked == flame_cirrus_provider_make_playback_case_locked)
+ 		flame_cirrus_provider_invalidate_locked(o->cirrus_source_ctx);
+@@ -311,6 +312,7 @@
+ 		ret = flame_cirrus_guard_playback_check(&s->guard, s->guard_generation);
+ 	if (ret)
+ 		return ret;
++	smp_store_release(&o->gate_runtime, NULL);
+ 	s->media_runtime = runtime;
+ 	s->media_fedai = fedai;
+ 	s->media_guard_generation = s->guard_generation;
+@@ -347,6 +349,7 @@
+ 	if (retired && (o->output_fault || o->amp_fault ||
+ 			flame_cirrus_guard_playback_check(&s->guard, s->guard_generation)))
+ 		return -ESTALE;
++	smp_store_release(&o->gate_runtime, NULL);
+ 	s->pcm_acked_acdb = 0;
+ 	s->media_runtime = NULL;
+ 	s->media_fedai = -1;
+@@ -389,6 +392,7 @@
+ {
+ 	int ret;
+ 	lockdep_assert_held(o->lock);
++	smp_store_release(&o->gate_runtime, NULL);
+ 	if (!o->machine_live || !o->machine)
+ 		return -ENODEV;
+ 	if ((o->machine->epoch_bound || o->machine->close_error ||
+@@ -405,6 +409,7 @@
+ 	struct flame_audio_owner_session *s;
+ 
+ 	lockdep_assert_held(o->lock);
++	smp_store_release(&o->gate_runtime, NULL);
+ 	o->amp_fault = true;
+ 	o->output_fault = true;
+ 	s = o->session;
+@@ -2194,6 +2199,7 @@
+ void flame_audio_owner_machine_disconnected_locked(struct flame_audio_owner *o)
+ {
+ 	lockdep_assert_held(o->lock);
++	smp_store_release(&o->gate_runtime, NULL);
+ 	if (o->session) {
+ 		o->session->accepting = false;
+ 		flame_owner_forget_sources_locked(o, o->session);
+@@ -2625,6 +2631,33 @@
+ 	return s->pcm_acked_acdb;
+ }
+ 
++/* Publication follows real codec power/source/gain/mute readbacks. The
++ * actual media owner, not a caller-supplied pointer, selects the runtime.
++ * Revocation is always allowed and is published before physical close. */
++int flame_audio_owner_publish_gate_locked(struct flame_audio_owner *o, u64 generation, int acdb)
++{
++	int ret;
++
++	if (!o || !o->lock)
++		return -EINVAL;
++	lockdep_assert_held(o->lock);
++	if (!generation && !acdb) {
++		smp_store_release(&o->gate_runtime, NULL);
++		return 0;
++	}
++	if (acdb != 513 && acdb != 514) {
++		smp_store_release(&o->gate_runtime, NULL);
++		return -EINVAL;
++	}
++	ret = flame_audio_owner_media_rx_acdb_locked(o, generation);
++	if (ret != acdb) {
++		smp_store_release(&o->gate_runtime, NULL);
++		return ret < 0 ? ret : -EXDEV;
++	}
++	smp_store_release(&o->gate_runtime, o->session->media_runtime);
++	return 0;
++}
++
+ int flame_audio_owner_pcm_profile_check(struct flame_audio_owner *o,
+ 				 struct snd_soc_card *card, int fedai,
+ 				 const struct fm_profile *profile,
+diff -urN a/sound/soc/qcom/qdsp6/flame-audio-owner.h b/sound/soc/qcom/qdsp6/flame-audio-owner.h
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.h	2026-12-29 04:03:11.385674059 -0800
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.h	2026-12-29 04:04:50.672924346 -0800
+@@ -46,6 +46,8 @@
+ 	int (*physical_health_locked)(void *, const struct flame_audio_provider_view *, u64);
+ 	flame_audio_make_playback_case_fn make_playback_case_locked;
+ 	struct flame_audio_owner_session *session;
++	/* Identity only, never dereferenced by the async reader. */
++	struct snd_pcm_substream *gate_runtime;
+ 	u64 last_dsp_epoch, last_guard_epoch;
+ 	bool machine_live, output_fault, amp_fault, cirrus_port_selected, cirrus_enable_requested;
+ };
+@@ -119,6 +121,14 @@
+ 				    const struct fm_profile *profile,
+ 				    const struct flame_core_global_ack *ticket);
+ int flame_audio_owner_media_rx_acdb_locked(struct flame_audio_owner *o, u64 generation);
++int flame_audio_owner_publish_gate_locked(struct flame_audio_owner *o, u64 generation, int acdb);
++static inline bool flame_audio_owner_gate_allows_pcm(struct flame_audio_owner *o,
++					      struct snd_pcm_substream *runtime)
++{
++	return o && runtime && smp_load_acquire(&o->gate_runtime) == runtime &&
++	       READ_ONCE(o->machine_live) && !READ_ONCE(o->output_fault) &&
++	       !READ_ONCE(o->amp_fault);
++}
+ /* Authentic no-payload type12 in this live route/app/generation.
+  * Never a DSP ACK, gain change or independent grant for unmute. */
+ int flame_audio_owner_safe_volume_policy_locked(struct flame_audio_owner *o,
+diff -urN a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c	2026-12-29 03:58:39.738963641 -0800
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c	2026-12-29 04:03:47.591636426 -0800
+@@ -194,8 +194,10 @@
+ 	int ret __maybe_unused;
+ 
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+-	if (READ_ONCE(prtd->flame_owner) &&
+-	    READ_ONCE(prtd->state) != Q6ASM_STREAM_RUNNING)
++	struct flame_audio_owner *o = READ_ONCE(prtd->flame_owner);
++
++	if (o && (READ_ONCE(prtd->state) != Q6ASM_STREAM_RUNNING ||
++		  !flame_audio_owner_gate_allows_pcm(o, prtd->substream)))
+ 		return;
+ #endif
+ 	ret = q6asm_write_async(prtd->audio_client, prtd->stream_id,
+@@ -538,7 +540,9 @@
+ 	}
+ 	if (ret)
+ 		goto retain;
+-	WRITE_ONCE(prtd->state, Q6ASM_STREAM_RUNNING);
++	/* OPEN/FORMAT/ADM/MAP does not mean RUN. In the first-prepare
++	 * defer case only a later genuine DAPM event may publish gate. */
++	WRITE_ONCE(prtd->state, Q6ASM_STREAM_STOPPED);
+ 	WRITE_ONCE(prtd->flame_retiring, false);
+ 	mutex_unlock(o->lock);
+ 	return 0;
+@@ -704,6 +708,10 @@
+ 			WRITE_ONCE(prtd->flame_transport_error, true);
+ 			return -EACCES;
+ 		}
++		/* Legitimate post-FE-DAPM defer: no RUN has been sent. A
++		 * same-PCM prepare can retire/recreate the route cleanly. */
++		if (!flame_audio_owner_gate_allows_pcm(o, substream))
++			return -EAGAIN;
+ 		WRITE_ONCE(prtd->state, Q6ASM_STREAM_RUNNING);
+ 	} else if (prtd->flame_owner && (cmd == SNDRV_PCM_TRIGGER_STOP ||
+ 		   cmd == SNDRV_PCM_TRIGGER_SUSPEND || cmd == SNDRV_PCM_TRIGGER_PAUSE_PUSH)) {

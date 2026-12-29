@@ -1,0 +1,335 @@
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -22,6 +22,7 @@
+ #include "q6routing.h"
+ #include "q6dsp-errno.h"
+ #include <linux/workqueue.h>
++#include <linux/uio.h>
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+ #include <linux/soc/qcom/flame-apr-space.h>
+ #include <linux/overflow.h>
+@@ -104,6 +105,16 @@
+ 	bool flame_opened, flame_routed, flame_map_attempted, flame_mapped;
+ 	bool flame_quarantined, flame_retiring, flame_transport_error;
+ 	bool flame_ever_protected, flame_first_period;
++	/* Stream-lock serialized. A waiting period retains the exact validated
++	 * RUN or WRITE_DONE token, not an extra manufactured completion. */
++	u32 flame_wait_opcode, flame_wait_token;
++	/* event_lock protects the successful real RW copy marker between
++	 * ALSA copy (unlocked) and this same task's appl_ptr ack (locked).
++	 * A raw pointer-only forward or rewind must not submit stale pages. */
++	bool flame_copy_pending, flame_copy_ready;
++	u64 flame_copy_seq;
++	struct task_struct *flame_copy_task;
++	snd_pcm_uframes_t flame_copy_end;
+ #endif
+ };
+ 
+@@ -235,6 +246,74 @@
+  * the stream between authentication and delivery.
+  */
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++static void flame_pcm_clear_copy(struct q6asm_dai_rtd *prtd)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&prtd->event_lock, flags);
++	prtd->flame_copy_pending = false;
++	prtd->flame_copy_ready = false;
++	prtd->flame_copy_task = NULL;
++	spin_unlock_irqrestore(&prtd->event_lock, flags);
++}
++
++/* Called only under the PCM stream lock, either from the real event
++ * worker or ALSA's appl_ptr ack. WRITEI has already copied/synchronized
++ * DMA data before publishing appl_ptr. The ack additionally matches
++ * the exact completed RW copy before newly queued data is accepted.
++ * Do not treat a short prefix as a whole mapped DSP period or invent
++ * a completion. */
++static void flame_pcm_try_period(struct q6asm_dai_rtd *prtd)
++{
++	struct snd_pcm_substream *substream = prtd->substream;
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct flame_audio_owner *o = READ_ONCE(prtd->flame_owner);
++	u32 token = READ_ONCE(prtd->flame_wait_token);
++	snd_pcm_sframes_t queued;
++
++	if (!token)
++		return;
++	if (!o || !runtime || !snd_pcm_running(substream) ||
++	    READ_ONCE(prtd->flame_quarantined) ||
++	    READ_ONCE(prtd->flame_retiring) ||
++	    READ_ONCE(prtd->state) != Q6ASM_STREAM_RUNNING ||
++	    !flame_audio_owner_gate_allows_pcm(o, substream) ||
++	    !q6asm_flame_normal_event_current(prtd->audio_client,
++					     prtd->flame_wait_opcode, token)) {
++		WRITE_ONCE(prtd->flame_wait_token, 0);
++		return;
++	}
++	queued = snd_pcm_playback_hw_avail(runtime);
++	if (!runtime->period_size || runtime->period_size > runtime->buffer_size ||
++	    frames_to_bytes(runtime, runtime->period_size) != prtd->pcm_count ||
++	    queued < 0 || queued > runtime->buffer_size) {
++		/* Incoherent geometry/pointer is not permission to read DMA. */
++		WRITE_ONCE(prtd->flame_wait_token, 0);
++		WRITE_ONCE(prtd->flame_transport_error, true);
++		snd_pcm_stop(substream, SNDRV_PCM_STATE_XRUN);
++		return;
++	}
++	if (queued < runtime->period_size)
++		return; /* await real later publication, no WRITE submitted */
++
++	/* Consume this real eligibility once before entering transport.
++	 * The independent completion worker may wake early but must acquire
++	 * the same stream lock. No partial period ever advances the pointer. */
++	WRITE_ONCE(prtd->flame_wait_token, 0);
++	q6asm_pcm_write_period(prtd);
++	if (READ_ONCE(prtd->flame_transport_error) &&
++	    READ_ONCE(prtd->state) == Q6ASM_STREAM_RUNNING)
++		snd_pcm_stop(substream, SNDRV_PCM_STATE_XRUN);
++}
++
++static void flame_pcm_allow_period(struct q6asm_dai_rtd *prtd,
++				   u32 opcode, u32 token)
++{
++	prtd->flame_wait_opcode = opcode;
++	WRITE_ONCE(prtd->flame_wait_token, token);
++	flame_pcm_try_period(prtd);
++}
++
+ static void flame_pcm_deliver(struct q6asm_dai_rtd *prtd, u32 opcode, u32 token)
+ {
+ 	struct snd_pcm_substream *substream = prtd->substream;
+@@ -243,7 +322,8 @@
+ 
+ 	snd_pcm_stream_lock_irqsave(substream, flags);
+ 	o = READ_ONCE(prtd->flame_owner);
+-	if (!o || READ_ONCE(prtd->flame_quarantined) ||
++	if (!o || !snd_pcm_running(substream) ||
++	    READ_ONCE(prtd->flame_quarantined) ||
+ 	    READ_ONCE(prtd->flame_retiring) ||
+ 	    READ_ONCE(prtd->state) != Q6ASM_STREAM_RUNNING ||
+ 	    !flame_audio_owner_gate_allows_pcm(o, substream) ||
+@@ -252,7 +332,7 @@
+ 	if (opcode == ASM_CLIENT_EVENT_CMD_RUN_DONE) {
+ 		pr_info("Flame normal ASM RUN ACK fe=%d session=%u\n",
+ 			prtd->flame_fedai, prtd->session_id);
+-		q6asm_pcm_write_period(prtd);
++		flame_pcm_allow_period(prtd, opcode, token);
+ 	} else if (opcode == ASM_CLIENT_EVENT_DATA_WRITE_DONE) {
+ 		WRITE_ONCE(prtd->pcm_irq_pos,
+ 			   (READ_ONCE(prtd->pcm_irq_pos) + prtd->pcm_count) %
+@@ -264,7 +344,7 @@
+ 		}
+ 		snd_pcm_period_elapsed_under_stream_lock(substream);
+ 		if (READ_ONCE(prtd->state) == Q6ASM_STREAM_RUNNING)
+-			q6asm_pcm_write_period(prtd);
++			flame_pcm_allow_period(prtd, opcode, token);
+ 	}
+ out:
+ 	snd_pcm_stream_unlock_irqrestore(substream, flags);
+@@ -457,6 +537,8 @@
+ 	WRITE_ONCE(prtd->state, Q6ASM_STREAM_STOPPED);
+ 	q6asm_flame_normal_freeze(prtd->audio_client);
+ 	q6asm_pcm_disable_events(prtd);
++	WRITE_ONCE(prtd->flame_wait_token, 0);
++	flame_pcm_clear_copy(prtd);
+ 	mutex_lock(o->lock);
+ 	if (prtd->flame_quarantined) {
+ 		ret = -ESTALE;
+@@ -559,6 +641,12 @@
+ 	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
+ 	WRITE_ONCE(prtd->pcm_irq_pos, 0);
+ 	prtd->flame_first_period = false;
++	WRITE_ONCE(prtd->flame_wait_token, 0);
++	flame_pcm_clear_copy(prtd);
++	if (runtime->access != SNDRV_PCM_ACCESS_RW_INTERLEAVED) {
++		ret = -EOPNOTSUPP;
++		goto put_owner;
++	}
+ 	if (!flame_pcm_buffer_valid(substream, prtd, pdata)) {
+ 		ret = -ERANGE;
+ 		goto put_owner;
+@@ -887,6 +975,8 @@
+ 		   cmd == SNDRV_PCM_TRIGGER_SUSPEND || cmd == SNDRV_PCM_TRIGGER_PAUSE_PUSH)) {
+ 		/* Suppress ordinary writes before EOS/PAUSE withdraws RUN. */
+ 		WRITE_ONCE(prtd->state, Q6ASM_STREAM_STOPPED);
++		WRITE_ONCE(prtd->flame_wait_token, 0);
++		flame_pcm_clear_copy(prtd);
+ 	}
+ #endif
+ 	switch (cmd) {
+@@ -990,16 +1080,6 @@
+ 		runtime->hw = q6asm_dai_hardware_playback;
+ 	else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+ 		runtime->hw = q6asm_dai_hardware_capture;
+-#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+-	/* AudioFlinger can pause in software or close/prepare this PCM.
+-	 * Do not advertise an unproved hardware pause/resume of in-flight
+-	 * protected periods. Other machines/capture keep their old ABI. */
+-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
+-	    of_machine_is_compatible("google,floral-sm8150") &&
+-	    (stream_id == MSM_FRONTEND_DAI_MULTIMEDIA5 ||
+-	     stream_id == MSM_FRONTEND_DAI_MULTIMEDIA1))
+-		runtime->hw.info &= ~(SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME);
+-#endif
+ 
+ 	/* Ensure that buffer size is a multiple of period size */
+ 	ret = snd_pcm_hw_constraint_integer(runtime,
+@@ -1043,6 +1123,21 @@
+ 	runtime->private_data = prtd;
+ 
+ 	snd_soc_set_runtime_hwparams(substream, &q6asm_dai_hardware_playback);
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	/* Do this AFTER the final whole hw struct assignment. Protected
++	 * ordinary HAL is blocking RW_INTERLEAVED, not mmap, hardware
++	 * pause/resume or rewriting submitted PCM pointers. Other paths
++	 * keep the original capabilities. */
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
++	    (of_machine_is_compatible("google,floral-sm8150") ||
++	     of_machine_is_compatible("google,flame")) &&
++	    (stream_id == MSM_FRONTEND_DAI_MULTIMEDIA5 ||
++	     stream_id == MSM_FRONTEND_DAI_MULTIMEDIA1)) {
++		runtime->hw.info &= ~(SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME |
++				      SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID);
++		runtime->hw.info |= SNDRV_PCM_INFO_NO_REWINDS | SNDRV_PCM_INFO_SYNC_APPLPTR;
++	}
++#endif
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
+ 	    q6asm_flame_mm1_q31(stream_id)) {
+ 		runtime->hw.formats &= ~SNDRV_PCM_FMTBIT_S24_LE;
+@@ -1139,6 +1234,123 @@
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++/* Preserve the exact generic default DMA copy on every other stream.
++ * Protected playback records an actual completed WRITEI copy. ALSA
++ * reacquires its stream lock and performs DEVICE sync before committing
++ * appl_ptr and invoking ack. Copy identity binds that call stack and
++ * exact pointer advance, without treating pointer-only ioctls as data.
++ */
++static int q6asm_dai_copy(struct snd_soc_component *component,
++			  struct snd_pcm_substream *substream, int channel,
++			  unsigned long pos, struct iov_iter *iter, unsigned long bytes)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct q6asm_dai_rtd *prtd = runtime->private_data;
++	void *dst;
++	unsigned long flags;
++	snd_pcm_uframes_t begin, frames, end;
++	u64 seq;
++	int ret;
++
++	if (!runtime->dma_area || !runtime->channels || channel < 0 ||
++	    channel >= runtime->channels)
++		return -EINVAL;
++	if (!prtd || substream->stream != SNDRV_PCM_STREAM_PLAYBACK ||
++	    !READ_ONCE(prtd->flame_ever_protected)) {
++		unsigned long offset = channel * (runtime->dma_bytes / runtime->channels);
++
++		/* Installing a copy callback bypasses ALSA's default dma_area
++		 * check; keep the equivalent valid generic copy and bound it. */
++		if (pos > runtime->dma_bytes - offset ||
++		    bytes > runtime->dma_bytes - offset - pos)
++			return -EINVAL;
++		dst = runtime->dma_area + pos + offset;
++		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
++			return copy_from_iter(dst, bytes, iter) == bytes ? 0 : -EFAULT;
++		return copy_to_iter(dst, bytes, iter) == bytes ? 0 : -EFAULT;
++	}
++	if (!READ_ONCE(prtd->flame_owner) || READ_ONCE(prtd->flame_retiring) ||
++	    runtime->access != SNDRV_PCM_ACCESS_RW_INTERLEAVED || channel ||
++	    !runtime->dma_area || !runtime->buffer_size || !runtime->boundary ||
++	    !bytes || pos > runtime->dma_bytes || bytes > runtime->dma_bytes - pos)
++		return -EINVAL;
++	frames = bytes_to_frames(runtime, bytes);
++	begin = READ_ONCE(runtime->control->appl_ptr);
++	if (!frames || begin >= runtime->boundary ||
++	    frames > runtime->buffer_size - begin % runtime->buffer_size ||
++	    frames_to_bytes(runtime, frames) != bytes ||
++	    frames_to_bytes(runtime, begin % runtime->buffer_size) != pos)
++		return -EINVAL;
++	end = begin + frames;
++	if (end >= runtime->boundary)
++		end -= runtime->boundary;
++
++	spin_lock_irqsave(&prtd->event_lock, flags);
++	if (prtd->flame_copy_pending || prtd->flame_copy_seq == U64_MAX) {
++		spin_unlock_irqrestore(&prtd->event_lock, flags);
++		return -EBUSY;
++	}
++	seq = ++prtd->flame_copy_seq;
++	prtd->flame_copy_pending = true;
++	prtd->flame_copy_ready = false;
++	prtd->flame_copy_task = current;
++	prtd->flame_copy_end = end;
++	spin_unlock_irqrestore(&prtd->event_lock, flags);
++
++	/* No driver spinlock around the real user-memory copy. */
++	dst = runtime->dma_area + pos;
++	ret = copy_from_iter(dst, bytes, iter) == bytes ? 0 : -EFAULT;
++	spin_lock_irqsave(&prtd->event_lock, flags);
++	if (!prtd->flame_copy_pending || prtd->flame_copy_seq != seq ||
++	    prtd->flame_copy_task != current) {
++		ret = -ECANCELED; /* STOP/retire withdrew this copy */
++	} else if (ret || READ_ONCE(prtd->flame_retiring)) {
++		prtd->flame_copy_pending = false;
++		prtd->flame_copy_task = NULL;
++		if (!ret)
++			ret = -ECANCELED;
++	} else {
++		prtd->flame_copy_ready = true;
++	}
++	spin_unlock_irqrestore(&prtd->event_lock, flags);
++	return ret;
++}
++
++/* ALSA invokes ack under the stream lock after updating appl_ptr. Reject
++ * a pointer-only update before any DSP send, allowing ALSA to roll it
++ * back. After a real copy, do not return transport failure here: ALSA
++ * would roll back an accepted prefix even if a DSP send had already
++ * started. Sticky fault + XRUN instead halt this runtime without replay. */
++static int q6asm_dai_ack(struct snd_soc_component *component,
++			struct snd_pcm_substream *substream)
++{
++	struct q6asm_dai_rtd *prtd = substream->runtime->private_data;
++	unsigned long flags;
++	bool copied;
++
++	if (!prtd || substream->stream != SNDRV_PCM_STREAM_PLAYBACK ||
++	    !READ_ONCE(prtd->flame_ever_protected))
++		return 0;
++	spin_lock_irqsave(&prtd->event_lock, flags);
++	copied = prtd->flame_copy_pending && prtd->flame_copy_ready &&
++		 prtd->flame_copy_task == current && !READ_ONCE(prtd->flame_retiring) &&
++		 prtd->flame_copy_end == READ_ONCE(substream->runtime->control->appl_ptr);
++	/* An unexpected advance by the originating task cannot leave an
++	 * old successful marker redeemable by a later pointer-only ioctl. */
++	if (prtd->flame_copy_task == current) {
++		prtd->flame_copy_pending = false;
++		prtd->flame_copy_ready = false;
++		prtd->flame_copy_task = NULL;
++	}
++	spin_unlock_irqrestore(&prtd->event_lock, flags);
++	if (!copied)
++		return -EPROTO;
++	flame_pcm_try_period(prtd);
++	return 0;
++}
++#endif
++
+ static snd_pcm_uframes_t q6asm_dai_pointer(struct snd_soc_component *component,
+ 					   struct snd_pcm_substream *substream)
+ {
+@@ -1972,6 +2184,10 @@
+ 	.prepare		= q6asm_dai_prepare,
+ 	.trigger		= q6asm_dai_trigger,
+ 	.pointer		= q6asm_dai_pointer,
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	.copy			= q6asm_dai_copy,
++	.ack			= q6asm_dai_ack,
++#endif
+ 	.pcm_construct		= q6asm_dai_pcm_new,
+ 	.compress_ops		= &q6asm_dai_compress_ops,
+ 	.dapm_widgets		= q6asm_dapm_widgets,

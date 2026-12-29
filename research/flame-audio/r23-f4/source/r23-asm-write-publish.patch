@@ -1,0 +1,42 @@
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -2365,24 +2365,30 @@
+ 	if (port->dsp_buf >= port->num_periods)
+ 		port->dsp_buf = 0;
+ 
+-	spin_unlock_irqrestore(&ac->lock, flags);
+-	rc = apr_send_pkt(ac->adev, pkt);
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
+ 	if (normal_token) {
+-		spin_lock_irqsave(&ac->lock, flags);
+-		if (ac->write_token != normal_token || !ac->write_pending || !ac->run_live) {
+-			rc = -ESTALE;
+-		} else if (rc != pkt_size) {
++		/* apr_send_pkt uses nonblocking rpmsg_trysend. APR RX callbacks
++		 * run on a separate worker; none run inline under svc.lock.
++		 * Publish the verified send result under the same lock that
++		 * guards WRITE_DONE, so the first real completion cannot see
++		 * a window between a successful submit and write_queued.
++		 */
++		rc = apr_send_pkt(ac->adev, pkt);
++		if (rc == pkt_size) {
++			ac->write_queued = true;
++		} else {
+ 			ac->write_pending = false;
+ 			ac->run_live = false;
+ 			ac->run_failed = true;
+ 			rc = rc < 0 ? rc : -EPROTO;
+-		} else {
+-			ac->write_queued = true;
+ 		}
+ 		spin_unlock_irqrestore(&ac->lock, flags);
+-	}
++	} else
+ #endif
++	{
++		spin_unlock_irqrestore(&ac->lock, flags);
++		rc = apr_send_pkt(ac->adev, pkt);
++	}
+ 	if (rc == pkt_size)
+ 		rc = 0;
+ 

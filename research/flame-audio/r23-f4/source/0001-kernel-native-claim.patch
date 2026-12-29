@@ -1,0 +1,210 @@
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-owner.c b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+index fb7452f..2e92938 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -48,15 +48,17 @@
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+ /* The stock service attempts CORE calibration while Android is still
+  * booting. A real remote mapped experiment is not a boot prerequisite.
+- * Never allow an automatic probe, timeout or command-line option to arm
+- * this path. The operator must first establish the stable desktop and
+- * original read-only persist source, then explicitly reinitialize the
+- * normal HAL. Arm grants no calibration, ACK, owner or playback proof.
++ * A timeout or boot command line cannot arm this path. Ordinary admission
++ * instead comes from the authenticated native HAL in its own mount namespace
++ * after the original read-only source is online and the same postboot floor
++ * elapsed. The manual arm remains a control comparison only. Neither form
++ * grants calibration, ACK, owner or playback proof.
+  */
+ enum flame_normal_init_state {
+ 	FLAME_NORMAL_UNARMED,
+ 	FLAME_NORMAL_ARMED,
+ 	FLAME_NORMAL_CONSUMED,
++	FLAME_NORMAL_NATIVE_CLAIM,
+ };
+ static atomic_t flame_normal_init = ATOMIC_INIT(FLAME_NORMAL_UNARMED);
+ 
+@@ -86,7 +88,8 @@ static int flame_normal_init_get(char *buf, const struct kernel_param *kp)
+ 
+ 	return scnprintf(buf, PAGE_SIZE, "%s\n",
+ 			 state == FLAME_NORMAL_UNARMED ? "unarmed" :
+-			 state == FLAME_NORMAL_ARMED ? "armed" : "consumed");
++			 state == FLAME_NORMAL_ARMED ? "armed" :
++			 state == FLAME_NORMAL_NATIVE_CLAIM ? "native-claimed" : "consumed");
+ }
+ static const struct kernel_param_ops flame_normal_init_ops = {
+ 	.set = flame_normal_init_set,
+@@ -97,7 +100,27 @@ MODULE_PARM_DESC(normal_init, "Explicit one-shot postboot normal HAL initializat
+ 
+ static bool flame_normal_init_armed(void)
+ {
+-	return atomic_read(&flame_normal_init) == FLAME_NORMAL_ARMED;
++	int state = atomic_read(&flame_normal_init);
++
++	return state == FLAME_NORMAL_ARMED || state == FLAME_NORMAL_NATIVE_CLAIM;
++}
++
++/* A native claim is never transferable to a different HAL instance or APR
++ * binding. Historical manual mode remains unchanged for control comparisons.
++ * Type39 owner, genuine persist and all remote/hardware proof remain mandatory.
++ */
++static bool flame_native_claim_matches_locked(struct flame_audio_owner *o,
++					      u64 binding_epoch)
++{
++	int state = atomic_read(&flame_normal_init);
++
++	lockdep_assert_held(o->lock);
++	if (state == FLAME_NORMAL_ARMED)
++		return true;
++	return state == FLAME_NORMAL_NATIVE_CLAIM &&
++	       o->native_claim_tgid == task_tgid(current) &&
++	       o->native_claim_cred == current_cred() &&
++	       o->native_claim_epoch == binding_epoch;
+ }
+ 
+ static int flame_normal_init_consume(void)
+@@ -105,8 +128,10 @@ static int flame_normal_init_consume(void)
+ 	/* Irreversible for this boot even if the following real arm/send
+ 	 * fails. No guessed cleanup, second MAP or replay is allowed.
+ 	 */
+-	if (atomic_cmpxchg(&flame_normal_init, FLAME_NORMAL_ARMED,
+-			   FLAME_NORMAL_CONSUMED) != FLAME_NORMAL_ARMED)
++	int old = atomic_read(&flame_normal_init);
++
++	if ((old != FLAME_NORMAL_ARMED && old != FLAME_NORMAL_NATIVE_CLAIM) ||
++	    atomic_cmpxchg(&flame_normal_init, old, FLAME_NORMAL_CONSUMED) != old)
+ 		return -EALREADY;
+ 	pr_info("Flame normal HAL postboot attempt consumed\n");
+ 	return 0;
+@@ -430,6 +455,11 @@ static void flame_owner_kref_release(struct kref *ref)
+ 		return;
+ 	if (o->binding_put)
+ 		o->binding_put(o->binding_ref);
++	#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	if (o->native_claim_cred)
++		put_cred(o->native_claim_cred);
++	put_pid(o->native_claim_tgid);
++#endif
+ 	flame_audio_provider_pair_put(o->pair);
+ 	kfree(o);
+ }
+@@ -706,6 +736,12 @@ static int flame_owner_open(void *ctx, const struct cred *cred, u64 epoch, void
+ 	ret = flame_owner_view_locked(o, NULL, &v);
+ 	if (ret)
+ 		goto out;
++	#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	if (!flame_native_claim_matches_locked(o, v.binding_epoch)) {
++		ret = -ESTALE;
++		goto out;
++	}
++#endif
+ 	s = kzalloc(sizeof(*s), GFP_KERNEL);
+ 	if (!s) {
+ 		ret = -ENOMEM;
+@@ -983,7 +1019,8 @@ static int flame_owner_set_global(void *ctx, void *session, const struct flame_a
+ 	ret = flame_owner_view_locked(o, s, &v);
+ 	if (ret)
+ 		goto out;
+-	if (!flame_owner_same_hal_locked(o, s)) {
++	if (!flame_owner_same_hal_locked(o, s) ||
++	    !flame_native_claim_matches_locked(o, v.binding_epoch)) {
+ 		ret = -EACCES;
+ 		goto out;
+ 	}
+@@ -2390,6 +2427,66 @@ out:
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++/* GET is local only; PUT claims at most once and never issues a DSP command.
++ * Both execute as the calling HAL, not a boot script or privileged proxy.
++ */
++static int flame_native_claim(struct snd_kcontrol *k,
++			      struct snd_ctl_elem_value *u, bool commit)
++{
++	struct flame_audio_owner *o = snd_kcontrol_chip(k);
++	struct flame_audio_provider_view v;
++	int ret;
++
++	if (!o || !o->lock || !current->mm || system_state != SYSTEM_RUNNING ||
++	    flame_audio_cal_normal_cred(current_cred()))
++		return -EACCES;
++	if (commit && u->value.integer.value[0] != 1)
++		return -EINVAL;
++	if (!commit)
++		u->value.integer.value[0] = 0;
++	/* Preserve the original guarded postboot minimum in GET and PUT. */
++	if (ktime_get_boottime_seconds() < 120)
++		return -EAGAIN;
++	if (atomic_read(&flame_normal_init) != FLAME_NORMAL_UNARMED)
++		return -EALREADY;
++	ret = flame_cirrus_persist_preflight_normal();
++	if (ret)
++		return ret;
++	mutex_lock(o->lock);
++	ret = flame_owner_ready_locked(o);
++	if (!ret)
++		ret = flame_owner_view_locked(o, NULL, &v);
++	if (!ret && (!v.binding_epoch || o->session || o->output_fault || o->amp_fault))
++		ret = -EBUSY;
++	if (!ret && commit) {
++		if (atomic_cmpxchg(&flame_normal_init, FLAME_NORMAL_UNARMED,
++				   FLAME_NORMAL_NATIVE_CLAIM) != FLAME_NORMAL_UNARMED)
++			ret = -EALREADY;
++		else {
++			o->native_claim_tgid = get_pid(task_tgid(current));
++			o->native_claim_cred = get_cred(current_cred());
++			o->native_claim_epoch = v.binding_epoch;
++			/* publication under o->lock pairs with open and SET */
++			dev_info(o->card->dev, "Flame native calibration claimed; no remote send\n");
++			ret = 1; /* ALSA control changed */
++		}
++	} else if (!ret) {
++		u->value.integer.value[0] = 1;
++	}
++	mutex_unlock(o->lock);
++	return ret;
++}
++static int flame_native_claim_get(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
++{
++	return flame_native_claim(k, u, false);
++}
++static int flame_native_claim_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
++{
++	return flame_native_claim(k, u, true);
++}
++#endif
++
+ static void flame_sp_ctl_free(struct snd_kcontrol *k)
+ {
+ 	flame_audio_owner_put(snd_kcontrol_chip(k));
+@@ -2397,6 +2494,13 @@ static void flame_sp_ctl_free(struct snd_kcontrol *k)
+ #define FLAME_SP_CONTROL(n, id) { .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = n, \
+ 	.info = flame_sp_info, .get = flame_sp_get, .put = flame_sp_put, .private_value = id }
+ static const struct snd_kcontrol_new flame_sp_controls[] = {
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++	  .name = "Flame Native Calibration Claim",
++	  .access = SNDRV_CTL_ELEM_ACCESS_READWRITE | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++	  .info = snd_ctl_boolean_mono_info,
++	  .get = flame_native_claim_get, .put = flame_native_claim_put },
++#endif
+ 	FLAME_SP_CONTROL("Cirrus SP FBPort", FLAME_SP_PORT),
+ 	FLAME_SP_CONTROL("Cirrus SP", FLAME_SP_ENABLE),
+ 	FLAME_SP_CONTROL("Cirrus SP Load Config", FLAME_SP_LOAD),
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-owner.h b/sound/soc/qcom/qdsp6/flame-audio-owner.h
+index f08ee66..ca5b6b2 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.h
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.h
+@@ -28,6 +28,11 @@ typedef int (*flame_audio_make_playback_case_fn)(void *ctx,
+ 		const struct flame_audio_provider_view *view, u64 session_epoch,
+ 		u64 guard_generation, struct flame_cirrus_rx_case *accepted);
+ struct flame_audio_owner {
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	struct pid *native_claim_tgid;     /* stable, refcounted, never a numeric pid */
++	const struct cred *native_claim_cred;
++	u64 native_claim_epoch;
++#endif
+ 	struct kref refs; /* actual machine/registration/file/session owner */
+ 	struct flame_audio_cal_endpoint endpoint;
+ 	struct flame_audio_provider_pair *pair;

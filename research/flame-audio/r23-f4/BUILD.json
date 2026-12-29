@@ -1,0 +1,47 @@
+{
+  "artifacts": {
+    ".config": {
+      "bytes": 252701,
+      "sha256": "a8edc03c4aba68da574172843fcbf49fb559ca50089d97a1b6723fd86a80d8e5"
+    },
+    "Module.symvers": {
+      "bytes": 1203947,
+      "sha256": "f8e8e1b157e7ad11adf33ab2b04b6fcc7f7d237b735f81efaec7e9210b342ec1"
+    },
+    "arch/arm64/boot/Image": {
+      "bytes": 54368768,
+      "sha256": "070a385a3c5ca9c54d617a0bf3d2fefa2a727c7420cb0cbf3652cc6cce18c258"
+    },
+    "arch/arm64/boot/Image.lz4": {
+      "bytes": 25127644,
+      "sha256": "754d1efcd728158c5afacfa0cae9e7f9a65aea571554c3a52f2fd7834a99d916"
+    },
+    "arch/arm64/boot/dts/qcom/sm8150-google-flame.dtb": {
+      "bytes": 117469,
+      "sha256": "10c423ad1c7b4dbc5514f47d095e3f46168cb394f54bf87a8429542b544153af"
+    },
+    "modules.order": {
+      "bytes": 2661,
+      "sha256": "741af51c785d8d398b79a642178c427e418f791606c733a98c92c38ca6ce7880"
+    },
+    "vmlinux": {
+      "bytes": 279259912,
+      "sha256": "1e28860fc00b979c2937cbdb3cd4885aee29e98d05255abb983a5d870d2fc0c6"
+    }
+  },
+  "deployed": false,
+  "disk_images_rebuilt": false,
+  "embedded_config_exact": true,
+  "exitcode": 0,
+  "manifest_sha256": "e88cf2b44cda58cfff30b0769f4101ca0fd328572ba05f16561d174ad863bf4a",
+  "module_count": 97,
+  "name": "internal-full-Kbuild-only",
+  "release": "6.18.39-4k-g3dd93d5f1d92-dirty",
+  "retained_ramdisk_ko_crc_result": [
+    "Stock known-good read-only source: 8 boot modules; CRC records total=420, unique=288; no device/packing.",
+    "PASS all original module+symbol CRC pairs match exact candidate Module.symvers"
+  ],
+  "sound_verified": false,
+  "source_hunk_count": 10,
+  "warnings": []
+}

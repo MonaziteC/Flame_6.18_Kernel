@@ -1,0 +1,152 @@
+diff -urN a/sound/soc/codecs/cs35l36.c b/sound/soc/codecs/cs35l36.c
+--- a/sound/soc/codecs/cs35l36.c	2026-12-29 03:57:54.388986931 -0800
++++ b/sound/soc/codecs/cs35l36.c	2026-12-29 03:58:39.738771460 -0800
+@@ -2092,6 +2092,9 @@
+ 	if (!ret)
+ 		ret = cs35l36_flame_expect_locked(c, CS35L36_ASP_RX1_SEL,
+ 						 CS35L36_PCM_RX_SEL_MASK, CS35L36_PCM_RX_SEL_PCM);
++	if (!ret)
++		ret = cs35l36_flame_expect_locked(c, CS35L36_ASP_RX_TX_EN,
++						 BIT(16), BIT(16));
+ 
+ 	if (!ret)
+ 		ret = cs35l36_flame_expect_locked(c, CS35L36_AMP_OUT_MUTE, CS35L36_AMP_MUTE_MASK, 0);
+@@ -2127,6 +2130,11 @@
+ 		ret = cs35l36_flame_expect_locked(b, CS35L36_ASP_FRAME_CTRL,
+ 						 CS35L36_ASP_RX_WIDTH_MASK,
+ 						 CS35L36_ASP_WIDTH_32 << CS35L36_ASP_RX_WIDTH_SHIFT);
++	/* SDIN is a real DAPM-owned register bit. Never enable it here. */
++	if (!ret && stereo)
++		ret = cs35l36_flame_expect_locked(t, CS35L36_ASP_RX_TX_EN, BIT(16), BIT(16));
++	if (!ret)
++		ret = cs35l36_flame_expect_locked(b, CS35L36_ASP_RX_TX_EN, BIT(16), BIT(16));
+ 	if (!ret && stereo)
+ 		ret = cs35l36_flame_power_muted_locked(t);
+ 	if (!ret)
+@@ -2389,7 +2397,8 @@
+ 		return -ESTALE;
+ 	if (!g->requested_bottom && !g->requested_top)
+ 		return 0; /* later genuine widget event must finish the same checks */
+-	if (!from_dapm)
++	/* The FE graph snapshot caller may pass the freshly checked ID/epoch. */
++	if (!from_dapm && !gen)
+ 		ad = g->check_locked(g->ctx, &gen);
+ 	if (ad < 0)
+ 		return ad;
+@@ -2412,21 +2421,85 @@
+ 	return cs35l36_flame_open_protected_locked(g, ad);
+ }
+ 
++/* Read the exact component's real virtual Main AMP DAPM widget. The
++ * protected codec has no direct amp register power widget. No cached
++ * request, forced widget, userspace flag or name-only match is authority.
++ * Called from FE commit only with the card's DPCM and DAPM locks held. */
++static int cs35l36_flame_amp_widget_state(struct cs35l36_flame_dapm_gate *g,
++		struct snd_soc_component *component, bool *powered)
++{
++	struct snd_soc_dapm_widget *w;
++	unsigned int count = 0;
++
++	snd_soc_dapm_mutex_assert_held(g->card);
++	*powered = false;
++	for_each_card_widgets(g->card, w) {
++		if (w->dapm != snd_soc_component_get_dapm(component) ||
++		    w->event != cs35l36_main_amp_event ||
++		    w->id != snd_soc_dapm_out_drv || w->reg != SND_SOC_NOPM)
++			continue;
++		if (++count != 1 || w->force)
++			return -EXDEV;
++		*powered = w->power;
++	}
++	return count == 1 ? 0 : -ENODEV;
++}
++
+ int cs35l36_flame_dapm_gate_media_locked(struct cs35l36_flame_dapm_gate *g)
+ {
+-	int ret;
++	bool top = false, bottom = false;
++	u64 gen = 0;
++	int ad, md, ret;
+ 
+ 	if (!g)
+ 		return -ENODEV;
+ 	lockdep_assert_held(g->owner_lock);
+-	/* A later DAPM event can still present its own real intent. */
+-	if (!g->request_acdb && !g->dead)
+-		return 0;
+-	ret = cs35l36_flame_try_pending_locked(g, false, 0, 0);
+-	if (ret) {
+-		g->rejected_generation = g->request_generation;
+-		cs35l36_flame_dapm_gate_revoke_locked(g);
++	snd_soc_dpcm_mutex_assert_held(g->card);
++	snd_soc_dapm_mutex_assert_held(g->card);
++	if (g->dead)
++		return -ESTALE;
++
++	/* BE prepare runs before this FE callback. DAPM may already be
++	 * powered from the same PCM reprepare or canceled delayed PMD.
++	 * Retire always cleared previous authorization and closed the amps.
++	 * Reconstruct current intent only from its real locked widget state
++	 * and freshly checked group/health, never from pre-retire flags. */
++	ad = g->check_locked(g->ctx, &gen);
++	if (ad < 0) {
++		ret = ad;
++		goto reject;
++	}
++	if (!gen || gen == g->rejected_generation || (ad != 513 && ad != 514) ||
++	    (g->request_acdb && (g->request_acdb != ad || g->request_generation != gen))) {
++		ret = -ESTALE;
++		goto reject;
+ 	}
++	ret = cs35l36_flame_amp_widget_state(g, g->top, &top);
++	if (!ret)
++		ret = cs35l36_flame_amp_widget_state(g, g->bottom, &bottom);
++	if (ret)
++		goto reject;
++	if (!bottom || top != (ad == 513)) {
++		ret = -EXDEV;
++		goto reject;
++	}
++	md = g->media_locked(g->ctx, gen);
++	if (md != ad) {
++		ret = md < 0 ? md : -EXDEV;
++		goto reject;
++	}
++	g->requested_top = top;
++	g->requested_bottom = bottom;
++	g->request_generation = gen;
++	g->request_acdb = ad;
++	ret = cs35l36_flame_try_pending_locked(g, false, ad, gen);
++	if (!ret && g->active_acdb == ad)
++		return 0;
++	if (!ret)
++		ret = -EIO;
++reject:
++	g->rejected_generation = gen ?: g->request_generation;
++	cs35l36_flame_dapm_gate_revoke_locked(g);
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(cs35l36_flame_dapm_gate_media_locked);
+diff -urN a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c	2026-12-29 03:57:54.382452281 -0800
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c	2026-12-29 03:58:39.738963641 -0800
+@@ -523,7 +523,18 @@
+ 	}
+ 	if (!ret) {
+ 		stage = "gate_commit";
+-		ret = flame_machine_media_gate_commit_locked(o, substream);
++		/* DPCM already owns card PCM serialization. Match real DAPM
++		 * callback lock order (DAPM -> owner), never owner -> DAPM.
++		 * Another actor may revoke our ticket while we change locks:
++		 * revalidate it before querying actual current widget state. */
++		snd_soc_dpcm_mutex_assert_held(rtd->card);
++		mutex_unlock(o->lock);
++		snd_soc_dapm_mutex_lock(rtd->card);
++		mutex_lock(o->lock);
++		ret = flame_audio_owner_pcm_profile_check_locked(o, rtd->card, fe, p, &ticket);
++		if (!ret)
++			ret = flame_machine_media_gate_commit_locked(o, substream);
++		snd_soc_dapm_mutex_unlock(rtd->card);
+ 	}
+ 	if (ret)
+ 		goto retain;

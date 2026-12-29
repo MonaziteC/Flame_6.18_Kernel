@@ -1,0 +1,189 @@
+diff --git a/sound/soc/codecs/cs35l36.c b/sound/soc/codecs/cs35l36.c
+--- a/sound/soc/codecs/cs35l36.c
++++ b/sound/soc/codecs/cs35l36.c
+@@ -2354,6 +2354,82 @@
+ }
+ EXPORT_SYMBOL_GPL(cs35l36_flame_dapm_gate_revoke_locked);
+ 
++/* Standby observation is distinct from active safety closure. Verify actual
++ * current zero input, mute, all power-off bits, zero gain, and fault masks
++ * directly from each physical I2C codec. A failed read or mismatch is not
++ * evidence of retirement. This path must not repair or alter the observed
++ * state; the normal STOP/IRQ/owner paths still perform their real closure.
++ */
++static int cs35l36_flame_observe_closed_locked(struct cs35l36_private *c)
++{
++	unsigned int m1, m3, s1, s3;
++	int ret;
++
++	lockdep_assert_held(&c->flame_gate_lock);
++	if (!c->flame_component_live)
++		return -ENODEV;
++	if (c->flame_gate_fault || c->testkey_lock_fault)
++		return -EIO;
++	ret = cs35l36_flame_expect_locked(c, CS35L36_ASP_RX1_SEL,
++					 CS35L36_PCM_RX_SEL_MASK, CS35L36_PCM_RX_SEL_ZERO);
++	if (!ret)
++		ret = cs35l36_flame_expect_locked(c, CS35L36_AMP_OUT_MUTE,
++						 CS35L36_AMP_MUTE_MASK, CS35L36_AMP_MUTE_MASK);
++	if (!ret)
++		ret = cs35l36_flame_expect_locked(c, CS35L36_PWR_CTRL2, BIT(0), 0);
++	if (!ret)
++		ret = cs35l36_flame_expect_locked(c, CS35L36_PWR_CTRL1,
++						 CS35L36_GLOBAL_EN_MASK, 0);
++	if (!ret)
++		ret = cs35l36_flame_expect_locked(c, CS35L36_AMP_GAIN_CTRL,
++						 FLAME_SAFE_GAIN_MASK, 0);
++	if (!ret)
++		ret = regmap_read_bypassed(c->regmap, CS35L36_INT1_MASK, &m1);
++	if (!ret)
++		ret = regmap_read_bypassed(c->regmap, CS35L36_INT3_MASK, &m3);
++	if (!ret)
++		ret = regmap_read_bypassed(c->regmap, CS35L36_INT1_STATUS, &s1);
++	if (!ret)
++		ret = regmap_read_bypassed(c->regmap, CS35L36_INT3_STATUS, &s3);
++	if (!ret && ((m1 & FLAME_AMP_FAULT1 & ~CS35L36_INT1_MASK_DEFAULT) ||
++		     (m3 & FLAME_AMP_FAULT3 & ~CS35L36_INT3_MASK_DEFAULT) ||
++		     (s1 & FLAME_AMP_FAULT1 & ~m1) || (s3 & FLAME_AMP_FAULT3 & ~m3)))
++		ret = -EIO;
++	return ret;
++}
++
++int cs35l36_flame_dapm_gate_observe_closed_locked(struct cs35l36_flame_dapm_gate *g)
++{
++	struct cs35l36_private *t, *b;
++	int ret, peer;
++
++	if (!g)
++		return -EINVAL;
++	lockdep_assert_held(g->owner_lock);
++	if (g->dead || g->requested_top || g->requested_bottom ||
++	    g->request_generation || g->request_acdb || g->active_acdb)
++		return -ESTALE;
++
++	ret = cs35l36_flame_pair(g->card, g->top, g->bottom, &t, &b);
++	if (ret)
++		return ret;
++	if (t != g->t || b != g->b)
++		return -EXDEV;
++	mutex_lock(&t->flame_gate_lock);
++	mutex_lock_nested(&b->flame_gate_lock, SINGLE_DEPTH_NESTING);
++	if (t->flame_dapm_gate != g || b->flame_dapm_gate != g) {
++		ret = -ESTALE;
++	} else {
++		ret = cs35l36_flame_observe_closed_locked(t);
++		peer = cs35l36_flame_observe_closed_locked(b);
++		ret = ret ?: peer;
++	}
++	mutex_unlock(&b->flame_gate_lock);
++	mutex_unlock(&t->flame_gate_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(cs35l36_flame_dapm_gate_observe_closed_locked);
++
+ void cs35l36_flame_dapm_gate_unbind_locked(struct cs35l36_flame_dapm_gate **slot)
+ {
+ 	struct cs35l36_flame_dapm_gate *g;
+diff --git a/include/sound/cs35l36-flame-gate.h b/include/sound/cs35l36-flame-gate.h
+--- a/include/sound/cs35l36-flame-gate.h
++++ b/include/sound/cs35l36-flame-gate.h
+@@ -51,5 +51,8 @@
+ int cs35l36_flame_dapm_gate_media_locked(struct cs35l36_flame_dapm_gate *g);
+ int cs35l36_flame_dapm_gate_health_locked(struct cs35l36_flame_dapm_gate *g);
+ int cs35l36_flame_dapm_gate_revoke_locked(struct cs35l36_flame_dapm_gate *g);
++/* Observe the already-revoked physical gate only. No writes, owner
++ * publication, fault clearing, new activation or teardown retry. */
++int cs35l36_flame_dapm_gate_observe_closed_locked(struct cs35l36_flame_dapm_gate *g);
+ void cs35l36_flame_dapm_gate_unbind_locked(struct cs35l36_flame_dapm_gate **slot);
+ #endif
+diff --git a/sound/soc/qcom/flame-machine-binder.c b/sound/soc/qcom/flame-machine-binder.c
+--- a/sound/soc/qcom/flame-machine-binder.c
++++ b/sound/soc/qcom/flame-machine-binder.c
+@@ -520,11 +520,9 @@
+ 	return 0;
+ }
+ 
+-static int flame_normal_gate_ready(void *ctx,
+-				   const struct flame_audio_provider_view *view)
++static int flame_normal_gate_identity(const struct flame_machine_normal_gate *g,
++				      const struct flame_audio_provider_view *view)
+ {
+-	struct flame_machine_normal_gate *g = ctx;
+-
+ 	if (!g || !view || !g->acquired || g->disconnected ||
+ 	    !g->card || g->card->dev != g->dev ||
+ 	    !device_is_registered(g->dev) ||
+@@ -532,6 +530,17 @@
+ 	    g->view.afe_dai_dev != view->afe_dai_dev ||
+ 	    g->view.binding_epoch != view->binding_epoch)
+ 		return -ESTALE;
++	return 0;
++}
++
++static int flame_normal_gate_ready(void *ctx,
++				   const struct flame_audio_provider_view *view)
++{
++	struct flame_machine_normal_gate *g = ctx;
++	int ret = flame_normal_gate_identity(g, view);
++
++	if (ret)
++		return ret;
+ 	if (g->bound)
+ 		return cs35l36_flame_output_preflight(g->card, g->top, g->bottom);
+ 	return 0;
+@@ -591,6 +600,47 @@
+ 	.put = flame_normal_gate_put,
+ };
+ 
++/* A readback of a completed normal retirement must not call the regular
++ * ready/close callbacks: those paths intentionally perform safety closure on
++ * a fault and would repair an unexpected real hardware state before reporting
++ * it. Use the exact retained normal-provider identity and observe the already
++ * revoked gate instead. The real STOP/IRQ/revoke paths remain unchanged.
++ */
++static int flame_machine_observe_muted_locked(void *ctx, u64 generation)
++{
++	struct flame_audio_owner *o = ctx;
++	struct flame_machine_binding *b = o ? o->binding_ref : NULL;
++	struct flame_machine_normal_gate *g;
++	struct flame_audio_provider_view view;
++	int ret;
++
++	if (!b || !b->lock || !generation)
++		return -ESTALE;
++	lockdep_assert_held(b->lock);
++	if (!b->normal_providers || b->gate_ops != &flame_normal_gate_ops ||
++	    !b->gate_held || !b->gate_bound || b->owner != o ||
++	    !b->card_registered || !b->card || !b->top || !b->bottom ||
++	    !b->dapm_gate || b->machine.guard_generation != generation ||
++	    b->machine.epoch_bound || !b->machine.normal_retire_complete ||
++	    b->machine.normal_retire_pending ||
++	    b->machine.normal_retire_generation != generation)
++		return -ESTALE;
++	ret = flame_audio_provider_pair_view_locked(b->pair, &view);
++	if (ret)
++		return ret;
++	if (b->machine.core != view.core || b->machine.afe != view.afe)
++		return -ESTALE;
++
++	g = b->gate_ctx;
++	ret = flame_normal_gate_identity(g, &view);
++	if (ret)
++		return ret;
++	if (!g->bound || g->card != b->card ||
++	    g->top != b->top || g->bottom != b->bottom)
++		return -ESTALE;
++	return cs35l36_flame_dapm_gate_observe_closed_locked(b->dapm_gate);
++}
++
+ /* Use the same original provider and managed link as the R13 ordinary
+  * calibration path; never reuse the ASM DAI or create a DMA domain. */
+ static int flame_machine_bind_cal_dma(struct flame_machine_binding *b)
+@@ -758,6 +808,7 @@
+ 	b->machine.owner = owner;
+ 	b->machine.close_output_locked = flame_machine_close_locked;
+ 	b->machine.confirm_muted_locked = flame_machine_confirm_muted_locked;
++	b->machine.observe_muted_locked = flame_machine_observe_muted_locked;
+ 	ret = flame_machine_add_hostless(b);
+ 	/* A successful child probe advances deferred_trigger_count even if
+ 	 * a subsequent ASoC operation fails. Report the actual successful

@@ -1,0 +1,262 @@
+{
+  "ack": "3dd93d5f1d922d5aa97103f2322c46b724c62e17",
+  "r22g-source-count": 108,
+  "simultaneous-upstream-r22h": "3e70a2d3d610a2bf96a783bd49acbcd9e0306ba0",
+  "kernel-ordered-patches": [
+    [
+      "r22g-to-r22h.patch",
+      "061a7991f979c74a89bf12e26a88e54d0be74942d6cfb69dbd18cb74b3139c78"
+    ],
+    [
+      "0001-kernel-native-claim.patch",
+      "3e50d8a87923937af045a4d995a315fa71b29968181cce9364bb13442fb02180"
+    ],
+    [
+      "r23-asm-write-publish.patch",
+      "00021810c1288813ef7150ee404f8799ac7ba58c7e3d7c248bda4347137c61dc"
+    ],
+    [
+      "r22h-reprepare-verify.patch",
+      "8e286ff0ea0b1fdbfed06b872a383a03cd285c8be9073be149a14084fc2e1769"
+    ],
+    [
+      "r22h-two-stage.patch",
+      "4a3edf13f03f6884c8af21dbf45f370bd051c03a1012390a25265a8f733ed6eb"
+    ],
+    [
+      "r23-asm-retire-pause.patch",
+      "3d4429ef219e7c4da105eb9cf95908eda023a3541094ec8ab50b2140a341f9de"
+    ],
+    [
+      "r23-asm-safe-worker-hwfree-short-stop.patch",
+      "3c0de4e2e522650e87d6d470a91b33a41f78a2dc3acc17314644bb3eb4fe4a4d"
+    ],
+    [
+      "r23-native-clean-standby.patch",
+      "24f496cfe05b78f4f6cc3b77b675d9cadd90d71d085ce073440c5d8c156a8474"
+    ],
+    [
+      "r23-protected-period-wait.patch",
+      "647e2058e750dc0866121cf89925f75786b46ee2a3169695f34bde5e8b52546b"
+    ],
+    [
+      "r23-native-clean-observe.patch",
+      "04cee038421c56ee5b7ad33f0df67042d108bea40b131ce445b8539b116e4c44"
+    ],
+    [
+      "r23-observe-gate.patch",
+      "0675ca8e3a7347e44a12c8c25834a8707a9bd02cf713338586143a6760fd7718"
+    ]
+  ],
+  "kernel-file-hashes-before-r22g-after-candidate": [
+    [
+      "include/sound/cs35l36-flame-gate.h",
+      "a18ea30318497f5a7dad9818055ccde698446f2f1b2bd2743ea0dda78e99623c",
+      "7c9f1d0bf9cef8745b9fa11b44688e170265132632c2a7d1d8a7774788090557"
+    ],
+    [
+      "sound/soc/codecs/cs35l36.c",
+      "7790a20a95d8b2fe2ee66d53993c002c0d4549c371bc0f0f02ba3954f3128531",
+      "9c7c99697c3fc2ab8e5b89a3e39979ade958482a3a6ae7736ac1ea70da80a672"
+    ],
+    [
+      "sound/soc/qcom/flame-machine-binder.c",
+      "9e3669a3faa3736165370057aecbf13924274006b600b6ea5608d76bbf463ff8",
+      "5e12c7ab81860121509945100cdb1d9300d129ffcf12319e5d717ea1aa4354b2"
+    ],
+    [
+      "sound/soc/qcom/flame-vi-machine.c",
+      "6dc0ce86d2e3381075b24548af38bcc7a9559cb6bd459f5f9b1b5b034df5b231",
+      "e32698ae0ae2852fd2fe3923585ffa164ec771589a3cf569ac11d5f9d78d5e94"
+    ],
+    [
+      "sound/soc/qcom/flame-vi-machine.h",
+      "c655a3ce03dac15960a4ba3702af453bc5af470e3d89bb406fe7d410f83feed8",
+      "91927ecb2d4ebbbc89d5b35ff8f8c48f5b8dbdcd0a3e1940b254e5b16c38af0d"
+    ],
+    [
+      "sound/soc/qcom/qdsp6/flame-audio-owner.c",
+      "4435946686a7caa9440511801687fb9b7ede12b46aba7c8c30cd9321086a8103",
+      "95567ff6abd57600d6acb0eace0537f9b6faa61e1d859743c7744e384d5726b8"
+    ],
+    [
+      "sound/soc/qcom/qdsp6/flame-audio-owner.h",
+      "a1ffdbb3c84c1630410ed2de0feb87a518a74c4c6362e2f07e05860d875b0e61",
+      "c8e9dbd6e82876c2d6f73c750107f87529490ee593e9d418ab3d772fbc76e707"
+    ],
+    [
+      "sound/soc/qcom/qdsp6/flame-media.h",
+      "07784dcc9919accbc4c5574b4e8439b3067edb144367303ec3260ccc842806b7",
+      "8a0d8db4987d01829c7a7a648076e2fd2c6e42705868885ee352bc456ba8f6f1"
+    ],
+    [
+      "sound/soc/qcom/qdsp6/q6asm-dai.c",
+      "fda351cf139f4ba099266efee165a87cdaf183004106ba16bb60a70a7a8d1681",
+      "d1a8d93f1388a209eb61e3334cf073e4d3df568f5ed1d3e4aefd14e059b2d7f3"
+    ],
+    [
+      "sound/soc/qcom/qdsp6/q6asm.c",
+      "606b7bfda2018f99a67f877e675199f807347d72033108eb2c316dd7ebc89bfb",
+      "177e50bd860e7f0d423da2968ad562ccdc93d6c37cd6bc4d1ffa49c17bacfc5f"
+    ]
+  ],
+  "vendor-stock-source": "3b5e56e51aa715ea3e12e3c9f70952537e763195c298cf47b7d31e369cd9e4dc",
+  "HAL-patches": [
+    [
+      "0002-hal-native-lifecycle.patch",
+      "f33f147286648d68a0a1d3b6f07dde0bc9f65290328082951e8067db2e387d65"
+    ],
+    [
+      "r23-hal-readback-v2.patch",
+      "4026ffc03d570cb588edc717f921512f434f991a1e0d96f101e54a92c84ecb28"
+    ],
+    [
+      "0003-primary-policy-contract.patch",
+      "2b20e1f94604ed8f1b8e1226dad4f75862c2e09d243529bed4f75c68d64a41b2"
+    ],
+    [
+      "r23-f2b-hal.patch",
+      "cd3ca884fd00529719398a1348ad8c347c3a253150ddcab0761b108471941145"
+    ],
+    [
+      "r23-f3-acquired-retire.patch",
+      "6ba1887f40a00c1078ee620c43e00b2526272187e1f3d0f6c19adfb143ce0e38"
+    ]
+  ],
+  "policy-operation": {
+    "audio_policy_configuration.xml": {
+      "old_size": 15299,
+      "old_sha256": "e15fb1fb3714721c7e568f48bec6ddace27f4681cab598ff17607f76eda7bb2c",
+      "size": 15167,
+      "sha256": "1e2886a1bcffa8d481fbd74e29acd31aff665a8818307e79e388ca423163b4e1"
+    },
+    "audio_policy_configuration_a2dp_offload_disabled.xml": {
+      "old_size": 12620,
+      "old_sha256": "f993059d07f052ecb0cd2ef05bf248820ad3477a9f6fbf0f89c221cdaeec32fd",
+      "size": 12502,
+      "sha256": "fbf2c9b9f6008f423d684b7d9476d6b81da00850394549bce0bbd76d527679dd"
+    },
+    "audio_policy_configuration_bluetooth_legacy_hal.xml": {
+      "old_size": 12615,
+      "old_sha256": "eaa1523e43056430266d7ccb730eed1717137a6de9d38471fbc454c5ce48ff2c",
+      "size": 12497,
+      "sha256": "10745dfb6d60b78aed71b953ef02dba9262612dac9dd668e3d538e216e4f8933"
+    }
+  },
+  "vendor-source-only": [
+    [
+      "flame_audio_persist_check.c",
+      "04cdf4022430a8e4897a2c5823d41a2bc4d3469a2b67cff00900b2f12748200d"
+    ],
+    [
+      "init.flame-audio-persist.rc",
+      "74e5008c2248296d18f27d91ae5755b0869e7408c530aeff3cedb5b1e932c694"
+    ],
+    [
+      "file_contexts",
+      "f479e0f37813a49b8b8a5d3af1b4ba544ef890e90e7fdcf27b8745b95c771389"
+    ],
+    [
+      "property_contexts",
+      "54f7b5269351b2f45c36bed7fb3b5012803fc5b38d6a01ad484d7c6cfbf486c8"
+    ],
+    [
+      "vendor.cil",
+      "c591e95daf958cc42499c1e725e105a3000f5df7346f7fd9315eb3519cef9064"
+    ],
+    [
+      "prepare-single-primary.py",
+      "b5bb25d7eef465eefc03885947e81231a19daed301908239a308ec87b4f74c63"
+    ]
+  ],
+  "unchanged-config": "a8edc03c4aba68da574172843fcbf49fb559ca50089d97a1b6723fd86a80d8e5",
+  "unchanged-device-tree": "10c423ad1c7b4dbc5514f47d095e3f46168cb394f54bf87a8429542b544153af",
+  "vendor-immutable-input-contexts": [
+    [
+      "vendor_sepolicy.cil",
+      "4b9fac3cfac5d330bd211f2b4fdfd93399fb1a782eea886e3575cbfcce142039"
+    ],
+    [
+      "vendor_property_contexts",
+      "d6d845ff4b0d674ce46ee61055a7cdc1a4f4bb8e478f615c3ee4e9227a22fed8"
+    ],
+    [
+      "vendor_file_contexts",
+      "7413ad8f9bce101c12d28dfd05b9d1dc3ad0a054d6174e52ef90b02a5d2d7315"
+    ]
+  ],
+  "source-intentionally-unmodified": [
+    "probe/handoff9.h",
+    "research/flame-diagnostic/prepare.py",
+    "stock remoteproc init",
+    "vendor ALSA XML",
+    "stock HAL rc",
+    "AOD",
+    "USB",
+    "Venus",
+    "Soli",
+    "haptics"
+  ],
+  "next-source-only-HAL-changed": [
+    [
+      "hal/audio_extn/audio_extn.c",
+      "f923e80eca80238b08d3db9767b9b9d9d7cce9a8f0f35f6df97352c02cd6d25c",
+      "d6aa48be68168efeb9ceddf2af07ac4e6587d167a741b18910f2a880c9b9830b"
+    ],
+    [
+      "hal/audio_extn/audio_extn.h",
+      "d69a4f456679be828e7697e348ba375b2e7dc549f85dff6462e94797f4968a72",
+      "aa53dff63d8d2a23eb8ec3a5eef10a97132e84b93062a775fbd03f01972a8878"
+    ],
+    [
+      "hal/audio_extn/flame_native_cirrus_playback.c",
+      "94283e2279fb9ca8eed1046553897664ccb55ea4af9ceac070141f29567ec2a5",
+      "585ceb4849181c010caf2fd13d69e9ac21a3009f70fa87f96fcf5723279ea510"
+    ],
+    [
+      "hal/audio_hw.c",
+      "5d01702d2945236698ab67838f46892bf65982faa85421d5314020970dc8d981",
+      "85a3fef1e5df378c94f4bd99d89b32b31f7254a29307989e2be2e9ee2bd6183c"
+    ],
+    [
+      "hal/audio_hw.h",
+      "58f3594e882dc35676c4eb247c5bfa465ad27284f6dbae7bcd840c1e25ff2679",
+      "9fa404c44760235cc1faf5fe75a29019669e7e9b663b736a20051f4a4c183da5"
+    ],
+    [
+      "hal/flame_native_pcm_submit.h",
+      null,
+      "d36ef57b41e840532a6422d2aa98afaf812ce192a4da6ab99b9b89f02c3b53c4"
+    ],
+    [
+      "hal/flame_native_profile.c",
+      "be5ffe8f9b9f56af80231c61a982c2d6261e8d1dda0138e7547c778268939b27",
+      "4746fa89b4c9a0068cec88c07e2daf0e69e706771d7993c95f1a182971a55c8a"
+    ],
+    [
+      "hal/flame_native_route_readback.h",
+      "28358c3f2568a01098fa1d2ac824ac4ecb2ccdde9a765f4eb55e75bd581b9752",
+      "3029c8f00b18f0bb26ad58bf67bdbe7007b4aaae28df14995a3cc5fab273b520"
+    ]
+  ],
+  "excluded-generated-test-only": [
+    "untracked host-only ELF host-patch-map (C checked)",
+    "untracked host-only ELF host-route-test (C checked)",
+    "audio_hw_rebuild.c (derived actual build file fingerprint in HAL-BUILD-METADATA.json)"
+  ],
+  "parent-freeze-source-sha256": "11024a94881876d1fa1b5a7764fee35a64e30112acd92d7b714086ef352ef0de",
+  "previous-joint-review-revision-sha256": "88d1c78573f3793f9237ed3069e8e1d59469f0b8d2c2270ee88e583d0858c253",
+  "previous-joint-review-revision-plan-sha256": "459b4a740fe24974c184df8e45c97e6d492ed200fe3fb99308064a795fa2b8f0",
+  "matched-HAL-ELF-build-metadata": "31f25afc6e688fc34c4e5597b168f716020d1f45282bb6990fb6924ac346d90a",
+  "no-kernel-delta-from-F1": false,
+  "source-only-replay-verified": true,
+  "current-review-revision": "F4 / kernel-standby-observation-only",
+  "additional-targets-from-F3": [
+    "include/sound/cs35l36-flame-gate.h",
+    "sound/soc/codecs/cs35l36.c",
+    "sound/soc/qcom/flame-machine-binder.c",
+    "sound/soc/qcom/flame-vi-machine.c",
+    "sound/soc/qcom/flame-vi-machine.h",
+    "sound/soc/qcom/qdsp6/flame-audio-owner.c"
+  ]
+}

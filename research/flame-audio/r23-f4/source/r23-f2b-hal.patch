@@ -1,0 +1,894 @@
+diff --git a/hal/audio_extn/audio_extn.c b/hal/audio_extn/audio_extn.c
+--- a/hal/audio_extn/audio_extn.c
++++ b/hal/audio_extn/audio_extn.c
+@@ -1807,6 +1807,7 @@
+ 
+ typedef void (*spkr_prot_stop_processing_t)(snd_device_t);
+ static spkr_prot_stop_processing_t spkr_prot_stop_processing;
++static int (*spkr_prot_stop_processing_checked)(snd_device_t);
+ 
+ typedef bool (*spkr_prot_is_enabled_t)();
+ static spkr_prot_is_enabled_t spkr_prot_is_enabled;
+@@ -1872,6 +1873,12 @@
+             goto feature_disabled;
+         }
+ 
++        if (native && !(spkr_prot_stop_processing_checked =
++                (int (*)(snd_device_t))dlsym(spkr_prot_lib_handle, "spkr_prot_stop_processing_checked"))) {
++            ALOGE("Flame Native missing checked protected stop ABI");
++            goto feature_disabled;
++        }
++
+         // optional functions, can be NULL
+         spkr_prot_set_parameters = NULL;
+         fbsp_set_parameters = NULL;
+@@ -1906,6 +1913,7 @@
+     spkr_prot_deinit = NULL;
+     spkr_prot_start_processing = NULL;
+     spkr_prot_stop_processing = NULL;
++    spkr_prot_stop_processing_checked = NULL;
+     spkr_prot_is_enabled = NULL;
+     spkr_prot_calib_cancel = NULL;
+     spkr_prot_set_parameters = NULL;
+@@ -1981,6 +1989,12 @@
+         spkr_prot_stop_processing(snd_device);
+ 
+     return;
++}
++
++int audio_extn_flame_spkr_prot_stop_processing(snd_device_t snd_device)
++{
++    return spkr_prot_stop_processing_checked ?
++        spkr_prot_stop_processing_checked(snd_device) : -ENODEV;
+ }
+ 
+ bool audio_extn_spkr_prot_is_enabled()
+diff --git a/hal/audio_extn/audio_extn.h b/hal/audio_extn/audio_extn.h
+--- a/hal/audio_extn/audio_extn.h
++++ b/hal/audio_extn/audio_extn.h
+@@ -512,6 +512,7 @@
+ int audio_extn_spkr_prot_deinit();
+ int audio_extn_spkr_prot_start_processing(snd_device_t snd_device);
+ void audio_extn_spkr_prot_stop_processing(snd_device_t snd_device);
++int audio_extn_flame_spkr_prot_stop_processing(snd_device_t snd_device);
+ bool audio_extn_spkr_prot_is_enabled();
+ void audio_extn_spkr_prot_calib_cancel(void *adev);
+ void audio_extn_spkr_prot_set_parameters(struct str_parms *parms,
+diff --git a/hal/audio_extn/flame_native_cirrus_playback.c b/hal/audio_extn/flame_native_cirrus_playback.c
+--- a/hal/audio_extn/flame_native_cirrus_playback.c
++++ b/hal/audio_extn/flame_native_cirrus_playback.c
+@@ -927,6 +927,7 @@
+     int pcm_dev_tx_id, ret = -EINVAL;
+     bool listed = false, vi_device_enabled = false, vi_route_enabled = false;
+     bool output_path_attempted = false;
++    bool vi_device_attempted=false, vi_route_attempted=false;
+ 
+     if (!adev || !handle.mutex_initialized)
+         return -ENODEV;
+@@ -949,6 +950,16 @@
+         ret = -EBUSY;
+         goto exit;
+     }
++    /* A capture path or stale enum selection not owned by this attempt
++     * cannot be reset on behalf of a new speaker request. */
++    if (adev->snd_dev_ref_cnt[SND_DEVICE_IN_CAPTURE_VI_FEEDBACK] ||
++        fp_get_usecase_from_list(adev, USECASE_AUDIO_SPKR_CALIB_TX)) {
++        ret=-EBUSY;
++        goto exit;
++    }
++    ret=flame_vi_expect_bank(adev->mixer,0,false);
++    if (!ret) ret=flame_vi_expect_bank(adev->mixer,1,false);
++    if (ret) goto exit;
+     protected_path = fp_platform_get_snd_device_name(
+         get_spkr_prot_snd_device(snd_device));
+     if (!protected_path || strcmp(protected_path,safe ? "speaker-safe" : "speaker-protected") ||
+@@ -984,14 +995,18 @@
+     list_add_tail(&adev->usecase_list, &uc_info_tx->list);
+     listed = true;
+ 
++    vi_device_attempted=true;
+     ret = fp_enable_snd_device(adev, SND_DEVICE_IN_CAPTURE_VI_FEEDBACK);
+-    if (ret)
+-        goto cleanup;
++    if (ret) goto cleanup;
+     vi_device_enabled = true;
++    ret=flame_vi_expect_bank(adev->mixer,0,true);
++    if (ret) goto cleanup;
++    vi_route_attempted=true;
+     ret = fp_enable_audio_route(adev, uc_info_tx);
+-    if (ret)
+-        goto cleanup;
++    if (ret) goto cleanup;
+     vi_route_enabled = true;
++    ret=flame_vi_expect_bank(adev->mixer,1,true);
++    if (ret) goto cleanup;
+ 
+     handle.pcm_tx = pcm_open(adev->snd_card, pcm_dev_tx_id, PCM_IN,
+                              &pcm_config_cirrus_tx);
+@@ -1031,6 +1046,9 @@
+         handle.protected_device = get_spkr_prot_snd_device(snd_device);
+         handle.state = OUTPUT_UNKNOWN;
+         handle.config_ready = false;
++        /* This real partial-start rollback is unproven. The parent holds
++         * adev->lock throughout select_devices/enable_snd_device. */
++        if (!adev->flame_retirement_error) adev->flame_retirement_error=-EIO;
+         if (ret >= 0)
+             ret = -EIO;
+         goto exit;
+@@ -1039,60 +1057,107 @@
+         pcm_close(handle.pcm_tx);
+         handle.pcm_tx = NULL;
+     }
+-    if (vi_route_enabled)
+-        fp_disable_audio_route(adev, uc_info_tx);
+-    if (vi_device_enabled)
+-        fp_disable_snd_device(adev, SND_DEVICE_IN_CAPTURE_VI_FEEDBACK);
+-    if (listed)
+-        list_remove(&uc_info_tx->list);
+-    free(uc_info_tx);
+-    handle.state = IDLE;
+-    if (ret >= 0)
+-        ret = -EIO;
++    {
++        int cleanup_ret=0, rr;
++        if (vi_route_attempted) {
++            rr=vi_route_enabled ? fp_disable_audio_route(adev,uc_info_tx) :
++                audio_route_reset_and_update_path(adev->audio_route,"spkr-vi-record vi-feedback");
++            if (!rr) rr=flame_vi_expect_bank(adev->mixer,1,false);
++            if (rr) cleanup_ret=rr;
++        }
++        if (vi_device_attempted) {
++            /* The failed device enable has already balanced its own ref.
++             * Reset only our attempted path; never decrement that ref again. */
++            rr=vi_device_enabled ? fp_disable_snd_device(adev,SND_DEVICE_IN_CAPTURE_VI_FEEDBACK) :
++                audio_route_reset_and_update_path(adev->audio_route,"vi-feedback");
++            if (!rr) rr=flame_vi_expect_bank(adev->mixer,0,false);
++            if (rr && !cleanup_ret) cleanup_ret=rr;
++        }
++        if (listed) list_remove(&uc_info_tx->list);
++        free(uc_info_tx);
++        if (cleanup_ret) {
++            handle.state=OUTPUT_UNKNOWN;
++            handle.config_ready=false;
++            if (!adev->flame_retirement_error)
++                adev->flame_retirement_error=cleanup_ret<0?cleanup_ret:-EIO;
++            handle.protected_device=get_spkr_prot_snd_device(snd_device);
++            if (ret>=0) ret=cleanup_ret<0?cleanup_ret:-EIO;
++        } else handle.state=IDLE;
++        if (ret>=0) ret=-EIO;
++    }
+ exit:
+     pthread_mutex_unlock(&handle.fb_prot_mutex);
+     return ret;
+ }
+ 
+-void spkr_prot_stop_processing(__unused snd_device_t snd_device) {
++int spkr_prot_stop_processing_checked(snd_device_t snd_device) {
+     struct audio_usecase *uc_info_tx;
+     struct audio_device *adev = handle.adev_handle;
+     const char *protected_path;
++    int ret=0;
+ 
+     if (!adev || !handle.mutex_initialized)
+-        return;
++        return -ENODEV;
+     pthread_mutex_lock(&handle.fb_prot_mutex);
+     if (handle.state != PLAYBACK && handle.state != OUTPUT_UNKNOWN) {
+-        pthread_mutex_unlock(&handle.fb_prot_mutex);
+-        return;
+-    }
+-
++        ret=(handle.pcm_tx || fp_get_usecase_from_list(adev, USECASE_AUDIO_SPKR_CALIB_TX)) ? -ESTALE : 0;
++        goto out;
++    }
++
++    /* A stale caller for the other physical endpoint may not retire the
++     * actual owner. Deinit passes the stored protected id directly; normal
++     * stereo uses its existing exact 513 identity mapping. */
++    if (snd_device != handle.protected_device &&
++        !(snd_device == SND_DEVICE_OUT_SPEAKER &&
++          handle.protected_device == SND_DEVICE_OUT_SPEAKER_PROTECTED)) {
++        ret=-ESTALE;
++        goto out;
++    }
+     /* Commit the real protected output reset before removing VI feedback. */
+     protected_path = fp_platform_get_snd_device_name(handle.protected_device);
+-    if (!protected_path ||
+-        audio_route_reset_and_update_path(adev->audio_route, protected_path) != 0 ||
+-        flame_route_expect_protected(adev->mixer,
+-            handle.protected_device == SND_DEVICE_OUT_SPEAKER_SAFE, 0) != 0) {
++    if (!protected_path) ret=-ENODEV;
++    else {
++        ret=audio_route_reset_and_update_path(adev->audio_route, protected_path);
++        if (!ret) ret=flame_route_expect_protected(adev->mixer,
++            handle.protected_device == SND_DEVICE_OUT_SPEAKER_SAFE, 0);
++    }
++    if (ret) {
+         ALOGE("%s: real protected output reset failed; retaining VI", __func__);
+-        handle.state = OUTPUT_UNKNOWN;
+-        handle.config_ready = false;
+-        pthread_mutex_unlock(&handle.fb_prot_mutex);
+-        return;
++        goto unknown;
+     }
+     uc_info_tx = fp_get_usecase_from_list(adev, USECASE_AUDIO_SPKR_CALIB_TX);
+-    if (handle.pcm_tx) {
+-        pcm_close(handle.pcm_tx);
+-        handle.pcm_tx = NULL;
+-    }
+-    if (uc_info_tx) {
+-        fp_disable_audio_route(adev, uc_info_tx);
+-        fp_disable_snd_device(adev, SND_DEVICE_IN_CAPTURE_VI_FEEDBACK);
+-        list_remove(&uc_info_tx->list);
+-        free(uc_info_tx);
+-    }
++    if (!handle.pcm_tx || !uc_info_tx) {
++        ret=-ESTALE;
++        goto unknown;
++    }
++    /* Tinyalsa's close has no usable HW_FREE status; real kernel owner
++     * retains and quarantines any unknown backend retirement. Do not
++     * infer hardware proof from its return code. */
++    pcm_close(handle.pcm_tx);
++    handle.pcm_tx = NULL;
++    ret=fp_disable_audio_route(adev, uc_info_tx);
++    if (!ret) ret=flame_vi_expect_bank(adev->mixer,1,false);
++    int dev_ret=fp_disable_snd_device(adev, SND_DEVICE_IN_CAPTURE_VI_FEEDBACK);
++    if (!dev_ret) dev_ret=flame_vi_expect_bank(adev->mixer,0,false);
++    if (!ret) ret=dev_ret;
++    list_remove(&uc_info_tx->list);
++    free(uc_info_tx);
++    if (ret) goto unknown;
+     handle.state = IDLE;
+     handle.protected_device = SND_DEVICE_NONE;
++    goto out;
++unknown:
++    handle.state = OUTPUT_UNKNOWN;
++    handle.config_ready = false;
++out:
+     pthread_mutex_unlock(&handle.fb_prot_mutex);
++    return ret > 0 ? -EIO : ret;
++}
++
++/* Preserve the old companion ABI for deinit and legacy callers. The native
++ * HAL requires the checked symbol and propagates its actual local result. */
++void spkr_prot_stop_processing(snd_device_t snd_device) {
++    (void)spkr_prot_stop_processing_checked(snd_device);
+ }
+ 
+ bool spkr_prot_is_enabled(void) {
+diff --git a/hal/audio_hw.c b/hal/audio_hw.c
+--- a/hal/audio_hw.c
++++ b/hal/audio_hw.c
+@@ -79,6 +79,7 @@
+ #include "flame_native_contract.h"
+ #include "flame_native_safe_gate.h"
+ #include "flame_native_route_readback.h"
++#include "flame_native_pcm_submit.h"
+ #include "platform_api.h"
+ #include <platform.h>
+ #include "audio_extn.h"
+@@ -1398,7 +1399,10 @@
+         usecase->stream.out->pspd_coeff_sent = false;
+ 
+     ALOGV("%s: exit", __func__);
+-    return native_fe ? reset_ret : 0;
++    const bool native_vi=flame_native_hw(adev) && usecase->type==PCM_CAPTURE &&
++        usecase->id==USECASE_AUDIO_SPKR_CALIB_TX &&
++        snd_device==SND_DEVICE_IN_CAPTURE_VI_FEEDBACK;
++    return (native_fe || native_vi) ? reset_ret : 0;
+ }
+ 
+ int enable_snd_device(struct audio_device *adev,
+@@ -1551,6 +1555,10 @@
+         int route_result = audio_route_apply_and_update_path(adev->audio_route, device_name);
+         if (native && route_result) {
+             audio_extn_dev_arbi_release(snd_device);
++            audio_extn_sound_trigger_update_device_status(snd_device,
++                                          ST_EVENT_SND_DEVICE_FREE);
++            audio_extn_listen_update_device_status(snd_device,
++                                          LISTEN_EVENT_SND_DEVICE_FREE);
+             adev->snd_dev_ref_cnt[snd_device]--;
+             return route_result;
+         }
+@@ -1582,6 +1590,7 @@
+                        snd_device_t snd_device)
+ {
+     int i, num_devices = 0;
++    int native_ret=0;
+     snd_device_t new_snd_devices[SND_DEVICE_OUT_END];
+     char device_name[DEVICE_NAME_MAX_SIZE] = {0};
+ 
+@@ -1614,8 +1623,11 @@
+             amplifier_enable_devices(snd_device, false);
+         }
+ 
+-        if ((native_speaker || platform_can_enable_spkr_prot_on_device(snd_device)) &&
+-             audio_extn_spkr_prot_is_enabled()) {
++        if (native_speaker) {
++            native_ret=audio_extn_flame_spkr_prot_stop_processing(snd_device);
++            if (!native_ret) platform_set_swap_channels(adev, false);
++        } else if (platform_can_enable_spkr_prot_on_device(snd_device) &&
++                   audio_extn_spkr_prot_is_enabled()) {
+             audio_extn_spkr_prot_stop_processing(snd_device);
+ 
+             // when speaker device is disabled, reset swap.
+@@ -1630,7 +1642,9 @@
+             }
+             platform_set_speaker_gain_in_combo(adev, snd_device, false);
+         } else {
+-            audio_route_reset_and_update_path(adev->audio_route, device_name);
++            int ret=audio_route_reset_and_update_path(adev->audio_route, device_name);
++            if (flame_native_hw(adev) && snd_device==SND_DEVICE_IN_CAPTURE_VI_FEEDBACK)
++                native_ret=ret;
+         }
+ 
+         if (snd_device == SND_DEVICE_OUT_BT_A2DP) {
+@@ -1674,7 +1688,7 @@
+         }
+     }
+ 
+-    return 0;
++    return native_ret > 0 ? -EIO : native_ret;
+ }
+ 
+ /*
+@@ -2947,6 +2961,7 @@
+ 
+     const bool native_speaker = adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
+     if (native_speaker) {
++        if (adev->flame_retirement_error) return adev->flame_retirement_error;
+         /* Exact singleton endpoint only. No SAFE/normal alias or compound
+          * route. Reject another protected stream before CAF can reroute it. */
+         bool safe = is_single_device_type_equal(&usecase->device_list,AUDIO_DEVICE_OUT_SPEAKER_SAFE);
+@@ -3149,8 +3164,12 @@
+     if (native_speaker && route_ret) {
+         /* The attempted route may have changed only some controls.
+          * Reset before dropping the protected device and its live VI. */
+-        disable_audio_route(adev, usecase);
+-        disable_snd_device(adev, usecase->out_snd_device);
++        int rr=disable_audio_route(adev, usecase);
++        int dr=disable_snd_device(adev, usecase->out_snd_device);
++        if ((rr || dr) && !adev->flame_retirement_error) {
++            int failure=rr ? rr : dr;
++            adev->flame_retirement_error=failure<0?failure:-EIO;
++        }
+         usecase->out_snd_device = SND_DEVICE_NONE;
+         return route_ret < 0 ? route_ret : -EIO;
+     }
+@@ -3821,6 +3840,8 @@
+     int ret = 0;
+     struct audio_usecase *uc_info;
+     struct audio_device *adev = out->dev;
++    int native_ret=0;
++    const bool native=flame_native_hw(adev);
+     bool has_voip_usecase =
+         get_usecase_from_list(adev, USECASE_AUDIO_PLAYBACK_VOIP) != NULL;
+ 
+@@ -3830,9 +3851,14 @@
+     if (uc_info == NULL) {
+         ALOGE("%s: Could not find the usecase (%d) in the list",
+               __func__, out->usecase);
++        if (native && out->started && !adev->flame_retirement_error)
++            adev->flame_retirement_error=-ESTALE;
+         return -EINVAL;
+     }
+ 
++    const bool require_clean=native && out->started &&
++        (uc_info->out_snd_device==SND_DEVICE_OUT_SPEAKER ||
++         uc_info->out_snd_device==SND_DEVICE_OUT_SPEAKER_SAFE);
+     out->a2dp_muted = false;
+ 
+     if (audio_extn_ext_hw_plugin_usecase_stop(adev->ext_hw_plugin, uc_info))
+@@ -3858,10 +3884,24 @@
+     }
+ 
+     /* 1. Get and set stream specific mixer controls */
+-    disable_audio_route(adev, uc_info);
++    int route_ret=disable_audio_route(adev, uc_info);
+ 
+     /* 2. Disable the rx device */
+-    disable_snd_device(adev, uc_info->out_snd_device);
++    int dev_ret=disable_snd_device(adev, uc_info->out_snd_device);
++    if (native) native_ret=route_ret ? route_ret : dev_ret;
++    /* ASoC can swallow HW_FREE/close failure. Only the actual owner can
++     * attest its clean retired generation, and only ask on real started
++     * output (not an open-only framework stream or failed initial start). */
++    if (require_clean && !native_ret) {
++        errno=0;
++        native_ret=flame_route_expect_switch(adev->mixer,"Flame Native Clean Standby",1);
++        if (native_ret==-1) native_ret=errno?-errno:-EIO;
++    }
++    if (native_ret && !adev->flame_retirement_error) {
++        /* Do not let reassigning a patch or opening another output hide an
++         * unknown old retirement in this same HAL/kernel generation. */
++        adev->flame_retirement_error=native_ret<0?native_ret:-EIO;
++    }
+ 
+     audio_extn_extspk_update(adev->extspk);
+ 
+@@ -3931,6 +3971,7 @@
+ 
+     free(uc_info);
+     ALOGV("%s: exit: status(%d)", __func__, ret);
++    if (native_ret) return native_ret > 0 ? -EIO : native_ret;
+     return ret;
+ }
+ 
+@@ -4223,12 +4264,22 @@
+             platform_set_stream_channel_map(adev->platform, out->channel_mask,
+                    out->pcm_device_id, &out->channel_map_param.channel_map[0]);
+ 
++        const unsigned int requested_period_size=out->config.period_size;
++        const unsigned int requested_period_count=out->config.period_count;
+         out->pcm = pcm_open_prepare_helper(adev->snd_card, out->pcm_device_id,
+                                        flags, pcm_open_retry_count,
+                                        &(out->config));
+         if (out->pcm == NULL) {
+            ret = -EIO;
+            goto error_open;
++        }
++        if (native_output && (out->config.period_size!=requested_period_size ||
++            out->config.period_count!=requested_period_count ||
++            out->config.start_threshold!=out->config.period_size)) {
++            /* Tinyalsa may refine HW_PARAMS. Our native geometry includes
++             * full-period start and the preallocated conversion buffer. */
++            ret=-EPROTO;
++            goto error_open;
+         }
+ 
+         if (is_haptic_usecase) {
+@@ -4385,13 +4436,23 @@
+     enable_gcov();
+     return ret;
+ error_open:
++    if (flame_native_hw(adev) && out->pcm) {
++        pcm_close(out->pcm);
++        out->pcm=NULL;
++    }
+     if (adev->haptic_pcm) {
+         pcm_close(adev->haptic_pcm);
+         adev->haptic_pcm = NULL;
+     }
+     audio_streaming_hint_end();
+     audio_extn_perf_lock_release(&adev->perf_lock_handle);
+-    stop_output_stream(out);
++    {
++        int stop_ret=stop_output_stream(out);
++        if (flame_native_hw(adev) && stop_ret) {
++            out->flame_route_error=stop_ret < 0 ? stop_ret : -EIO;
++            if (!ret) ret=out->flame_route_error;
++        }
++    }
+ error_fatal:
+     /*
+      * sleep 50ms to allow sufficient time for kernel
+@@ -4721,6 +4782,7 @@
+     struct stream_out *out = (struct stream_out *)stream;
+     struct audio_device *adev = out->dev;
+     bool do_stop = true;
++    int native_ret=0;
+ 
+     ALOGD("%s: enter: stream (%p) usecase(%d: %s)", __func__,
+           stream, out->usecase, use_case_table[out->usecase]);
+@@ -4792,14 +4854,18 @@
+             }
+         }
+         if (do_stop) {
+-            stop_output_stream(out);
++            int stop_ret=stop_output_stream(out);
++            if (flame_native_hw(adev) && stop_ret) {
++                native_ret=stop_ret<0?stop_ret:-EIO;
++                out->flame_route_error=native_ret;
++            }
+         }
+         // if fm is active route on selected device in UI
+         audio_extn_fm_route_on_selected_device(adev, &out->device_list);
+         pthread_mutex_unlock(&adev->lock);
+     }
+     ALOGD("%s: exit", __func__);
+-    return 0;
++    return native_ret;
+ }
+ 
+ 
+@@ -5036,7 +5102,16 @@
+     lock_output_stream(out);
+     const bool detached = list_empty(devices);
+     const bool safe = is_single_device_type_equal(devices, AUDIO_DEVICE_OUT_SPEAKER_SAFE);
+-    if (!detached && !safe && !is_single_device_type_equal(devices, AUDIO_DEVICE_OUT_SPEAKER)) {
++    pthread_mutex_lock(&adev->lock);
++    int retired=adev->flame_retirement_error;
++    pthread_mutex_unlock(&adev->lock);
++    if (!detached && out->flame_submission_unknown) {
++        /* A new route cannot prove whether the old FMQ suffix was consumed.
++         * Only destruction of that stream discards its caller's residual. */
++        ret=-EIO;
++    } else if (!detached && retired) {
++        ret=retired;
++    } else if (!detached && !safe && !is_single_device_type_equal(devices, AUDIO_DEVICE_OUT_SPEAKER)) {
+         ret = -EOPNOTSUPP;
+     } else if (!detached && safe && (ret = flame_safe_speaker_abi(adev->mixer)) != 0) {
+         /* Never open a right-only path on an old or mismatched kernel. */
+@@ -5044,8 +5119,8 @@
+         /* Fully tear down old PCM, output and VI before changing identities.
+          * Never change 513 to 514 or back beneath an active stream. */
+         if (!out->standby && !compare_devices(&out->device_list, devices))
+-            out_standby_locked_by_stream(&out->stream.common);
+-        ret = assign_devices(&out->device_list, devices);
++            ret=out_standby_locked_by_stream(&out->stream.common);
++        if (!ret) ret = assign_devices(&out->device_list, devices);
+         if (!ret && !out->standby) {
+             pthread_mutex_lock(&adev->lock);
+             ret = select_devices(adev, out->usecase);
+@@ -5056,7 +5131,8 @@
+     if (detached || ret) {
+         /* This function's callers do not hold either lock. Keep the stream
+          * lock across existing teardown and state transition to exclude a write. */
+-        out_standby_locked_by_stream(&out->stream.common);
++        int stop_ret=out_standby_locked_by_stream(&out->stream.common);
++        if (!ret && stop_ret) ret=stop_ret<0?stop_ret:-EIO;
+         clear_devices(&out->device_list);
+         out->flame_route_error = ret ? ret : -ENODEV;
+     } else {
+@@ -6050,6 +6126,8 @@
+     struct stream_out *out = (struct stream_out *)stream;
+     struct audio_device *adev = out->dev;
+     ssize_t ret = 0;
++    size_t native_accepted = 0;
++    bool native_uncertain = false;
+     int channels = 0;
+     const size_t frame_size = audio_stream_out_frame_size(stream);
+     const size_t frames = (frame_size != 0) ? bytes / frame_size : bytes;
+@@ -6064,13 +6142,14 @@
+         ALOGI("Flame Native playback first-write io=%d dev=%#x usecase=%d bytes=%zu",
+               out->handle, (unsigned)get_device_types(&out->device_list), out->usecase, bytes);
+     }
+-    if (native_output && bytes && out->flame_route_error) {
+-        int err = out->flame_route_error;
++    if (native_output && bytes &&
++        (out->flame_submission_unknown || out->flame_route_error)) {
++        int err = out->flame_submission_unknown ? -EIO : out->flame_route_error;
+         pthread_mutex_unlock(&out->lock);
+         ATRACE_END();
+         return err;
+     }
+-    if (native_output && (!bytes || !buffer || !frame_size || bytes%frame_size)) {
++    if (native_output && (!bytes || !buffer || !frame_size || bytes>SSIZE_MAX || bytes%frame_size)) {
+         pthread_mutex_unlock(&out->lock);
+         ATRACE_END();
+         return !bytes?0:-EINVAL;
+@@ -6417,32 +6496,35 @@
+             long ns = 0;
+ 
+             if (out->config.rate)
+-                ns = pcm_bytes_to_frames(out->pcm, bytes)*1000000000LL/
++                ns = (native_output ? frames : pcm_bytes_to_frames(out->pcm, bytes))*1000000000LL/
+                                                      out->config.rate;
+ 
+             request_out_focus(out, ns);
+             bool use_mmap = is_mmap_usecase(out->usecase) || out->realtime;
+ 
+-            if (use_mmap)
++            if (native_output) {
++                /* No legacy pcm_write full-count assumption on the actual
++                 * protected native blocking MM5/MM1 PCM. */
++                const bool deep=out->usecase==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER;
++                const bool primary=out->usecase==USECASE_AUDIO_PLAYBACK_LOW_LATENCY;
++                const size_t in_frame=deep?6:4;
++                size_t cap=0;
++                if (deep && out->config.period_size <= SIZE_MAX/8)
++                    cap=(size_t)out->config.period_size*8;
++                if (use_mmap || (!deep && !primary) || frame_size!=in_frame ||
++                    bytes_to_write!=bytes || out->config.channels!=2 ||
++                    (deep ? (out->hal_ip_format!=AUDIO_FORMAT_PCM_24_BIT_PACKED ||
++                             out->hal_op_format!=AUDIO_FORMAT_PCM_32_BIT) :
++                            (out->hal_ip_format!=AUDIO_FORMAT_PCM_16_BIT ||
++                             out->hal_op_format!=AUDIO_FORMAT_PCM_16_BIT))) {
++                    ret=-EPROTO;
++                } else {
++                    ret=flame_pcm_submit(out->pcm,buffer,bytes,deep,
++                                         out->convert_buffer,cap,out->config.start_threshold,
++                                         &native_accepted,&native_uncertain);
++                }
++            } else if (use_mmap) {
+                 ret = pcm_mmap_write(out->pcm, (void *)buffer, bytes_to_write);
+-            else if (native_output && out->usecase==USECASE_AUDIO_PLAYBACK_DEEP_BUFFER) {
+-                /* Original AF buffer may cover >1 period (period multiplier).
+-                 * Expand only actual complete stereo frames, chunking into
+-                 * the allocated one-period ALSA buffer. */
+-                const size_t cap=(size_t)out->config.period_size*2*4;
+-                const size_t max_in=(size_t)out->config.period_size*2*3;
+-                size_t done=0;
+-                if (!out->convert_buffer || !max_in || out->config.channels!=2 ||
+-                    out->hal_ip_format!=AUDIO_FORMAT_PCM_24_BIT_PACKED ||
+-                    out->hal_op_format!=AUDIO_FORMAT_PCM_32_BIT) ret=-EINVAL;
+-                else while (done<bytes) {
+-                    size_t n=bytes-done<max_in?bytes-done:max_in;
+-                    ret=flame_native_s24_to_q31((const uint8_t*)buffer+done,n,out->convert_buffer,cap);
+-                    if (ret) break;
+-                    ret=pcm_write(out->pcm,out->convert_buffer,n/3*4);
+-                    if (ret) { ret=ret==-1?(errno?-errno:-EIO):(ret>0?-EIO:ret); break; }
+-                    done+=n;
+-                }
+             } else if (out->hal_op_format != out->hal_ip_format &&
+                        out->convert_buffer != NULL) {
+ 
+@@ -6483,12 +6565,12 @@
+                 }
+             }
+ 
+-            if (native_output && !ret && !out->flame_first_submit &&
++            if (native_output && native_accepted && !out->flame_first_submit &&
+                 (out->usecase == USECASE_AUDIO_PLAYBACK_LOW_LATENCY ||
+                  out->usecase == USECASE_AUDIO_PLAYBACK_DEEP_BUFFER)) {
+                 out->flame_first_submit = true;
+-                ALOGI("Flame Native playback first-pcm-submit io=%d pcm=%d frames=%zu",
+-                      out->handle, out->pcm_device_id, frames);
++                ALOGI("Flame Native playback first-pcm-submit io=%d pcm=%d frames=%zu accepted=1",
++                      out->handle, out->pcm_device_id, native_accepted/frame_size);
+             }
+             release_out_focus(out);
+ 
+@@ -6502,15 +6584,35 @@
+     }
+ 
+ exit:
+-    if (!native_output || !ret) update_frames_written(out, bytes);
++    if (!native_output) update_frames_written(out, bytes);
++    else if (native_accepted) update_frames_written(out, native_accepted);
++    if (native_output && native_uncertain) {
++        /* A contradictory or failed copyback may conceal a side effect.
++         * No automatic restart/replay of this stream's unknown suffix,
++         * even if a new framework patch is delivered before the next write. */
++        out->flame_submission_unknown = true;
++        out->flame_route_error = ret < 0 ? ret : -EIO;
++    }
+     if (-ENETRESET == ret) {
+         out->card_status = CARD_STATUS_OFFLINE;
+     }
++    /* out->pcm can close on another patch/standby. Log while the stream
++     * lock owns its lifetime; native error retirement must also be atomic
++     * against a change to the newly selected route. */
++    if (ret && out->pcm)
++        ALOGE("%s: error %d, %s", __func__, (int)ret, pcm_get_error(out->pcm));
++    if (native_output && ret) {
++        int stop_ret=out_standby_locked_by_stream(&out->stream.common);
++        if (stop_ret && !out->flame_route_error)
++            out->flame_route_error=stop_ret<0?stop_ret:-EIO;
++        pthread_mutex_unlock(&out->lock);
++        ALOGE("Flame Native real playback write refused ret=%zd",ret);
++        ATRACE_END();
++        return native_accepted ? (ssize_t)native_accepted : (ret<0?ret:-EIO);
++    }
+     pthread_mutex_unlock(&out->lock);
+ 
+     if (ret != 0) {
+-        if (out->pcm)
+-            ALOGE("%s: error %d, %s", __func__, (int)ret, pcm_get_error(out->pcm));
+         if (out->usecase == USECASE_COMPRESS_VOIP_CALL) {
+             pthread_mutex_lock(&adev->lock);
+             voice_extn_compress_voip_close_output_stream(&out->stream.common);
+@@ -6519,11 +6621,6 @@
+             out->standby = true;
+         }
+         out_on_error(&out->stream.common);
+-        if (native_output) {
+-            ALOGE("Flame Native real playback write refused ret=%zd",ret);
+-            ATRACE_END();
+-            return ret<0?ret:-EIO;
+-        }
+         if (!(out->flags & AUDIO_OUTPUT_FLAG_COMPRESS_OFFLOAD)) {
+             /* prevent division-by-zero */
+             uint32_t stream_size = audio_stream_out_frame_size(stream);
+@@ -6543,7 +6640,7 @@
+         }
+     }
+     ATRACE_END();
+-    return bytes;
++    return native_output ? (ssize_t)native_accepted : (ssize_t)bytes;
+ }
+ 
+ static int out_get_render_position(const struct audio_stream_out *stream,
+@@ -8856,6 +8953,9 @@
+     if (out->bit_width == 0)
+         out->bit_width = 16;
+     if (native_output) {
++        /* Real DSP WRITE is full-period. Do not auto-start with a quarter
++         * period of user samples followed by an unsubmitted tail. */
++        out->config.start_threshold=out->config.period_size;
+         ret=flame_native_output_profile(adev,out);
+         if (ret) goto error_open;
+     } else audio_extn_utils_update_stream_output_app_type_cfg(adev->platform,
+diff --git a/hal/audio_hw.h b/hal/audio_hw.h
+--- a/hal/audio_hw.h
++++ b/hal/audio_hw.h
+@@ -483,6 +483,7 @@
+     int flame_route_error;
+     int flame_start_ret;
+     bool flame_first_write, flame_first_submit, flame_start_seen;
++    bool flame_submission_unknown; /* stream lock; survives route changes */
+ };
+ 
+ struct stream_in {
+@@ -755,6 +756,7 @@
+     amplifier_device_t *amp;
+     /* Native FE reset not confirmed, under adev->lock; appended for ABI. */
+     unsigned int flame_fe_reset_pending;
++    int flame_retirement_error; /* retained unknown old native route; adev lock */
+ };
+ 
+ struct audio_patch_record {
+diff --git a/hal/flame_native_pcm_submit.h b/hal/flame_native_pcm_submit.h
+new file mode 100644
+--- /dev/null
++++ b/hal/flame_native_pcm_submit.h
+@@ -0,0 +1,114 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#ifndef FLAME_NATIVE_PCM_SUBMIT_H
++#define FLAME_NATIVE_PCM_SUBMIT_H
++#include <errno.h>
++#include <limits.h>
++#include <sys/types.h>
++#include <stddef.h>
++#include <linux/ioctl.h>
++#include <sound/asound.h>
++#include <tinyalsa/asoundlib.h>
++#include "flame_native_contract.h"
++#if defined(__ANDROID__) && !defined(__LP64__)
++_Static_assert(sizeof(struct snd_xferi)==12 && offsetof(struct snd_xferi,result)==0 &&
++               offsetof(struct snd_xferi,buf)==4 && offsetof(struct snd_xferi,frames)==8 &&
++               SNDRV_PCM_IOCTL_WRITEI_FRAMES==0x400c4150u, "ARM32 ALSA WRITEI ABI mismatch");
++_Static_assert(sizeof(struct snd_pcm_status)==108 && SNDRV_PCM_IOCTL_STATUS==0x806c4120u,
++               "ARM32 ALSA STATUS ABI mismatch");
++#endif
++
++/* The legacy vendor pcm_write() returns 0 on a successful ioctl even when
++ * snd_xferi.result is a short count. Use the actual public pcm_get_poll_fd
++ * and the kernel ioctl on the same already prepared blocking playback PCM. No additional fd, prefill,
++ * implicit PREPARE, START or retry is permitted here. */
++static inline ssize_t flame_pcm_write_frames(int fd, const void *data,
++                                             size_t count, bool *uncertain)
++{
++    if (fd < 0 || !data || !count || count > SSIZE_MAX || !uncertain)
++        return -EINVAL;
++    struct snd_xferi xfer = {.result = 0, .buf = (void *)data, .frames = count};
++    errno = 0;
++    int rc = ioctl(fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &xfer);
++    int error = errno;
++    if (rc < 0) {
++        int ret = rc == -1 ? (error ? -error : -EIO) : rc;
++        /* Copyback failure or inconsistent status cannot prove which bytes
++         * were consumed. Fence subsequent writes until real route admission. */
++        if (xfer.result > 0 || ret == -EFAULT || (rc == -1 && !error))
++            *uncertain = true;
++        return ret;
++    }
++    if (rc || xfer.result < 0 || (size_t)xfer.result > count) {
++        *uncertain = true;
++        return -EPROTO;
++    }
++    return xfer.result ? xfer.result : -EIO;
++}
++
++/* A successful ALSA WRITEI may already have advanced appl_ptr when its
++ * automatic START later fails. State admission here is not the asynchronous
++ * DSP RUN ACK and does not assert physical output. A genuine low-threshold
++ * PREPARED prefill is allowed; PREPARED after enough queued frames is not. */
++static inline int flame_pcm_check_state(int fd, size_t buffer_frames,
++                                        size_t threshold, bool *uncertain)
++{
++    struct snd_pcm_status status = {0};
++    errno = 0;
++    int rc=ioctl(fd,SNDRV_PCM_IOCTL_STATUS,&status);
++    if (rc) {
++        *uncertain=true;
++        return rc<0?(errno?-errno:-EIO):-EPROTO;
++    }
++    switch (status.state) {
++    case SNDRV_PCM_STATE_RUNNING: return 0;
++    case SNDRV_PCM_STATE_PREPARED:
++        if (!threshold || threshold > buffer_frames || status.avail > buffer_frames) {
++            *uncertain=true;
++            return -EPROTO;
++        }
++        return buffer_frames-status.avail < threshold ? 0 : -EPIPE;
++    case SNDRV_PCM_STATE_XRUN: return -EPIPE;
++    case SNDRV_PCM_STATE_SUSPENDED: return -ESTRPIPE;
++    case SNDRV_PCM_STATE_DISCONNECTED: return -ENODEV;
++    default: return -EIO;
++    }
++}
++
++/* Report only the actual accepted input prefix, even if a later packed S24
++ * conversion chunk fails. A short write is not retried here: Android owns
++ * any remaining framework-side frames, and the kernel owns DSP protection. */
++static inline int flame_pcm_submit(struct pcm *pcm, const void *data,
++                                   size_t bytes, bool packed,
++                                   void *converted, size_t cap, size_t threshold,
++                                   size_t *accepted, bool *uncertain)
++{
++    const size_t in_frame = packed ? 6 : 4;
++    if (!accepted || !uncertain) return -EINVAL;
++    *accepted = 0;
++    *uncertain = false;
++    if (!pcm || !data || !bytes || bytes > SSIZE_MAX || bytes % in_frame ||
++        (packed && (!converted || !cap || cap % 8))) return -EINVAL;
++    int fd=pcm_get_poll_fd(pcm);
++    size_t buffer_frames=pcm_get_buffer_size(pcm);
++    if (fd < 0 || !buffer_frames || !threshold || threshold > buffer_frames)
++        return -ENODEV;
++    while (*accepted < bytes) {
++        const uint8_t *src = (const uint8_t *)data + *accepted;
++        size_t frames = (bytes - *accepted) / in_frame;
++        const void *wire = src;
++        if (packed) {
++            if (frames > cap / 8) frames = cap / 8;
++            int ret = flame_native_s24_to_q31(src, frames * 6, converted, cap);
++            if (ret) return ret;
++            wire = converted;
++        }
++        ssize_t done = flame_pcm_write_frames(fd, wire, frames, uncertain);
++        if (done < 0) return done;
++        *accepted += (size_t)done * in_frame;
++        int ret=flame_pcm_check_state(fd,buffer_frames,threshold,uncertain);
++        if (ret) return ret;
++        if ((size_t)done != frames) break;
++    }
++    return 0;
++}
++#endif
+diff --git a/hal/flame_native_profile.c b/hal/flame_native_profile.c
+--- a/hal/flame_native_profile.c
++++ b/hal/flame_native_profile.c
+@@ -129,8 +129,9 @@
+ {
+     if(!m||!flame_native_name(mixer_get_name(m)))return -ENODEV;
+     static const char*const switches[]={"AMP Enable Switch","R AMP Enable Switch",
+-       "TERT_TDM_RX_0 Audio Mixer MultiMedia1","TERT_TDM_RX_0 Audio Mixer MultiMedia5"};
+-    for(unsigned i=0;i<4;i++){int ret=has_ctl(m,switches[i],MIXER_CTL_TYPE_BOOL,NULL); if(ret)return ret;}
++       "TERT_TDM_RX_0 Audio Mixer MultiMedia1","TERT_TDM_RX_0 Audio Mixer MultiMedia5",
++       "Flame Native Clean Standby"};
++    for(unsigned i=0;i<sizeof(switches)/sizeof(switches[0]);i++){int ret=has_ctl(m,switches[i],MIXER_CTL_TYPE_BOOL,NULL); if(ret)return ret;}
+     /* Kernel DAPM pin switches default connected. These are never forced on. */
+     const char *pins[]={"Top Speaker Switch","Bottom Speaker Switch"};
+     for (unsigned i=0;i<2;i++) {
+diff --git a/hal/flame_native_route_readback.h b/hal/flame_native_route_readback.h
+--- a/hal/flame_native_route_readback.h
++++ b/hal/flame_native_route_readback.h
+@@ -2,6 +2,9 @@
+ #ifndef FLAME_NATIVE_ROUTE_READBACK_H
+ #define FLAME_NATIVE_ROUTE_READBACK_H
+ #include <errno.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <string.h>
+ #include <tinyalsa/asoundlib.h>
+ 
+ /* libaudioroute can update its own cache even when a mixer write fails.
+@@ -52,4 +55,25 @@
+     if (ret) return ret;
+     return flame_route_expect_switch(m, "R AMP Enable Switch", !!enable);
+ }
++/* Both native VI path banks are six exact enum controls. This reads
++ * DAPM selection state only, not the kernel's physical feedback proof. */
++static inline int flame_vi_expect_bank(struct mixer *m, unsigned int side, bool on)
++{
++    if (!m || side>1) return -EINVAL;
++    for (unsigned int i=1;i<=6;i++) {
++        char name[20];
++        snprintf(name,sizeof(name),"%sASPTX%uSRC",side?"R ":"",i);
++        struct mixer_ctl *ctl=mixer_get_ctl_by_name(m,name);
++        if (!ctl || mixer_ctl_get_type(ctl)!=MIXER_CTL_TYPE_ENUM ||
++            mixer_ctl_get_num_values(ctl)!=1) return -EPROTO;
++        int idx=mixer_ctl_get_value(ctl,0);
++        if (idx<0) return idx;
++        if ((unsigned int)idx>=mixer_ctl_get_num_enums(ctl)) return -EPROTO;
++        const char *actual=mixer_ctl_get_enum_string(ctl,(unsigned int)idx);
++        const char *want=on && i==(side?3:1)?"VMON":
++                         on && i==(side?4:2)?"IMON":"Zero Fill";
++        if (!actual || strcmp(actual,want)) return -EIO;
++    }
++    return 0;
++}
+ #endif

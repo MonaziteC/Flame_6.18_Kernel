@@ -1,0 +1,56 @@
+{
+  "base_public_CAF": "3ac0f60c063abd720724c6ee2734eed8c0910faa",
+  "base_stage": "R21-Rebuild native CAF, already reconstructed using documented R21 and R17 patches; not bare CAF",
+  "files_before_after_sha256": [
+    [
+      "hal/audio_extn/audio_extn.c",
+      "f923e80eca80238b08d3db9767b9b9d9d7cce9a8f0f35f6df97352c02cd6d25c",
+      "d6aa48be68168efeb9ceddf2af07ac4e6587d167a741b18910f2a880c9b9830b"
+    ],
+    [
+      "hal/audio_extn/audio_extn.h",
+      "d69a4f456679be828e7697e348ba375b2e7dc549f85dff6462e94797f4968a72",
+      "aa53dff63d8d2a23eb8ec3a5eef10a97132e84b93062a775fbd03f01972a8878"
+    ],
+    [
+      "hal/audio_extn/flame_native_cirrus_playback.c",
+      "6ed52c96d2397dc09017edabad6c186b98b224be6a8e13c65217b268f125c69a",
+      "585ceb4849181c010caf2fd13d69e9ac21a3009f70fa87f96fcf5723279ea510"
+    ],
+    [
+      "hal/audio_hw.c",
+      "bab81ebcd6945e616e6d2c5588d5c006f7bb7750a1280d0e81c922e9faab0953",
+      "85a3fef1e5df378c94f4bd99d89b32b31f7254a29307989e2be2e9ee2bd6183c"
+    ],
+    [
+      "hal/audio_hw.h",
+      "172374b9715a2ef35283124c47a5e10463f12050f6b5c0aa5f63c4efec83c6fc",
+      "9fa404c44760235cc1faf5fe75a29019669e7e9b663b736a20051f4a4c183da5"
+    ],
+    [
+      "hal/flame_native_pcm_submit.h",
+      null,
+      "d36ef57b41e840532a6422d2aa98afaf812ce192a4da6ab99b9b89f02c3b53c4"
+    ],
+    [
+      "hal/flame_native_profile.c",
+      "e7389b84b0a7b6e72920d05a654d816e32eb156b035831dd491deb5acc566559",
+      "4746fa89b4c9a0068cec88c07e2daf0e69e706771d7993c95f1a182971a55c8a"
+    ],
+    [
+      "hal/flame_native_route_readback.h",
+      null,
+      "3029c8f00b18f0bb26ad58bf67bdbe7007b4aaae28df14995a3cc5fab273b520"
+    ],
+    [
+      "hal/msm8974/platform.c",
+      "e88a1cf6c1f2048b8c97aa243f43ce31df08a79e5428a4a2c46b85e7c0db8cdd",
+      "52e866d982ea49b0e7a29045da4aa90d55f0fc1ffca1e837094d0bca0a8a9e0a"
+    ],
+    [
+      "hal/platform_api.h",
+      "55eebe103df218fef09077c132c964411ee63f7ea680415ce3c68ea56695ef3b",
+      "ca0d51f990fb69a4f5f3499f1af556024f280d0b4d7f7315eb35f8f44b924320"
+    ]
+  ]
+}

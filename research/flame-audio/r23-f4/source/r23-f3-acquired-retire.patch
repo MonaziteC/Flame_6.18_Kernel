@@ -1,0 +1,139 @@
+diff --git a/hal/audio_hw.c b/hal/audio_hw.c
+--- a/hal/audio_hw.c
++++ b/hal/audio_hw.c
+@@ -725,6 +725,24 @@
+ static bool flame_native_hw(struct audio_device *adev)
+ {
+     return adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
++}
++
++/* Caller holds adev->lock and has actually acquired the protected output
++ * and its VI, independently of whether the media PCM ever prepared/wrote.
++ * A local successful close can conceal failed HW_FREE. Ask for the real
++ * current owner clean retirement, never use a missing ACK as success. */
++static int flame_native_retire_result(struct audio_device *adev, int local_ret)
++{
++    int ret=local_ret;
++    if (!ret) {
++        errno=0;
++        ret=flame_route_expect_switch(adev->mixer,"Flame Native Clean Standby",1);
++        if (ret==-1) ret=errno?-errno:-EIO;
++    }
++    if (ret>0) ret=-EIO;
++    if (ret && !adev->flame_retirement_error)
++        adev->flame_retirement_error=ret;
++    return ret;
+ }
+ 
+ static inline int io_streams_map_insert(struct audio_device *adev,
+@@ -3166,10 +3184,10 @@
+          * Reset before dropping the protected device and its live VI. */
+         int rr=disable_audio_route(adev, usecase);
+         int dr=disable_snd_device(adev, usecase->out_snd_device);
+-        if ((rr || dr) && !adev->flame_retirement_error) {
+-            int failure=rr ? rr : dr;
+-            adev->flame_retirement_error=failure<0?failure:-EIO;
+-        }
++        /* enable_snd_device already succeeded (real PCM42/VI/output).
++         * Even failed FE setup must have a proven clean physical retire.
++         * Preserve the original acquisition error for the caller. */
++        (void)flame_native_retire_result(adev,rr?rr:dr);
+         usecase->out_snd_device = SND_DEVICE_NONE;
+         return route_ret < 0 ? route_ret : -EIO;
+     }
+@@ -3856,7 +3874,16 @@
+         return -EINVAL;
+     }
+ 
+-    const bool require_clean=native && out->started &&
++    if (native && (uc_info->type!=PCM_PLAYBACK || uc_info->stream.out!=out)) {
++        /* A stale/duplicate usecase id cannot retire another stream. */
++        if (out->started && !adev->flame_retirement_error)
++            adev->flame_retirement_error=-ESTALE;
++        return -ESTALE;
++    }
++    /* select_devices sets this real endpoint only after the protected
++     * device has been acquired. The media open/prepare may then fail
++     * before out->started is ever set; PCM42 and VI still need proof. */
++    const bool require_clean=native &&
+         (uc_info->out_snd_device==SND_DEVICE_OUT_SPEAKER ||
+          uc_info->out_snd_device==SND_DEVICE_OUT_SPEAKER_SAFE);
+     out->a2dp_muted = false;
+@@ -3883,24 +3910,19 @@
+         voice_set_device_mute_flag(adev, false);
+     }
+ 
+-    /* 1. Get and set stream specific mixer controls */
+-    int route_ret=disable_audio_route(adev, uc_info);
+-
+-    /* 2. Disable the rx device */
+-    int dev_ret=disable_snd_device(adev, uc_info->out_snd_device);
+-    if (native) native_ret=route_ret ? route_ret : dev_ret;
+-    /* ASoC can swallow HW_FREE/close failure. Only the actual owner can
+-     * attest its clean retired generation, and only ask on real started
+-     * output (not an open-only framework stream or failed initial start). */
+-    if (require_clean && !native_ret) {
+-        errno=0;
+-        native_ret=flame_route_expect_switch(adev->mixer,"Flame Native Clean Standby",1);
+-        if (native_ret==-1) native_ret=errno?-errno:-EIO;
+-    }
+-    if (native_ret && !adev->flame_retirement_error) {
+-        /* Do not let reassigning a patch or opening another output hide an
+-         * unknown old retirement in this same HAL/kernel generation. */
+-        adev->flame_retirement_error=native_ret<0?native_ret:-EIO;
++    if (!native || require_clean) {
++        /* 1. Reset the acquired stream-specific route. */
++        int route_ret=disable_audio_route(adev, uc_info);
++        /* 2. Disable the acquired RX device and its VI. */
++        int dev_ret=disable_snd_device(adev, uc_info->out_snd_device);
++        if (require_clean)
++            native_ret=flame_native_retire_result(adev,route_ret?route_ret:dev_ret);
++    } else if (out->started) {
++        /* Native playback had started but its endpoint has vanished.
++         * Do not reset a non-owned route or certify an unknown retirement. */
++        native_ret=-ESTALE;
++        if (!adev->flame_retirement_error)
++            adev->flame_retirement_error=native_ret;
+     }
+ 
+     audio_extn_extspk_update(adev->extspk);
+@@ -4016,6 +4038,7 @@
+     int ret = 0;
+     struct audio_usecase *uc_info;
+     struct audio_device *adev = out->dev;
++    const bool native_output=flame_native_hw(adev);
+     char mixer_ctl_name[128];
+     struct mixer_ctl *ctl = NULL;
+     char* perf_mode[] = {"ULL", "ULL_PP", "LL"};
+@@ -4025,6 +4048,14 @@
+     ATRACE_BEGIN("start_output_stream");
+     if ((out->usecase < 0) || (out->usecase >= AUDIO_USECASE_MAX)) {
+         ret = -EINVAL;
++        goto error_config;
++    }
++
++    /* The framework can open two handles before either sends its first
++     * write. Serialize the actual native usecase admission here under
++     * adev->lock, not solely at adev_open_output_stream(). */
++    if (native_output && get_usecase_from_list(adev,out->usecase)) {
++        ret=-EBUSY;
+         goto error_config;
+     }
+ 
+@@ -4098,6 +4129,8 @@
+         ALOGE("%s: Invalid PCM device id(%d) for the usecase(%d)",
+               __func__, out->pcm_device_id, out->usecase);
+         ret = -EINVAL;
++        /* No native usecase, VI or performance hint has been acquired. */
++        if (native_output) goto error_config;
+         goto error_open;
+     }
+ 
+@@ -4150,7 +4183,6 @@
+     }
+ 
+     int selection_ret = 0;
+-    bool native_output = adev->mixer && flame_native_name(mixer_get_name(adev->mixer));
+     if (is_a2dp_out_device_type(&out->device_list) &&
+         (!audio_extn_a2dp_source_is_ready())) {
+         if (!a2dp_combo) {

@@ -1,0 +1,187 @@
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -1085,6 +1085,12 @@
+ 	ac->run_live = false;
+ 	ac->run_pending = false;
+ 	ac->write_pending = false;
++	/* Invalidate the data and RUN completion identity before a later
++	 * generation can become live. Its real callback may already have
++	 * dropped the lock but not yet entered the PCM delivery RCU section.
++	 */
++	ac->run_token = 0;
++	ac->write_token = 0;
+ 	spin_unlock_irqrestore(&ac->lock, flags);
+ }
+ 
+@@ -1129,6 +1135,43 @@
+ 	if (deliver)
+ 		q6asm_deliver_client_event(ac, ASM_CLIENT_EVENT_DATA_WRITE_DONE, h->token, r->payload);
+ }
++
++/* Retiring the old PCM must close admission under the same spinlock
++ * before the caller drains existing RCU delivery sections. No DSP
++ * packet is sent here, and an unresolved RUN stays an actual fault. */
++void q6asm_flame_normal_freeze(struct audio_client *ac)
++{
++	if (ac && ac->normal_media)
++		flame_asm_normal_run_stop(ac);
++}
++
++/* Called by the protected PCM callback inside its RCU delivery section.
++ * Initial APR validation has already authenticated body and peer. Recheck
++ * generation here so a delayed delivery cannot advance a newer PCM or
++ * submit a new period on its behalf; it never authorizes any new ACK.
++ */
++bool q6asm_flame_normal_event_current(struct audio_client *ac, u32 event,
++				     u32 token)
++{
++	unsigned long flags;
++	bool live;
++
++	if (!ac || !token)
++		return false;
++	spin_lock_irqsave(&ac->lock, flags);
++	live = ac->normal_media && ac->run_live && !ac->run_failed &&
++	       !READ_ONCE(ac->q6asm->disconnected);
++	if (event == ASM_CLIENT_EVENT_CMD_RUN_DONE)
++		live = live && ac->run_token == token && !ac->run_pending;
++	else if (event == ASM_CLIENT_EVENT_DATA_WRITE_DONE)
++		live = live && ac->write_token == token && !ac->write_pending &&
++		       ac->write_queued;
++	else
++		live = false;
++	spin_unlock_irqrestore(&ac->lock, flags);
++	return live;
++}
++
+ #endif
+ 
+ static int32_t q6asm_stream_callback(struct apr_device *adev,
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -225,6 +225,12 @@
+ 	if (READ_ONCE(prtd->flame_owner) &&
+ 	    (!READ_ONCE(prtd->flame_owner->machine_live) || READ_ONCE(prtd->flame_owner->output_fault)))
+ 		return;
++	if (READ_ONCE(prtd->flame_owner) &&
++	    (opcode == ASM_CLIENT_EVENT_CMD_RUN_DONE ||
++	     opcode == ASM_CLIENT_EVENT_DATA_WRITE_DONE) &&
++	    (!q6asm_flame_normal_event_current(prtd->audio_client, opcode, token) ||
++	     READ_ONCE(prtd->state) != Q6ASM_STREAM_RUNNING))
++		return;
+ #endif
+ 	switch (opcode) {
+ 	case ASM_CLIENT_EVENT_CMD_RUN_DONE:
+@@ -234,7 +240,17 @@
+ 	case ASM_CLIENT_EVENT_CMD_EOS_DONE:
+ 		break;
+ 	case ASM_CLIENT_EVENT_DATA_WRITE_DONE: {
+-		prtd->pcm_irq_pos += prtd->pcm_count;
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++		if (READ_ONCE(prtd->flame_owner)) {
++			/* Prepare validates buffer/period size; one authenticated
++			 * completion advances exactly one real period. Readers
++			 * must not reset the producer's position at wrap. */
++			WRITE_ONCE(prtd->pcm_irq_pos,
++				   (READ_ONCE(prtd->pcm_irq_pos) + prtd->pcm_count) %
++				   prtd->pcm_size);
++		} else
++#endif
++			prtd->pcm_irq_pos += prtd->pcm_count;
+ 		snd_pcm_period_elapsed(substream);
+ 		if (READ_ONCE(prtd->state) == Q6ASM_STREAM_RUNNING)
+ 			q6asm_pcm_write_period(prtd);
+@@ -316,6 +332,7 @@
+ 	 * callback BEFORE closing, unmapping or clearing this runtime. */
+ 	WRITE_ONCE(prtd->flame_retiring, true);
+ 	WRITE_ONCE(prtd->state, Q6ASM_STREAM_STOPPED);
++	q6asm_flame_normal_freeze(prtd->audio_client);
+ 	synchronize_rcu();
+ 	ret = flame_machine_media_gate_retire_locked(o);
+ 	if (ret)
+@@ -408,6 +425,11 @@
+ 		if (ret)
+ 			goto put_owner;
+ 	}
++	/* The previous real callbacks have been retired and drained. Only
++	 * now reset this PCM position; no old completion may start it at a
++	 * nonzero offset in a newly mapped buffer. */
++	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
++	WRITE_ONCE(prtd->pcm_irq_pos, 0);
+ 	if (!flame_pcm_buffer_valid(substream, prtd, pdata)) {
+ 		ret = -ERANGE;
+ 		goto put_owner;
+@@ -580,8 +602,6 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
+-	prtd->pcm_irq_pos = 0;
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
+ 	    of_machine_is_compatible("google,floral-sm8150")) {
+@@ -600,6 +620,9 @@
+ 		}
+ 	}
+ #endif
++
++	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
++	prtd->pcm_irq_pos = 0;
+ 	/* rate and channels are sent to audio driver */
+ 	if (prtd->state == Q6ASM_STREAM_RUNNING) {
+ 		/* clear the previous setup if any  */
+@@ -697,8 +720,13 @@
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+ 	if (READ_ONCE(prtd->flame_quarantined) || READ_ONCE(prtd->flame_retiring))
+ 		return -ESTALE;
+-	if (prtd->flame_owner && (cmd == SNDRV_PCM_TRIGGER_START ||
+-	    cmd == SNDRV_PCM_TRIGGER_RESUME || cmd == SNDRV_PCM_TRIGGER_PAUSE_RELEASE)) {
++	/* Existing STOP/PAUSE retires WRITE ownership; it cannot prove which
++	 * pending period survived hardware pause. This protected playback
++	 * supports STOP then fresh prepare, not resuming ambiguous DMA. */
++	if (prtd->flame_owner && (cmd == SNDRV_PCM_TRIGGER_PAUSE_PUSH ||
++	    cmd == SNDRV_PCM_TRIGGER_PAUSE_RELEASE || cmd == SNDRV_PCM_TRIGGER_RESUME))
++		return -ENOSYS;
++	if (prtd->flame_owner && cmd == SNDRV_PCM_TRIGGER_START) {
+ 		struct flame_audio_owner *o = prtd->flame_owner;
+ 
+ 		if (!prtd->flame_opened || !prtd->flame_mapped || !prtd->flame_routed ||
+@@ -818,6 +846,16 @@
+ 		runtime->hw = q6asm_dai_hardware_playback;
+ 	else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+ 		runtime->hw = q6asm_dai_hardware_capture;
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	/* AudioFlinger can pause in software or close/prepare this PCM.
++	 * Do not advertise an unproved hardware pause/resume of in-flight
++	 * protected periods. Other machines/capture keep their old ABI. */
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
++	    of_machine_is_compatible("google,floral-sm8150") &&
++	    (stream_id == MSM_FRONTEND_DAI_MULTIMEDIA5 ||
++	     stream_id == MSM_FRONTEND_DAI_MULTIMEDIA1))
++		runtime->hw.info &= ~(SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME);
++#endif
+ 
+ 	/* Ensure that buffer size is a multiple of period size */
+ 	ret = snd_pcm_hw_constraint_integer(runtime,
+@@ -935,6 +973,10 @@
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	struct q6asm_dai_rtd *prtd = runtime->private_data;
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	if (READ_ONCE(prtd->flame_owner))
++		return bytes_to_frames(runtime, READ_ONCE(prtd->pcm_irq_pos));
++#endif
+ 	if (prtd->pcm_irq_pos >= prtd->pcm_size)
+ 		prtd->pcm_irq_pos = 0;
+ 
+--- a/sound/soc/qcom/qdsp6/flame-media.h
++++ b/sound/soc/qcom/qdsp6/flame-media.h
+@@ -33,6 +33,8 @@
+ int q6asm_flame_clear_normal_profile(struct audio_client *ac, const struct fm_profile *p);
+ void q6asm_flame_normal_quarantine(struct audio_client *ac);
+ void q6asm_flame_normal_disable_callback(struct audio_client *ac);
++void q6asm_flame_normal_freeze(struct audio_client *ac);
++bool q6asm_flame_normal_event_current(struct audio_client *ac, u32 event, u32 token);
+ struct q6core;
+ struct flame_core_global_ack;
+ int q6afe_flame_static_prepare(struct device *dai, struct q6core *core,
