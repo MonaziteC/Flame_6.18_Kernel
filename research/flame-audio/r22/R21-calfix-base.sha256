@@ -1,0 +1,13 @@
+98952577dadf2a211ee6573557339e1916e962cc9f559e41e51dee6ba262ee85  drivers/misc/flame_security/flame-ion.c
+9c8df08d24cd87d032f460d7da9e14d1e1838c8208f5859c31ae1772a4406ffa  sound/soc/qcom/flame-machine-binder.c
+b9287a8e459f612774d067de995f6a1f1e9a678f93f7f6b08548595a5129fed4  sound/soc/qcom/flame-vi-machine.c
+a9ea662946a03099c8de4a2f167d6aa9969acabd6b41ed072ebb909bb096af6a  sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
+e02d61911cd08f59e8ebb6d8a366dcb08c749fd90a12556abbf4a30b64915875  sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c
+0603ffbedc31d48db8a58f4680f0c0019b0c4026248990b58ce38bd49b42bf30  sound/soc/qcom/qdsp6/flame-audio-cal-uapi.h
+359c5f1e9d52557edd848cc4afd1b7b73abaf071c4134a1476408f6b29c28ec1  sound/soc/qcom/qdsp6/flame-audio-owner.c
+2fe77f195cab67ceaa8a994fde0631faa4887b65b26973e9bca244bf174377d8  sound/soc/qcom/qdsp6/flame-cirrus-config.c
+3c62684112695ba74e0851a5c7278841b6554f7c70e7da0131291e6941cde41e  sound/soc/qcom/qdsp6/flame-cirrus-persist-source.c
+b8c335b66de8821b981dbf3ea57818f0d3ad5a10b7499618ae9bf129aa680e87  sound/soc/qcom/qdsp6/flame-vi-report.c
+839d1eac3e8611e1d376024f421bdd629c1eb6674637f3818ebdd4b77ca5e156  sound/soc/qcom/qdsp6/q6afe.c
+b429e6a4795e305b3aca31f3cd7501f7b77d90fabfb679586450b3374772f450  sound/soc/qcom/qdsp6/q6asm-dai.c
+f256f81537547cbdf7a053ad8ef59d61c959c62de99fa970146f3959c3ec14a4  sound/soc/qcom/qdsp6/q6core.c
