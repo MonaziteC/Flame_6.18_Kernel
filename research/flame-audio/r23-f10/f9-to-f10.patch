@@ -1,0 +1,136 @@
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -26,6 +26,9 @@
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+ #include <linux/soc/qcom/flame-apr-space.h>
+ #include <linux/overflow.h>
++#include <linux/of_platform.h>
++#include "flame-core-cal-dma.h"
++#include "flame-core-cal-dma-provider.h"
+ #include "flame-audio-owner.h"
+ #include "flame-media.h"
+ #include "../flame-machine-binder.h"
+@@ -481,6 +484,23 @@
+  * lacks known teardown. The protected prepare independently verifies the
+  * fixed preallocated buffer identity before publication; no substitute
+  * page or fabricated user fd is accepted. */
++/* Tag 1 routes DSP playback reads to SID 0x1b21 on Flame, even
++ * though the ASM component itself is attached to SID 0x1801.
++ * Prove the fixed ring belongs to the live supplier before ASM MAP.
++ */
++static bool flame_pcm_domain_valid(const struct snd_dma_buffer *buf,
++				   struct device *dev, u32 tag, u64 phys)
++{
++	u64 last;
++
++	return dev && buf->dev.dev == dev && buf->dev.type == SNDRV_DMA_TYPE_DEV &&
++	       tag == 1 && buf->bytes && IS_ALIGNED(buf->addr, 4096) &&
++	       buf->addr >= FLAME_CAL_IOVA_START &&
++	       !check_add_overflow((u64)buf->addr, (u64)buf->bytes - 1, &last) &&
++	       last <= FLAME_CAL_IOVA_END && last <= READ_ONCE(dev->bus_dma_limit) &&
++	       phys == ((u64)buf->addr | ((u64)tag << 32));
++}
++
+ static bool flame_pcm_buffer_valid(struct snd_pcm_substream *substream,
+ 				   struct q6asm_dai_rtd *prtd, struct q6asm_dai_data *pdata)
+ {
+@@ -746,9 +766,23 @@
+ 	ret = flame_audio_owner_pcm_profile_check_locked(o, rtd->card, fe, p, &ticket);
+ 	if (ret)
+ 		goto retain;
+-	/* Only the actual ordinary fixed ALSA PCM buffer, now after all
+-	 * calibration ACKs. Matching MAP handle and exact UNMAP proof
+-	 * use protected normal session transport, not the calibration owner. */
++	stage = "pcm_domain";
++	{
++		struct device *dma_dev = NULL;
++		u32 tag = 0;
++
++		ret = flame_core_cal_dma_device_locked(o->cal_dma, ticket.core, ticket.afe,
++						       &dma_dev, &tag);
++		if (!ret && !flame_pcm_domain_valid(&substream->dma_buffer, dma_dev,
++						   tag, prtd->phys))
++			ret = -EXDEV;
++		put_device(dma_dev);
++		if (ret)
++			goto retain;
++		dev_info(component->dev, "Flame F10 PCM domain verified fe=%d sid=0x1b21 bytes=%u\n",
++			 fe, (unsigned int)prtd->pcm_size);
++	}
++	/* ASM owns the PCM mapping handle. Only the DMA domain is shared. */
+ 	prtd->flame_map_attempted = true;
+ 	stage = "asm_map";
+ 	ret = q6asm_map_memory_regions(substream->stream, prtd->audio_client, prtd->phys,
+@@ -1381,7 +1415,7 @@
+ 
+ 		if (prtd->flame_quarantined)
+ 			return -ESTALE;
+-		/* snd_pcm_set_fixed_buffer_all allocated the full maximum
++		/* Fixed preallocation reserved the full maximum
+ 		 * earlier; managed malloc_pages before this callback only
+ 		 * updates length/reuses that exact fixed buffer. Retire its
+ 		 * old remote lease before changing any PCM format/geometry. */
+@@ -2115,12 +2149,63 @@
+ 	.copy		= q6asm_compr_copy,
+ };
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++/* The card binder pins the supplier with a managed device link before
++ * registering the card. ALSA keeps the allocating device for DMA free.
++ * Keep capture on its existing device and never alias the calibration data.
++ */
++static int flame_pcm_fixed_buffers(struct snd_soc_component *component,
++				   struct snd_soc_pcm_runtime *rtd, size_t size)
++{
++	struct device_node *np;
++	struct platform_device *pdev;
++	struct snd_pcm_substream *sub;
++	int stream, ret = 0;
++
++	np = of_parse_phandle(rtd->card->dev->of_node, "google,calibration-owner", 0);
++	if (!np)
++		return -ENODEV;
++	if (!of_device_is_compatible(np, "google,flame-audio-calibration") ||
++	    !of_device_is_available(np)) {
++		of_node_put(np);
++		return -EXDEV;
++	}
++	pdev = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!pdev)
++		return -EPROBE_DEFER;
++	if (!device_is_bound(&pdev->dev)) {
++		ret = -EPROBE_DEFER;
++		goto out;
++	}
++	for (stream = 0; stream < 2; stream++) {
++		struct device *dev = stream == SNDRV_PCM_STREAM_PLAYBACK ?
++				     &pdev->dev : component->dev;
++
++		for (sub = rtd->pcm->streams[stream].substream; sub; sub = sub->next) {
++			ret = snd_pcm_set_fixed_buffer(sub, SNDRV_DMA_TYPE_DEV, dev, size);
++			if (ret)
++				goto out;
++		}
++	}
++out:
++	put_device(&pdev->dev);
++	return ret;
++}
++#endif
++
+ static int q6asm_dai_pcm_new(struct snd_soc_component *component,
+ 			     struct snd_soc_pcm_runtime *rtd)
+ {
+ 	struct snd_pcm *pcm = rtd->pcm;
+ 	size_t size = q6asm_dai_hardware_playback.buffer_bytes_max;
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
++	if (of_machine_is_compatible("google,floral-sm8150") &&
++	    of_property_present(rtd->card->dev->of_node, "google,calibration-owner") &&
++	    pcm->streams[SNDRV_PCM_STREAM_PLAYBACK].substream)
++		return flame_pcm_fixed_buffers(component, rtd, size);
++#endif
+ 	return snd_pcm_set_fixed_buffer_all(pcm, SNDRV_DMA_TYPE_DEV,
+ 					    component->dev, size);
+ }
