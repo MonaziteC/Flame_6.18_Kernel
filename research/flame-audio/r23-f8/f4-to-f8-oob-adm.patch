@@ -1,0 +1,500 @@
+--- a/sound/soc/qcom/qdsp6/flame-core-cal-dma.h
++++ b/sound/soc/qcom/qdsp6/flame-core-cal-dma.h
+@@ -121,6 +121,14 @@
+ 				struct q6core *core, const struct apr_device *afe);
+ void flame_core_cal_dma_quarantine_locked(struct flame_core_cal_dma *m);
+ int flame_core_cal_dma_release_locked(struct flame_core_cal_dma *m);
++/* Return a live, epoch/domain/window-verified reference to the dedicated
++ * audio-calibration DMA device (SMMU SID 0x1b21, tag 1) for stock OOB ADM
++ * calibration MAP/SET/UNMAP. Caller holds m->lock and must put_device(). */
++int flame_core_cal_dma_device_locked(struct flame_core_cal_dma *m,
++				     const struct q6core *core,
++				     const struct apr_device *afe,
++				     struct device **dev_out,
++				     u32 *msw_out);
+ /* Exclusive caller-owned pointer, outside the pair lock. On failure keep
+  * the object and all references; never call kfree/force detach on it. */
+ int flame_core_cal_dma_destroy(struct flame_core_cal_dma **m);
+--- a/sound/soc/qcom/qdsp6/flame-core-cal-dma.c
++++ b/sound/soc/qcom/qdsp6/flame-core-cal-dma.c
+@@ -532,7 +532,7 @@
+ /* Common exact live owner + same pinned CORE/AFE pair validation, under
+  * the machine's existing retained pair lock. No fallback singleton. */
+ static int fl_core_dma_pair_locked(struct flame_core_cal_dma *m,
+-				   struct q6core *core,
++				   const struct q6core *core,
+ 				   const struct apr_device *afe)
+ {
+ 	struct flame_audio_provider_view view;
+@@ -982,6 +982,53 @@
+ 		m->state = FL_CORE_DMA_QUARANTINED;
+ }
+ 
++int flame_core_cal_dma_device_locked(struct flame_core_cal_dma *m,
++				     const struct q6core *core,
++				     const struct apr_device *afe,
++				     struct device **dev_out,
++				     u32 *msw_out)
++{
++	struct of_phandle_args args;
++	u64 limit;
++	bool valid;
++	int ret;
++
++	if (!dev_out || !msw_out)
++		return -EINVAL;
++	*dev_out = NULL;
++	*msw_out = 0;
++	if (!m || !core || !afe)
++		return -EINVAL;
++	lockdep_assert_held(m->lock);
++	if (PAGE_SIZE != 4096 || !m->local_checked ||
++	    m->state != FL_CORE_DMA_EMPTY || m->snapshot || m->attach || m->sgt)
++		return -ESTALE;
++	ret = fl_core_dma_pair_locked(m, core, afe);
++	if (ret)
++		return ret;
++	limit = READ_ONCE(m->supplier->bus_dma_limit);
++	if (dma_get_mask(m->supplier) != FLAME_CAL_DMA_MASK ||
++	    m->supplier->coherent_dma_mask != FLAME_CAL_DMA_MASK ||
++	    limit < FLAME_CAL_IOVA_START + 2 * PAGE_SIZE - 1 ||
++	    limit > FLAME_CAL_IOVA_END)
++		return -ERANGE;
++	if (of_count_phandle_with_args(m->supplier->of_node, "iommus",
++				       "#iommu-cells") != 1 ||
++	    of_parse_phandle_with_args(m->supplier->of_node, "iommus",
++				       "#iommu-cells", 0, &args))
++		return -EXDEV;
++	valid = args.args_count == 2 && args.args[0] == 0x1b21 &&
++		!args.args[1] &&
++		of_device_is_compatible(args.np, "qcom,sm8150-smmu-500");
++	if (valid)
++		*msw_out = args.args[0] & 0xf;
++	of_node_put(args.np);
++	if (!valid)
++		return -EXDEV;
++	*dev_out = get_device(m->supplier);
++	return 0;
++}
++
+ int flame_core_cal_dma_destroy(struct flame_core_cal_dma **slot)
+ {
+ 	struct flame_core_cal_dma *m;
+--- a/sound/soc/qcom/qdsp6/flame-media.h
++++ b/sound/soc/qcom/qdsp6/flame-media.h
+@@ -16,6 +16,8 @@
+ struct flame_media *flame_media_bind(struct snd_soc_card *card);
+ int flame_media_controls(struct flame_media *m);
+ int q6adm_flame_set(struct q6copp *copp, const struct fm_profile *p);
++int q6adm_flame_set_oob(struct q6copp *copp, const struct fm_profile *p,
++			struct device *cal_dev, u32 addr_msw);
+ struct q6copp *q6adm_flame_open_exclusive(struct device *dev, const struct fm_profile *p);
+ void q6adm_flame_quarantine(struct q6copp *copp);
+ struct audio_client *q6asm_flame_acquire(struct device *dev, int dai_id,
+--- a/sound/soc/qcom/qdsp6/q6adm.c
++++ b/sound/soc/qcom/qdsp6/q6adm.c
+@@ -23,13 +23,22 @@
+ #include <dt-bindings/soc/qcom,apr.h>
+ #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++#include <linux/dma-mapping.h>
++#include <linux/overflow.h>
++#include <linux/string.h>
++#include "flame-core-cal-dma-provider.h"
+ #include "flame-media.h"
+ #endif
+ 
++#define ADM_CMD_SHARED_MEM_MAP_REGIONS		0x00010322
++#define ADM_CMDRSP_SHARED_MEM_MAP_REGIONS	0x00010323
++#define ADM_CMD_SHARED_MEM_UNMAP_REGIONS	0x00010324
+ #define ADM_CMD_DEVICE_OPEN_V5		0x00010326
+ #define ADM_CMDRSP_DEVICE_OPEN_V5	0x00010329
+ #define ADM_CMD_DEVICE_CLOSE_V5		0x00010327
+ #define ADM_CMD_MATRIX_MAP_ROUTINGS_V5	0x00010325
++#define ADSP_MEMORY_MAP_SHMEM8_4K_POOL	3
++#define FLAME_ADM_OOB_MAP_BYTES		8192U
+ 
+ #define TIMEOUT_MS 1000
+ #define INVALID_COPP_ID 0xFF
+@@ -74,6 +83,7 @@
+ 	u32 pending_response;
+ 	u32 reply_status;
+ 	u32 reply_opcode;
++	u32 reply_mem_handle;
+ 	u16 reply_copp_id;
+ 	u16 reply_raw_copp;
+ 	u16 reply_hdr_field;
+@@ -144,13 +154,13 @@
+ 	Q6ADM_UNKNOWN,
+ };
+ 
+-static int q6adm_apr_send_sync(struct q6adm *adm, struct apr_pkt *pkt,
+-			      u32 response, u16 *copp_id,
+-			      enum q6adm_sync_outcome *outcome, bool strict)
++static int q6adm_apr_send_sync_ex(struct q6adm *adm, struct apr_pkt *pkt,
++				  u32 response, u16 *copp_id, u32 *mem_handle,
++				  enum q6adm_sync_outcome *outcome, bool strict)
+ {
+ 	unsigned long flags, done;
+ 	s64 seq;
+-	u32 status, rsp_opcode;
++	u32 status, rsp_opcode, rsp_mem_handle;
+ 	u16 id, rsp_raw_copp, rsp_hdr, rsp_pkt, rsp_rsv;
+ 	int ret, reply_error, rsp_pay;
+ 
+@@ -178,6 +188,7 @@
+ 	adm->pending_strict = strict;
+ 	adm->reply_status = 0;
+ 	adm->reply_opcode = 0;
++	adm->reply_mem_handle = 0;
+ 	adm->reply_copp_id = 0;
+ 	adm->reply_raw_copp = 0;
+ 	adm->reply_hdr_field = 0;
+@@ -207,6 +218,7 @@
+ 	spin_lock_irqsave(&adm->reply_lock, flags);
+ 	status = adm->reply_status;
+ 	rsp_opcode = adm->reply_opcode;
++	rsp_mem_handle = adm->reply_mem_handle;
+ 	id = adm->reply_copp_id;
+ 	rsp_raw_copp = adm->reply_raw_copp;
+ 	rsp_hdr = adm->reply_hdr_field;
+@@ -233,6 +245,8 @@
+ 		*outcome = Q6ADM_ACKNOWLEDGED;
+ 		if (copp_id)
+ 			*copp_id = id;
++		if (mem_handle)
++			*mem_handle = rsp_mem_handle;
+ 		ret = 0;
+ 	}
+ 	if (ret && strict)
+@@ -245,6 +259,14 @@
+ 	return ret;
+ }
+ 
++static int q6adm_apr_send_sync(struct q6adm *adm, struct apr_pkt *pkt,
++			      u32 response, u16 *copp_id,
++			      enum q6adm_sync_outcome *outcome, bool strict)
++{
++	return q6adm_apr_send_sync_ex(adm, pkt, response, copp_id, NULL,
++				      outcome, strict);
++}
++
+ static int q6adm_device_close(struct q6adm *adm, struct q6copp *copp,
+ 			      int port_id)
+ {
+@@ -322,7 +344,8 @@
+ 	unsigned long flags;
+ 
+ 	if (hdr->opcode != APR_BASIC_RSP_RESULT &&
+-	    hdr->opcode != ADM_CMDRSP_DEVICE_OPEN_V5)
++	    hdr->opcode != ADM_CMDRSP_DEVICE_OPEN_V5 &&
++	    hdr->opcode != ADM_CMDRSP_SHARED_MEM_MAP_REGIONS)
+ 		return 0;
+ 
+ 	spin_lock_irqsave(&adm->reply_lock, flags);
+@@ -346,15 +369,21 @@
+ 		adm->reply_hdr_field = hdr->hdr_field;
+ 		adm->reply_pkt_size = hdr->pkt_size;
+ 		adm->reply_payload_size = data->payload_size;
+-		/* The OEM ADM OPEN_V5 producer and APR END_COMMAND use the
+-		 * same v1/8-word allocator. Both actual result bodies are
+-		 * eight bytes. Accept EVENT (0x0081) for dedicated OPEN_V5
+-		 * alongside CMD_RSP (0x0181). Preserve the existing 20-byte
+-		 * path and all pending command, reversed peer/port and
+-		 * COPP-id checks. */
++		/* The OEM ADM OPEN_V5, SHARED_MEM_MAP and APR END_COMMAND
++		 * producers use the same v1/8-word allocator. OPEN_V5 and
++		 * BASIC bodies are 8 bytes (40B pkt); dedicated MAP handle
++		 * body is 4 bytes (36B pkt). Accept EVENT (0x0081) alongside
++		 * CMD_RSP (0x0181) only for the dedicated OPEN_V5 and MAP
++		 * opcodes. Preserve the existing 20-byte path and all pending
++		 * command, reversed peer/port, COPP-id and handle checks. */
+ 		if (hdr->hdr_field == 0x0181 ||
+-		    (hdr->opcode == ADM_CMDRSP_DEVICE_OPEN_V5 && hdr->hdr_field == 0x0081)) {
+-			if (data->payload_size != 8 || hdr->pkt_size != 40)
++		    ((hdr->opcode == ADM_CMDRSP_DEVICE_OPEN_V5 ||
++		      hdr->opcode == ADM_CMDRSP_SHARED_MEM_MAP_REGIONS) &&
++		     hdr->hdr_field == 0x0081)) {
++			unsigned int body =
++				hdr->opcode == ADM_CMDRSP_SHARED_MEM_MAP_REGIONS ? 4 : 8;
++
++			if (data->payload_size != (int)body || hdr->pkt_size != 32 + body)
+ 				goto malformed;
+ 		} else if (data->payload_size < 0 || APR_HDR_FIELD_SIZE_BYTES(hdr->hdr_field) != sizeof(*hdr) ||
+ 			   (unsigned int)data->payload_size + sizeof(*hdr) != hdr->pkt_size) {
+@@ -368,11 +397,26 @@
+ 		memcpy(&result, data->payload, sizeof(result));
+ 		if (result.opcode != adm->pending_command)
+ 			goto out;
+-		/* Only the dedicated OPEN response can supply a real COPP id. */
++		/* Only dedicated OPEN / MAP responses can supply a real COPP id or handle. */
+ 		if (adm->pending_response != adm->pending_command &&
+ 		    !result.status)
+ 			goto out;
+ 		adm->reply_status = result.status;
++	} else if (hdr->opcode == ADM_CMDRSP_SHARED_MEM_MAP_REGIONS) {
++		__le32 raw_handle;
++		u32 handle;
++
++		if (adm->pending_command != ADM_CMD_SHARED_MEM_MAP_REGIONS ||
++		    adm->pending_response != hdr->opcode)
++			goto out;
++		if (!data->payload || data->payload_size != (int)sizeof(raw_handle))
++			goto malformed;
++		memcpy(&raw_handle, data->payload, sizeof(raw_handle));
++		handle = le32_to_cpu(raw_handle);
++		if (!handle)
++			goto malformed;
++		adm->reply_status = 0;
++		adm->reply_mem_handle = handle;
+ 	} else {
+ 		if (adm->pending_command != ADM_CMD_DEVICE_OPEN_V5 ||
+ 		    adm->pending_response != hdr->opcode)
+@@ -855,6 +899,197 @@
+ 	kfree_sensitive(pkt);
+ 	return ret;
+ }
++
++struct flame_adm_oob_map_pkt {
++	struct apr_hdr hdr;
++	__le16 mem_pool_id;
++	__le16 num_regions;
++	__le32 property_flag;
++	__le32 shm_addr_lsw;
++	__le32 shm_addr_msw;
++	__le32 mem_size_bytes;
++} __packed;
++
++struct flame_adm_oob_set_pkt {
++	struct apr_hdr hdr;
++	__le32 addr_lsw;
++	__le32 addr_msw;
++	__le32 mem_map_handle;
++	__le32 data_payload_size;
++} __packed;
++
++struct flame_adm_oob_unmap_pkt {
++	struct apr_hdr hdr;
++	__le32 mem_map_handle;
++} __packed;
++
++/*
++ * Stock Pixel 4 OOB ADM_CMD_SET_PP_PARAMS_V6 over the verified dedicated
++ * audio-calibration SMMU SID (0x1b21, tag 1, window 0x10000000..0x1fffefff).
++ * Keeps every APR packet <= 40 bytes (40B MAP, 36B SET_PP_V6 OOB, 24B UNMAP)
++ * so the complete 4164B V3 ADM table never requires a 4200B GLINK intent.
++ * Never logs DMA addresses, handles or calibration bytes; quarantines the
++ * coherent mapping on any uncertain remote outcome or unconfirmed UNMAP.
++ */
++int q6adm_flame_set_oob(struct q6copp *c, const struct fm_profile *p,
++			struct device *cal_dev, u32 addr_msw)
++{
++	const struct fm_schema *schema;
++	struct flame_adm_oob_map_pkt map_pkt = {};
++	struct flame_adm_oob_set_pkt set_pkt = {};
++	struct flame_adm_oob_unmap_pkt unmap_pkt = {};
++	enum q6adm_sync_outcome map_outcome = Q6ADM_NOT_SENT;
++	enum q6adm_sync_outcome set_outcome = Q6ADM_NOT_SENT;
++	enum q6adm_sync_outcome unmap_outcome = Q6ADM_NOT_SENT;
++	dma_addr_t dma_addr = 0;
++	void *cpu_addr;
++	u64 limit, last;
++	u32 handle = 0;
++	bool primary;
++	int port, ret, set_ret, unmap_ret;
++
++	static_assert(sizeof(map_pkt) == 40);
++	static_assert(sizeof(set_pkt) == 36);
++	static_assert(sizeof(unmap_pkt) == 24);
++	static_assert(FLAME_ADM_OOB_MAP_BYTES >= FM_ADM_N &&
++		      (FLAME_ADM_OOB_MAP_BYTES % 4096U) == 0);
++
++	if (!p || !c || !cal_dev || addr_msw != 1 || PAGE_SIZE != 4096 ||
++	    !c->flame_exclusive || !c->opened || c->uncertain ||
++	    c->id == INVALID_COPP_ID || c->id == 0xffff ||
++	    c->path != ADM_PATH_PLAYBACK || c->afe_port != TERTIARY_TDM_RX_0 ||
++	    c->channels != 2 || c->rate != 48000 || c->mode ||
++	    (p->rx_acdb != 513 && p->rx_acdb != 514) || c->acdb_id != p->rx_acdb ||
++	    c->app_type != p->app ||
++	    c->topology != p->adm_top || c->bit_width != p->bits)
++		return -EINVAL;
++	primary = p->app == 69936 && p->bits == 16;
++	if (!primary && !(p->app == 69940 && p->bits == 24))
++		return -EINVAL;
++	schema = primary ? &fm_adm_primary_schema : &fm_adm_deep_schema;
++	if (p->adm_top != schema->topology)
++		return -EINVAL;
++	ret = fm_check(p->adm_data, FM_ADM_N, schema->bytes, schema->digest);
++	if (ret)
++		return ret;
++	port = q6afe_get_port_id(c->afe_port);
++	if (port != 0x9020)
++		return -EXDEV;
++	limit = READ_ONCE(cal_dev->bus_dma_limit);
++	if (dma_get_mask(cal_dev) != FLAME_CAL_DMA_MASK ||
++	    cal_dev->coherent_dma_mask != FLAME_CAL_DMA_MASK ||
++	    limit < FLAME_CAL_IOVA_START + FLAME_ADM_OOB_MAP_BYTES - 1 ||
++	    limit > FLAME_CAL_IOVA_END)
++		return -ERANGE;
++
++	get_device(cal_dev);
++	cpu_addr = dma_alloc_coherent(cal_dev, FLAME_ADM_OOB_MAP_BYTES,
++				      &dma_addr, GFP_KERNEL);
++	if (!cpu_addr) {
++		put_device(cal_dev);
++		return -ENOMEM;
++	}
++	if (!dma_addr || !IS_ALIGNED(dma_addr, 4096) ||
++	    check_add_overflow((u64)dma_addr, (u64)FLAME_ADM_OOB_MAP_BYTES - 1, &last) ||
++	    dma_addr < FLAME_CAL_IOVA_START || last > FLAME_CAL_IOVA_END ||
++	    last > limit || last >= U32_MAX ||
++	    (u32)dma_addr == (u32)(0U - FLAME_ADM_OOB_MAP_BYTES)) {
++		dma_free_coherent(cal_dev, FLAME_ADM_OOB_MAP_BYTES, cpu_addr, dma_addr);
++		put_device(cal_dev);
++		return -ERANGE;
++	}
++
++	memcpy(cpu_addr, p->adm_data, FM_ADM_N);
++	memset((u8 *)cpu_addr + FM_ADM_N, 0, FLAME_ADM_OOB_MAP_BYTES - FM_ADM_N);
++	dma_wmb();
++
++	map_pkt.hdr.hdr_field = APR_SEQ_CMD_HDR_FIELD;
++	map_pkt.hdr.pkt_size = sizeof(map_pkt);
++	map_pkt.hdr.src_port = 0;
++	map_pkt.hdr.dest_port = 0;
++	map_pkt.hdr.opcode = ADM_CMD_SHARED_MEM_MAP_REGIONS;
++	map_pkt.mem_pool_id = cpu_to_le16(ADSP_MEMORY_MAP_SHMEM8_4K_POOL);
++	map_pkt.num_regions = cpu_to_le16(1);
++	map_pkt.property_flag = 0;
++	map_pkt.shm_addr_lsw = cpu_to_le32((u32)dma_addr);
++	map_pkt.shm_addr_msw = cpu_to_le32(addr_msw);
++	map_pkt.mem_size_bytes = cpu_to_le32(FLAME_ADM_OOB_MAP_BYTES);
++
++	ret = q6adm_apr_send_sync_ex(c->adm, (struct apr_pkt *)&map_pkt,
++				     ADM_CMDRSP_SHARED_MEM_MAP_REGIONS,
++				     NULL, &handle, &map_outcome, true);
++	if (ret || map_outcome != Q6ADM_ACKNOWLEDGED || !handle) {
++		if (!ret)
++			ret = -EPROTO;
++		if (map_outcome == Q6ADM_NOT_SENT) {
++			memzero_explicit(cpu_addr, FLAME_ADM_OOB_MAP_BYTES);
++			dma_free_coherent(cal_dev, FLAME_ADM_OOB_MAP_BYTES,
++					  cpu_addr, dma_addr);
++			put_device(cal_dev);
++		} else {
++			dev_err(c->adm->dev,
++				"Flame normal ADM OOB stage=map ret=%d; mapping quarantined\n",
++				ret);
++		}
++		return ret;
++	}
++	dev_info(c->adm->dev, "Flame normal ADM OOB MAP ACK bytes=%u\n",
++		 FLAME_ADM_OOB_MAP_BYTES);
++
++	set_pkt.hdr.hdr_field = APR_SEQ_CMD_HDR_FIELD;
++	set_pkt.hdr.pkt_size = sizeof(set_pkt);
++	set_pkt.hdr.src_port = port;
++	set_pkt.hdr.dest_port = c->id;
++	set_pkt.hdr.opcode = FM_ADM_SET;
++	set_pkt.addr_lsw = cpu_to_le32((u32)dma_addr);
++	set_pkt.addr_msw = cpu_to_le32(addr_msw);
++	set_pkt.mem_map_handle = cpu_to_le32(handle);
++	set_pkt.data_payload_size = cpu_to_le32(FM_ADM_N);
++
++	set_ret = q6adm_apr_send_sync_ex(c->adm, (struct apr_pkt *)&set_pkt,
++					 FM_ADM_SET, NULL, NULL,
++					 &set_outcome, true);
++	if (!set_ret && set_outcome == Q6ADM_ACKNOWLEDGED) {
++		dev_info(c->adm->dev, "Flame normal ADM OOB PP ACK bytes=%u\n",
++			 FM_ADM_N);
++	} else {
++		if (!set_ret)
++			set_ret = -EPROTO;
++		if (set_outcome != Q6ADM_NOT_SENT && set_outcome != Q6ADM_REJECTED) {
++			dev_err(c->adm->dev,
++				"Flame normal ADM OOB stage=set ret=%d; mapping quarantined\n",
++				set_ret);
++			return set_ret;
++		}
++		dev_err(c->adm->dev, "Flame normal ADM OOB stage=set ret=%d\n",
++			set_ret);
++	}
++
++	unmap_pkt.hdr.hdr_field = APR_SEQ_CMD_HDR_FIELD;
++	unmap_pkt.hdr.pkt_size = sizeof(unmap_pkt);
++	unmap_pkt.hdr.src_port = 0;
++	unmap_pkt.hdr.dest_port = 0;
++	unmap_pkt.hdr.opcode = ADM_CMD_SHARED_MEM_UNMAP_REGIONS;
++	unmap_pkt.mem_map_handle = cpu_to_le32(handle);
++
++	unmap_ret = q6adm_apr_send_sync_ex(c->adm, (struct apr_pkt *)&unmap_pkt,
++					   ADM_CMD_SHARED_MEM_UNMAP_REGIONS,
++					   NULL, NULL, &unmap_outcome, true);
++	if (!unmap_ret && unmap_outcome == Q6ADM_ACKNOWLEDGED) {
++		dev_info(c->adm->dev, "Flame normal ADM OOB UNMAP ACK\n");
++		memzero_explicit(cpu_addr, FLAME_ADM_OOB_MAP_BYTES);
++		dma_free_coherent(cal_dev, FLAME_ADM_OOB_MAP_BYTES,
++				  cpu_addr, dma_addr);
++		put_device(cal_dev);
++		return set_ret;
++	}
++	if (!unmap_ret)
++		unmap_ret = -EPROTO;
++	dev_err(c->adm->dev,
++		"Flame normal ADM OOB stage=unmap ret=%d; mapping quarantined\n",
++		unmap_ret);
++	return set_ret ?: unmap_ret;
++}
+ #endif
+ 
+ static int q6adm_probe(struct apr_device *adev)
+--- a/sound/soc/qcom/qdsp6/q6routing.c
++++ b/sound/soc/qcom/qdsp6/q6routing.c
+@@ -24,7 +24,7 @@
+ #include "q6adm.h"
+ #include "q6routing.h"
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+-#include <linux/soc/qcom/flame-apr-space.h>
++#include "flame-core-cal-dma.h"
+ #include "flame-media.h"
+ #include "flame-audio-owner.h"
+ #include "../flame-machine-binder.h"
+@@ -491,7 +491,9 @@
+ 	struct session_data *session, *pdata;
+ 	struct route_payload payload = { .num_copps = 1, .port_id = { TERTIARY_TDM_RX_0 } };
+ 	struct q6copp *copp;
++	struct device *cal_dev = NULL;
+ 	const char *stage = "precheck";
++	u32 cal_msw = 0;
+ 	int idx, ret;
+ 
+ 	if (!o || !card || !p || !ticket || !data || stream_id != fedai + 1 ||
+@@ -547,12 +549,13 @@
+ 		ret = q6adm_matrix_map(data->dev, ADM_PATH_PLAYBACK, payload, LEGACY_PCM_MODE);
+ 	}
+ 	if (!ret) {
+-		stage = "apr_check";
++		stage = "cal_dev_check";
+ 		ret = flame_audio_owner_pcm_profile_check_locked(o, card, fedai, p, ticket);
+ 	}
+ 	if (!ret) {
+-		stage = "apr";
+-		ret = flame_apr_prepare(ticket->afe, 4200);
++		stage = "cal_dev";
++		ret = flame_core_cal_dma_device_locked(o->cal_dma, ticket->core, ticket->afe,
++						       &cal_dev, &cal_msw);
+ 	}
+ 	if (!ret) {
+ 		stage = "set_check";
+@@ -560,8 +563,10 @@
+ 	}
+ 	if (!ret) {
+ 		stage = "set";
+-		ret = q6adm_flame_set(copp, p);
++		ret = q6adm_flame_set_oob(copp, p, cal_dev, cal_msw);
+ 	}
++	if (cal_dev)
++		put_device(cal_dev);
+ 	if (!ret) {
+ 		stage = "post_check";
+ 		ret = flame_audio_owner_pcm_profile_check_locked(o, card, fedai, p, ticket);

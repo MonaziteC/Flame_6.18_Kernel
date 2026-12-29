@@ -1,0 +1,49 @@
+{
+  "candidate": "R23-F8-Stock-OOB-ADM-SharedMem",
+  "base": "Exact R23-F4 kernel baseline (108/108 verified on ACK android17-6.18 3dd93d5f1d922d5aa97103f2322c46b724c62e17, including R22f + R22g + R22h + 11 ordered F4 patches)",
+  "release": "6.18.39-4k-g3dd93d5f1d92-dirty",
+  "compiler": "Ubuntu clang 18.1.3 + LLD 18.1.3 + pahole v1.30",
+  "pixelos_system_modified": false,
+  "base_config_sha256": "a6da2f9786335b1e20ba36a2600ae00d5ec6297e195dea85bd75665d17ab2afe",
+  "ikcfg_sha256": "a6da2f9786335b1e20ba36a2600ae00d5ec6297e195dea85bd75665d17ab2afe",
+  "Image_sha256": "6ca0234052d985d4ebf884a759e493c32a18ed47b8c687f2bff33574555c95a8",
+  "Image_gzip_sha256": "20c5625efc8b79e73f1bf59932be07afa7300286e403102fb6c0c7210b96a153",
+  "DTB_sha256": "10c423ad1c7b4dbc5514f47d095e3f46168cb394f54bf87a8429542b544153af",
+  "ramdisk_sha256": "a443971b11c758ff10c6abff660d82165e8fbc74f3a3a223744b3f1e8cdaa0b1",
+  "1-loader.img_sha256": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc",
+  "2-ram.img_sha256": "ac2bedb84e556b679519641849412a50030a5c9fba4d9aa4d032ed4427e2722b",
+  "boot_img_bytes": 24268800,
+  "kernel_compression": "Image.gz (gzip, matching Pixel 4 ABL)",
+  "boot_id_mkbootimg_v2_match": true,
+  "ramdisk_ko_crc_check": {
+    "modules": 8,
+    "total_crcs": 420,
+    "missing": 0,
+    "mismatches": 0
+  },
+  "host_tests": {
+    "r23_f8_test_f8_oob_adm": "PASS (43 UBSan cases: 23 q6adm_callback MAP/UNMAP/framing + 20 q6adm_flame_set_oob wire/IOVA/quarantine/non-secret-log)",
+    "r22g_test_defer": "PASS",
+    "r23_f4_test_clean_standby": "PASS (11 authority/fault/quiescence cases)",
+    "r23_f4_test_period_wait": "PASS",
+    "r23_f4_test_observer": "PASS (82 strict standby observer cases)"
+  },
+  "r23_f8_delta_files": [
+    "sound/soc/qcom/qdsp6/flame-core-cal-dma.h",
+    "sound/soc/qcom/qdsp6/flame-core-cal-dma.c",
+    "sound/soc/qcom/qdsp6/flame-media.h",
+    "sound/soc/qcom/qdsp6/q6adm.c",
+    "sound/soc/qcom/qdsp6/q6routing.c"
+  ],
+  "r23_f8_patch_sha256": "486c7a8dc1317e1eb035080a62c5386ee014e36498dcbaa973264420f3d3fb48",
+  "r23_f8_fix_summary": "Replace 4200B in-band ADM PP GLINK intent (which timed out with stage=apr ret=-110 on R23-F6 real hardware) with stock Pixel 4 OOB shared-memory ADM MAP (40B 0x10322) -> SET_PP_V6 OOB (36B 0x1035d) -> UNMAP (24B 0x10324) over the verified audio-calibration SMMU SID 0x1b21 (tag 1, window 0x10000000..0x1fffefff), keeping all APR packets <= 40 bytes with fail-closed quarantine on uncertain remote outcomes.",
+  "phone_audio": "unverified_pending_device_test",
+  "split_artifacts": {
+    "00-Merge-and-Extract-R22d.cmd": "9d7ff1c1411af318d371c40656ef4ea163c76a17cb7d89616c8e7d689bd67041",
+    "flame-r22d-kit-part1.zip": "7db7f93ac1d42ce202acdd09a37a16ad161ef3cb9c1605e44a0d0e9b6ccb9689",
+    "flame-r22d-kit-part2.zip": "940c12288341339a3f24707b0049523d3dd123f41a286c3ff61e030c059b0abb",
+    "flame-r22d-kit-part3.zip": "5fdbe08366c98319db3bbd710b12e9a8e81c5d377fb9628245eadfd4783c5880",
+    "flame-r22d-kit-part4.zip": "493da08e07144309ea70f24f82a755c9e8b122393e809d551905af61f97c45ae"
+  },
+  "qemu_arm64_smoke": "PASS (extracted from packed 2-ram.img: Linux 6.18.39-4k-g3dd93d5f1d92-dirty -> flamelog.ko -> FLAME-PROBE PID1_READY -> V18 using PixelOS system-as-root -> system, system_ext, vendor, product mounted -> cgroup2 ready -> V18 CI FIRMWARE FSTAB OK)"
+}
