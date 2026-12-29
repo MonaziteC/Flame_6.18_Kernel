@@ -64,3 +64,12 @@ See `BUILD-EVIDENCE.json` for full provenance and verification fields.
   - Every ringtone track (`ST=2`, `Usg=6`, `session=505`, `AUDIO_DEVICE_OUT_SPEAKER_SAFE`) showed `L dB = 0`, `R dB = 0`, `VS dB = 0`, `PortMuted = false`, **but `PortVol dB = nan` and effective gain `G db = -inf`**.
   - Because `G db = -inf` (`0.0f`), `AudioMixer` multiplies all ringtone samples by zero before writing to `audio_hw_primary`, directly explaining both `Signal power history: (none)` and kernel `Flame F12 PCM WARNING: first 50 copies all-zero`.
   - Next target: inspect vendor `audio_policy_volumes.xml` / `default_volume_tables.xml` (`AUDIO_DEVICE_OUT_SPEAKER_SAFE` / `STREAM_RING` curve) and `AudioPolicyManager` (`setMinVolumeIndexForGroup: Invalid group id -1`).
+- **Confirmed Vendor Root Cause & Live Verification (`audio_policy_volumes.xml`)**:
+  - `logcat` (`AS.AudioService`) looped every 2s with `onVolumeRangeInitRequestFromNative: Failed to init min/max for volume group -1 for stream 11` (`AUDIO_STREAM_ASSISTANT`) -> `initStreamVolume failed with 1 will retry`.
+  - Root cause: `R23-F6` `/vendor/etc/audio_policy_volumes.xml` (derived from Pixel 4 stock Android 13) omits `AUDIO_STREAM_ASSISTANT` (`stream 11`), blocking `AudioService` from initializing `Index Min/Max` for **all** volume groups (all stuck at `-1 / -1` -> `PortVol dB = nan` -> `-inf dB` silence).
+  - Live bind-mount of `/vendor/etc/audio_policy_volumes.xml` with `vendor-audio_policy_volumes-assistant.xml` appended + userspace restart (`stop; start`) verified:
+    - `AUDIO_STREAM_ASSISTANT (id: 3)` mapped to `AUDIO_STREAM_ASSISTANT(11)`
+    - `AUDIO_STREAM_MUSIC (id: 6)`: `Index Min = 00`, `Index Max = 25`, `0002 : 10`
+    - `AUDIO_STREAM_RING (id: 10)`: `Index Min = 00`, `Index Max = 07`, `0002 : 05`
+    - `AudioFlinger` track `PortVol dB` recovered from `nan` to `-12`.
+  - **Deployment requirement**: Live `stop; start` soft-reboot leaves `vendor.audio-hal` (`audio_hw_primary`) in `-EAGAIN` (`out_standby_locked_by_stream`) because HAL postboot calibration does not re-run cleanly across soft userspace restarts. Bake `vendor-audio_policy_volumes-assistant.xml` directly into `/vendor/etc/audio_policy_volumes.xml` (in `R23-F7` vendor image or vendor overlay) and perform a normal cold boot (`fastboot boot 2-ram.img`).
