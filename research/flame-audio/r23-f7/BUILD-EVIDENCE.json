@@ -1,0 +1,75 @@
+{
+  "status": "isolated source candidate, host objects compiled; no F7 phone or image produced",
+  "base_ACK": "3dd93d5f1d922d5aa97103f2322c46b724c62e17",
+  "F6_vendor": "ab5a7da5bccbd081ed6b4e4e60fe4754f576b31999018cfa3a15779f839c67e1",
+  "patch_sha256": "2c7029620d8439e3960e1bbf63737605b90f72d1da0dc366640d6678abce4bd3",
+  "test_sha256": "a88881c5ffc4909e5df013cbe63eb66cbf61679b72745866047038765f56ae84",
+  "changed_sources": {
+    "drivers/rpmsg/qcom_glink_native.c": {
+      "before": "85e181b0814ebe36965bff10bcbb09ddaa213c8a3e9a30b2ba4ca0c4e742ecb2",
+      "after": "703e41f8221c62dad73cda948aed5229aad1abcd206e1d0789a664efd82e8bbd"
+    },
+    "include/linux/soc/qcom/flame-apr-space.h": {
+      "before": "5b7a8dc35258fae4a6310187cb7ec896290f78403d405298cc96cc934334b929",
+      "after": "ccf1bcd33486d65eecaaabd7416f1c8fa89a2d054f92671141c3bb35ad8ce105"
+    },
+    "sound/soc/qcom/qdsp6/flame-media-wire.h": {
+      "before": "690126b75d4ec6574388fdb1603a5d21b254218bd4579cc76e8feb080129d4b2",
+      "after": "e3bd0445d40aebb2fd51ecfbe00c8033c6aacf3005c02600413843ee2a928967"
+    },
+    "sound/soc/qcom/qdsp6/flame-media.h": {
+      "before": "8a0d8db4987d01829c7a7a648076e2fd2c6e42705868885ee352bc456ba8f6f1",
+      "after": "f3f745169d0a08abf9f141d996469fb07e9adf4631e3821972e4fa02cd22ed1e"
+    },
+    "sound/soc/qcom/qdsp6/q6adm.c": {
+      "before": "3e03729426443584199cd8e56ef68a70bd5fcb4c25e764e0ae588ba8a6d46c21",
+      "after": "894f6f8423b054ce89640858ac201c9585ad1ca8740bd4225eea9ad962a1898a"
+    },
+    "sound/soc/qcom/qdsp6/q6routing.c": {
+      "before": "87e39e3c3f32cae88a9c3ca60484c6d14bbca90f9c3ab2beb88cba53218d1e7c",
+      "after": "e604ededd7d8df97d5342ba11ee70866c435fc77c2b913a9618e475518358c62"
+    }
+  },
+  "build": {
+    "toolchain": "clang 19.1.7 ARM64",
+    "exitcode": 0,
+    "warnings": 0,
+    "objects": {
+      "drivers/rpmsg/qcom_glink_native.o": "89b27629db0e80d11b0b5fb612a8a3aad33107706b4db6ab12694f9fb5e451c1",
+      "sound/soc/qcom/qdsp6/q6adm.o": "4327e98c78799e3ab2c880b6ae9265d7a96e25128c0b7b246c3c735ff906244a",
+      "sound/soc/qcom/qdsp6/q6routing.o": "c96e16a4a5300669d52152428a2b199c00185dbbd0723bdbbbccecaf00df1679",
+      "sound/soc/qcom/qdsp6/flame-media.o": "384d16de038f5a704960135acfc39dc99e63f6dbecdcfe14dd4fafb9063d76c0",
+      "sound/soc/qcom/qdsp6/q6asm-dai.o": "9ffc4f6882148a6082e82126b6ece6268f2825f8b5cf5887cd3c83c4adbc0e4d"
+    }
+  },
+  "local_test_counts": {
+    "real_vendor_keys": 4,
+    "exact_total_table_bytes": 4164,
+    "single_byte_corruption_rejections": 33312,
+    "route_failure_cases": 17,
+    "glink_size_cases": 8193,
+    "old_adm_callback_cases": 312
+  },
+  "real_F6_evidence": "CORE map/register/unmap, AFE protected RX/TX and Cirrus VI/health, ASM OPEN/FORMAT/PP, ADM OPEN and MATRIX completed. q6routing stage=apr ret=-110 before ADM PP send, corresponding to bounded GLINK intent(4200) 1500ms wait. No F6 PP ACK, RUN or physical audio.",
+  "proposed_wire": {
+    "complete_records": [
+      7,
+      1
+    ],
+    "payload_bytes": [
+      148,
+      4016
+    ],
+    "APR_bytes": [
+      184,
+      4052
+    ],
+    "last_param_bytes": 4000,
+    "same_COPP": true,
+    "original_order_and_full_digest_checked": true,
+    "each_strict_ACK_required": true,
+    "any_failure_quarantine_no_replay": true,
+    "old_diagnostic_4200_preserved": true
+  },
+  "limitations": "Actual remote intent size capacity is unproved. Original regular stock cal uses OOB; original stock also exposes in-band V6 per-complete-param and arbitrary prepacked param commands. F7 uses legal complete in-band record batches with the exact old whole-table bytes, not a claim to reproduce stock OOB wire. If 4052 intent unavailable, stop; future independently verified OOB owner/DMA mapping design needed. No OEM bytes, user logs or phone action."
+}

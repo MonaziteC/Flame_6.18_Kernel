@@ -1,0 +1,345 @@
+diff --git a/drivers/rpmsg/qcom_glink_native.c b/drivers/rpmsg/qcom_glink_native.c
+--- a/drivers/rpmsg/qcom_glink_native.c
++++ b/drivers/rpmsg/qcom_glink_native.c
+@@ -4,6 +4,9 @@
+  */
+ 
+ #include <linux/idr.h>
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++#include <linux/soc/qcom/flame-apr-space.h>
++#endif
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/list.h>
+@@ -1469,12 +1472,18 @@
+ 	}
+ 
+ unlock:
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	if (bounded && (size == FLAME_ADM_PP_PREFIX_PACKET ||
++			 size == FLAME_ADM_PP_LAST_PACKET))
++		dev_info(glink->dev, "Flame GLINK intent request bytes=%zu result=%d advertised=%d ret=%d\n",
++			 size, READ_ONCE(channel->intent_req_result),
++			 READ_ONCE(channel->intent_received), ret);
++#endif
+ 	mutex_unlock(&channel->intent_req_lock);
+ 	return ret;
+ }
+ 
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
+-#include <linux/soc/qcom/flame-apr-space.h>
+ /* A trysend cannot request a larger intent. Ask once before the single
+  * real APR send. No spinlock held while waiting. An intent may be taken
+  * by a concurrent sender: trysend will check ownership again or fail.
+@@ -1497,14 +1506,34 @@
+ 	return found;
+ }
+ 
++
++/* Advisory metadata only; no reservation or fabricated intent. The real
++ * trysend still checks its current source intent under the same lock. */
++static size_t flame_largest_free_intent(struct glink_channel *channel)
++{
++	struct glink_core_rx_intent *intent;
++	unsigned long flags;
++	size_t largest = 0;
++	int id;
++
++	spin_lock_irqsave(&channel->intent_lock, flags);
++	idr_for_each_entry(&channel->riids, intent, id)
++		if (!intent->in_use && intent->size > largest)
++			largest = intent->size;
++	spin_unlock_irqrestore(&channel->intent_lock, flags);
++	return largest;
++}
++
+ int flame_glink_prepare(struct rpmsg_endpoint *ept, unsigned int bytes)
+ {
+ 	struct glink_channel *channel;
+ 	struct qcom_glink *glink;
++	bool ordinary_adm = bytes == FLAME_ADM_PP_PREFIX_PACKET || bytes == FLAME_ADM_PP_LAST_PACKET;
+ 	int ret;
+ 
+ 	if (!ept || ept->ops != &glink_endpoint_ops ||
+-	    (bytes != 4200 && bytes != 1340 && bytes != 572))
++	    (bytes != 4200 && bytes != 1340 && bytes != 572 &&
++	     bytes != FLAME_ADM_PP_PREFIX_PACKET && bytes != FLAME_ADM_PP_LAST_PACKET))
+ 		return -EINVAL;
+ 	channel = to_glink_channel(ept);
+ 	glink = channel->glink;
+@@ -1513,12 +1542,21 @@
+ 		return -ENODEV;
+ 	if (bytes + 16 >= glink->tx_pipe->length)
+ 		return -EMSGSIZE;
+-	if (glink->intentless || flame_available(channel, bytes))
++	if (glink->intentless)
+ 		return 0;
++	if (flame_available(channel, bytes)) {
++		if (ordinary_adm)
++			dev_info(glink->dev, "Flame GLINK existing intent bytes=%u largest_free=%zu\n",
++				 bytes, flame_largest_free_intent(channel));
++		return 0;
++	}
+ 	ret = qcom_glink_request_intent(glink, channel, bytes, true);
+-	if (ret)
+-		return ret;
+-	return flame_available(channel, bytes) ? 0 : -ENOBUFS;
++	if (!ret && !flame_available(channel, bytes))
++		ret = -ENOBUFS;
++	if (ordinary_adm)
++		dev_info(glink->dev, "Flame GLINK prepare bytes=%u largest_free=%zu ret=%d\n",
++			 bytes, flame_largest_free_intent(channel), ret);
++	return ret;
+ }
+ #endif
+ 
+diff --git a/include/linux/soc/qcom/flame-apr-space.h b/include/linux/soc/qcom/flame-apr-space.h
+--- a/include/linux/soc/qcom/flame-apr-space.h
++++ b/include/linux/soc/qcom/flame-apr-space.h
+@@ -1,6 +1,9 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+ #ifndef _FLAME_APR_SPACE_H
+ #define _FLAME_APR_SPACE_H
++/* Ordinary ADM V6: seven complete small records then one large record. */
++#define FLAME_ADM_PP_PREFIX_PACKET 184U
++#define FLAME_ADM_PP_LAST_PACKET 4052U
+ struct apr_device;
+ struct rpmsg_endpoint;
+ /* Sleepable preflight only. No data send and no guarantee of ownership. */
+diff --git a/sound/soc/qcom/qdsp6/flame-media-wire.h b/sound/soc/qcom/qdsp6/flame-media-wire.h
+--- a/sound/soc/qcom/qdsp6/flame-media-wire.h
++++ b/sound/soc/qcom/qdsp6/flame-media-wire.h
+@@ -7,6 +7,9 @@
+  * against independent digests of complete packed instance-ID responses.
+  */
+ #define FM_ADM_N 4164U
++#define FM_ADM_PREFIX_N 148U
++#define FM_ADM_LAST_N 4016U
++#define FM_ADM_BATCHES 2U
+ #define FM_ASM_N 536U
+ #define FM_AFE_N 40U
+ #define FM_ADM_SET 0x0001035dU
+@@ -135,7 +138,8 @@
+ 	return fm_load_profile_rx(p, mode, 513, spk, sn, global, gn);
+ }
+ 
+-/* The 3 address/handle words are always zero for in-band PP. No splitting. */
++/* The 3 address/handle words are always zero for in-band PP. The stopped
++ * factory diagnostic retains one full-table command. */
+ static inline int fm_pack_pp(const struct fm_profile *p, u32 opcode, u8 *data,
+ 			      size_t size)
+ {
+@@ -172,4 +176,64 @@
+ 	memcpy(data + 16, src, schema->bytes);
+ 	return 0;
+ }
++
++/* Ordinary MM5/MM1 receive profile only. The exact eight original V3
++ * instance records are applied in order to the same stopped COPP. Keep the
++ * final 4000-byte parameter indivisible; no byte fragments or new records.
++ * The *entire* selected OEM table is validated independently before either
++ * command can be encoded, not just the slice's bytes.
++ */
++static inline unsigned int fm_adm_batch_size(unsigned int batch)
++{
++	return batch == 0 ? FM_ADM_PREFIX_N : batch == 1 ? FM_ADM_LAST_N : 0;
++}
++
++static inline int fm_pack_adm_batch(const struct fm_profile *p,
++				    unsigned int batch, u8 *data, size_t size)
++{
++	const struct fm_schema *schema;
++	unsigned int bytes = fm_adm_batch_size(batch), pos = 0, i;
++	int ret;
++
++	if (!p || !data || !bytes || (p->rx_acdb != 513 && p->rx_acdb != 514))
++		return -EINVAL;
++	if (p->app == 69936 && p->bits == 16)
++		schema = &fm_adm_primary_schema;
++	else if (p->app == 69940 && p->bits == 24)
++		schema = &fm_adm_deep_schema;
++	else
++		return -EINVAL;
++	if (p->adm_top != schema->topology || schema->bytes != FM_ADM_N ||
++	    schema->count != 8)
++		return -EINVAL;
++	if (size != 16 + bytes)
++		return -EMSGSIZE;
++	ret = fm_check(p->adm_data, FM_ADM_N, FM_ADM_N, schema->digest);
++	if (ret)
++		return ret;
++	for (i = 0; i < schema->count; ++i) {
++		const struct fm_record *r = &schema->records[i];
++		const u8 *record;
++
++		if (i == 7 &&
++		    (pos != FM_ADM_PREFIX_N || r->module != 0x1000d011 ||
++		     r->instance || r->param != 0x1000d120 || r->len != 4000))
++			return -EBADMSG;
++		if (pos > FM_ADM_N - 16 || r->len > FM_ADM_N - pos - 16)
++			return -EBADMSG;
++		record = p->adm_data + pos;
++		if (get_unaligned_le32(record) != r->module ||
++		    get_unaligned_le32(record + 4) != r->instance ||
++		    get_unaligned_le32(record + 8) != r->param ||
++		    get_unaligned_le32(record + 12) != r->len)
++			return -EBADMSG;
++		pos += 16 + r->len;
++	}
++	if (pos != FM_ADM_N || FM_ADM_PREFIX_N + FM_ADM_LAST_N != FM_ADM_N)
++		return -EBADMSG;
++	memset(data, 0, 12);
++	put_unaligned_le32(bytes, data + 12);
++	memcpy(data + 16, p->adm_data + (batch ? FM_ADM_PREFIX_N : 0), bytes);
++	return 0;
++}
+ #endif
+diff --git a/sound/soc/qcom/qdsp6/flame-media.h b/sound/soc/qcom/qdsp6/flame-media.h
+--- a/sound/soc/qcom/qdsp6/flame-media.h
++++ b/sound/soc/qcom/qdsp6/flame-media.h
+@@ -16,6 +16,8 @@
+ struct flame_media *flame_media_bind(struct snd_soc_card *card);
+ int flame_media_controls(struct flame_media *m);
+ int q6adm_flame_set(struct q6copp *copp, const struct fm_profile *p);
++int q6adm_flame_set_batch(struct q6copp *copp, const struct fm_profile *p,
++			  unsigned int batch);
+ struct q6copp *q6adm_flame_open_exclusive(struct device *dev, const struct fm_profile *p);
+ void q6adm_flame_quarantine(struct q6copp *copp);
+ struct audio_client *q6asm_flame_acquire(struct device *dev, int dai_id,
+diff --git a/sound/soc/qcom/qdsp6/q6adm.c b/sound/soc/qcom/qdsp6/q6adm.c
+--- a/sound/soc/qcom/qdsp6/q6adm.c
++++ b/sound/soc/qcom/qdsp6/q6adm.c
+@@ -24,6 +24,7 @@
+ #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
+ #include "flame-media.h"
++#include <linux/soc/qcom/flame-apr-space.h>
+ #endif
+ 
+ #define ADM_CMD_DEVICE_OPEN_V5		0x00010326
+@@ -823,15 +824,20 @@
+  * the remote COPP returned by OPEN. No FD, physical address or guessed
+  * mapping. Existing nonblocking GLINK may reject an unavailable intent.
+  */
+-int q6adm_flame_set(struct q6copp *c, const struct fm_profile *p)
+-{
+-	const u32 bytes = APR_HDR_SIZE + 16 + FM_ADM_N;
++static int q6adm_flame_set_part(struct q6copp *c, const struct fm_profile *p,
++			       int batch)
++{
++	unsigned int data_bytes = batch == -1 ? FM_ADM_N : fm_adm_batch_size(batch);
++	const u32 bytes = APR_HDR_SIZE + 16 + data_bytes;
+ 	enum q6adm_sync_outcome outcome;
+ 	struct apr_pkt *pkt;
+ 	int port, ret;
+ 
+ 	static_assert(APR_HDR_SIZE + 16 + FM_ADM_N == 4200);
+-	if (!p || !c || !c->opened || c->uncertain || c->id == INVALID_COPP_ID ||
++	static_assert(APR_HDR_SIZE + 16 + FM_ADM_PREFIX_N == FLAME_ADM_PP_PREFIX_PACKET);
++	static_assert(APR_HDR_SIZE + 16 + FM_ADM_LAST_N == FLAME_ADM_PP_LAST_PACKET);
++	if (!data_bytes || !p || !c || (batch != -1 && !c->flame_exclusive) ||
++	    !c->opened || c->uncertain || c->id == INVALID_COPP_ID ||
+ 	    c->path != ADM_PATH_PLAYBACK || c->afe_port != TERTIARY_TDM_RX_0 ||
+ 	    c->channels != 2 || c->rate != 48000 || c->mode ||
+ 	    (p->rx_acdb != 513 && p->rx_acdb != 514) || c->acdb_id != p->rx_acdb ||
+@@ -849,11 +855,30 @@
+ 	pkt->hdr.opcode = FM_ADM_SET;
+ 	pkt->hdr.src_port = port;
+ 	pkt->hdr.dest_port = c->id;
+-	ret = fm_pack_pp(p, FM_ADM_SET, pkt->payload, bytes - APR_HDR_SIZE);
+-	if (!ret)
++	if (batch == -1)
++		ret = fm_pack_pp(p, FM_ADM_SET, pkt->payload, bytes - APR_HDR_SIZE);
++	else
++		ret = fm_pack_adm_batch(p, batch, pkt->payload, bytes - APR_HDR_SIZE);
++	if (!ret) {
+ 		ret = q6adm_apr_send_sync(c->adm, pkt, FM_ADM_SET, NULL, &outcome, c->flame_exclusive);
++		if (!ret && outcome != Q6ADM_ACKNOWLEDGED)
++			ret = -EPROTO;
++	}
+ 	kfree_sensitive(pkt);
+ 	return ret;
++}
++
++int q6adm_flame_set(struct q6copp *c, const struct fm_profile *p)
++{
++	return q6adm_flame_set_part(c, p, -1);
++}
++
++int q6adm_flame_set_batch(struct q6copp *c, const struct fm_profile *p,
++			  unsigned int batch)
++{
++	if (batch >= FM_ADM_BATCHES)
++		return -EINVAL;
++	return q6adm_flame_set_part(c, p, batch);
+ }
+ #endif
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6routing.c b/sound/soc/qcom/qdsp6/q6routing.c
+--- a/sound/soc/qcom/qdsp6/q6routing.c
++++ b/sound/soc/qcom/qdsp6/q6routing.c
+@@ -546,25 +546,46 @@
+ 		stage = "matrix";
+ 		ret = q6adm_matrix_map(data->dev, ADM_PATH_PLAYBACK, payload, LEGACY_PCM_MODE);
+ 	}
++	/* F6 reached this point with real OPEN + MATRIX ACK, but the 4200
++	 * byte GLINK intent request for the whole PP table timed out before
++	 * sending any PP. Use two complete, unchanged V6 record batches.
++	 * Retest current physical owner/ticket before/after each wait and
++	 * after each independently authenticated, exact same-COPP ACK.
++	 * No fallbacks, resend, guessed cleanup or acknowledgement inference.
++	 */
+ 	if (!ret) {
+-		stage = "apr_check";
+-		ret = flame_audio_owner_pcm_profile_check_locked(o, card, fedai, p, ticket);
+-	}
+-	if (!ret) {
+-		stage = "apr";
+-		ret = flame_apr_prepare(ticket->afe, 4200);
+-	}
+-	if (!ret) {
+-		stage = "set_check";
+-		ret = flame_audio_owner_pcm_profile_check_locked(o, card, fedai, p, ticket);
+-	}
+-	if (!ret) {
+-		stage = "set";
+-		ret = q6adm_flame_set(copp, p);
+-	}
+-	if (!ret) {
+-		stage = "post_check";
+-		ret = flame_audio_owner_pcm_profile_check_locked(o, card, fedai, p, ticket);
++		static const unsigned int wire_bytes[FM_ADM_BATCHES] = {
++			FLAME_ADM_PP_PREFIX_PACKET, FLAME_ADM_PP_LAST_PACKET,
++		};
++		unsigned int batch;
++
++		for (batch = 0; batch < FM_ADM_BATCHES; ++batch) {
++			stage = "apr_check";
++			ret = flame_audio_owner_pcm_profile_check_locked(o, card, fedai, p, ticket);
++			if (!ret) {
++				stage = "apr";
++				ret = flame_apr_prepare(ticket->afe, wire_bytes[batch]);
++			}
++			if (!ret) {
++				stage = "set_check";
++				ret = flame_audio_owner_pcm_profile_check_locked(o, card, fedai, p, ticket);
++			}
++			if (!ret) {
++				stage = "set";
++				ret = q6adm_flame_set_batch(copp, p, batch);
++			}
++			if (!ret) {
++				stage = "post_check";
++				ret = flame_audio_owner_pcm_profile_check_locked(o, card, fedai, p, ticket);
++			}
++			if (ret) {
++				dev_err(data->dev, "Flame normal ADM PP batch=%u/%u wire=%u phase=%s ret=%d\n",
++					batch + 1, FM_ADM_BATCHES, wire_bytes[batch], stage, ret);
++				break;
++			}
++			dev_info(data->dev, "Flame normal ADM PP batch=%u/%u wire=%u ACK\n",
++				 batch + 1, FM_ADM_BATCHES, wire_bytes[batch]);
++		}
+ 	}
+ 	if (ret) {
+ 		/* A visible matrix or PP may be in flight. Do not close/reuse
