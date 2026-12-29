@@ -39,11 +39,11 @@
   "r23_f8_fix_summary": "Replace 4200B in-band ADM PP GLINK intent (which timed out with stage=apr ret=-110 on R23-F6 real hardware) with stock Pixel 4 OOB shared-memory ADM MAP (40B 0x10322) -> SET_PP_V6 OOB (36B 0x1035d) -> UNMAP (24B 0x10324) over the verified audio-calibration SMMU SID 0x1b21 (tag 1, window 0x10000000..0x1fffefff), keeping all APR packets <= 40 bytes with fail-closed quarantine on uncertain remote outcomes.",
   "phone_audio": "unverified_pending_device_test",
   "split_artifacts": {
-    "00-Merge-and-Extract-R22d.cmd": "9d7ff1c1411af318d371c40656ef4ea163c76a17cb7d89616c8e7d689bd67041",
-    "flame-r22d-kit-part1.zip": "7db7f93ac1d42ce202acdd09a37a16ad161ef3cb9c1605e44a0d0e9b6ccb9689",
-    "flame-r22d-kit-part2.zip": "940c12288341339a3f24707b0049523d3dd123f41a286c3ff61e030c059b0abb",
-    "flame-r22d-kit-part3.zip": "5fdbe08366c98319db3bbd710b12e9a8e81c5d377fb9628245eadfd4783c5880",
-    "flame-r22d-kit-part4.zip": "493da08e07144309ea70f24f82a755c9e8b122393e809d551905af61f97c45ae"
+    "00-Merge-and-Extract-R23-F8.cmd": "164ff580a642d8e1af8901b356c9a39baa46e8be7674c6c2d86d2c637c50c05e",
+    "flame-r23-f8-kit-part1.zip": "7db7f93ac1d42ce202acdd09a37a16ad161ef3cb9c1605e44a0d0e9b6ccb9689",
+    "flame-r23-f8-kit-part2.zip": "940c12288341339a3f24707b0049523d3dd123f41a286c3ff61e030c059b0abb",
+    "flame-r23-f8-kit-part3.zip": "5fdbe08366c98319db3bbd710b12e9a8e81c5d377fb9628245eadfd4783c5880",
+    "flame-r23-f8-kit-part4.zip": "493da08e07144309ea70f24f82a755c9e8b122393e809d551905af61f97c45ae"
   },
   "qemu_arm64_smoke": "PASS (extracted from packed 2-ram.img: Linux 6.18.39-4k-g3dd93d5f1d92-dirty -> flamelog.ko -> FLAME-PROBE PID1_READY -> V18 using PixelOS system-as-root -> system, system_ext, vendor, product mounted -> cgroup2 ready -> V18 CI FIRMWARE FSTAB OK)"
 }
