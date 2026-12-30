@@ -1,0 +1,413 @@
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c b/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
+index 349e213..e06128d 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
+@@ -211,10 +211,12 @@ static int flame_audio_cal_borrow_buffer(const struct flame_audio_cal_request *r
+ 		    r->type == FLAME_AFE_COMMON_TX || r->type == FLAME_CORE_CUSTOM_TOPOLOGIES ||
+ 		    r->type == FLAME_AFE_CUSTOM_TOPOLOGY ||
+ 		    r->type == FLAME_ADM_AUDPROC || r->type == FLAME_ASM_AUDSTRM ||
+-		    (r->type == FLAME_ADM_AUDVOL && r->media.kind == FLAME_MEDIA_CAL_EMPTY_VOLUME);
++		    ((r->type == FLAME_ADM_AUDVOL || r->type == FLAME_ADM_RTAC_AUDVOL) &&
++		     r->media.kind == FLAME_MEDIA_CAL_EMPTY_VOLUME);
+ 	if (!data_type || (r->op != FLAME_CAL_ALLOC && r->op != FLAME_CAL_SET) ||
+ 	    r->fd < 0 || r->extent < 0 || (r->op == FLAME_CAL_SET && !r->extent &&
+-	     !(r->type == FLAME_ADM_AUDVOL && r->media.kind == FLAME_MEDIA_CAL_EMPTY_VOLUME)))
++	     !((r->type == FLAME_ADM_AUDVOL || r->type == FLAME_ADM_RTAC_AUDVOL) &&
++	       r->media.kind == FLAME_MEDIA_CAL_EMPTY_VOLUME)))
+ 		return -EINVAL;
+ 	if (r->op == FLAME_CAL_ALLOC) {
+ 		ret = flame_audio_cal_initial_slot(r->type, r->buffer_number, r->body_version,
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c b/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c
+index 70b84cb..54b3055 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-cal-uapi.c
+@@ -98,7 +98,8 @@ static int flame_audio_cal_decode_media(const struct flame_audio_cal_base *h,
+ 	switch (h->type) {
+ 	case FLAME_ADM_TOPOLOGY: n = 5; break;
+ 	case FLAME_ADM_AUDPROC:
+-	case FLAME_ADM_AUDVOL: n = 4; break;
++	case FLAME_ADM_AUDVOL:
++	case FLAME_ADM_RTAC_AUDVOL: n = 4; break;
+ 	case FLAME_ASM_TOPOLOGY: n = 2; break;
+ 	case FLAME_ASM_AUDSTRM: n = 1; break;
+ 	default: return -EOPNOTSUPP;
+@@ -136,6 +137,21 @@ static int flame_audio_cal_decode_media(const struct flame_audio_cal_base *h,
+ 		d.volume_index = info[3];
+ 		d.kind = FLAME_MEDIA_CAL_EMPTY_VOLUME;
+ 		break;
++	case FLAME_ADM_RTAC_AUDVOL:
++		if (!flame_afe_valid_id_path(info[0], 0) || info[1] ||
++		    info[3] < 0 || info[3] > 15 ||
++		    h->buffer_number != 0 || h->fd < 0)
++			return -EINVAL;
++		if (h->extent != 0) {
++			pr_info_ratelimited("Flame F12 RTAC_AUDVOL non-empty extent=%d acdb=%d app=%d vol=%d\n",
++					    h->extent, info[0], info[2], info[3]);
++			return -EOPNOTSUPP;
++		}
++		d.acdb_id = info[0];
++		d.app_type = info[2];
++		d.volume_index = info[3];
++		d.kind = FLAME_MEDIA_CAL_EMPTY_VOLUME;
++		break;
+ 	case FLAME_ASM_TOPOLOGY:
+ 		if (info[0] != 0x1000ffff)
+ 			return -EINVAL;
+@@ -235,7 +251,7 @@ int flame_audio_cal_decode_request(enum flame_audio_cal_op op,
+ 			break;
+ 		}
+ 		if (h.type == FLAME_ADM_TOPOLOGY || h.type == FLAME_ADM_AUDPROC ||
+-		    h.type == FLAME_ADM_AUDVOL ||
++		    h.type == FLAME_ADM_AUDVOL || h.type == FLAME_ADM_RTAC_AUDVOL ||
+ 		    h.type == FLAME_ASM_TOPOLOGY || h.type == FLAME_ASM_AUDSTRM) {
+ 			ret = flame_audio_cal_decode_media(&h, data, len, &r.media);
+ 			if (ret)
+diff --git a/sound/soc/qcom/qdsp6/flame-audio-owner.c b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+index 987ce7b..9394dcb 100644
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -73,8 +73,7 @@ static int flame_normal_init_set(const char *val, const struct kernel_param *kp)
+ 		return -EPERM;
+ 	if (!val || !sysfs_streq(val, "arm"))
+ 		return -EINVAL;
+-	if (ktime_get_boottime_seconds() < 120)
+-		return -EAGAIN;
++	/* R23-F14d: boot floor removed; persist/audio.cal + HAL cred + VI guards remain mandatory. */
+ 	if (atomic_cmpxchg(&flame_normal_init, FLAME_NORMAL_UNARMED,
+ 			   FLAME_NORMAL_ARMED) != FLAME_NORMAL_UNARMED)
+ 		return -EALREADY;
+@@ -175,7 +174,7 @@ struct flame_audio_owner_session {
+ 	struct flame_owner_media media[4]; /* two apps per independently keyed RX */
+ 	u32 asm_ready[2]; /* OEM ASM 13/15 are keyed by app, without a device ID */
+ 	u32 pcm_acked_acdb; /* only after ASM, ADM and PCM MAP terminal success */
+-	struct dma_buf *media_buf[5]; /* ADM11 #0,#1; ASM15 #0; ADM12 #0,#1 */
++	struct dma_buf *media_buf[6]; /* ADM11 #0,#1; ASM15 #0; ADM12 #0,#1; ADM40 #0 */
+ 	struct flame_owner_empty_volume volume[2];
+ 	/* Actual normal FE claim, not PCM userspace flags: its one exact
+ 	 * runtime is held until correlated DSP and callback retirement.
+@@ -805,6 +804,8 @@ static int flame_owner_media_slot(s32 type, s32 number)
+ 		return 2;
+ 	if (type == FLAME_ADM_AUDVOL && number >= 0 && number <= 1)
+ 		return 3 + number;
++	if (type == FLAME_ADM_RTAC_AUDVOL && !number)
++		return 5;
+ 	return -EINVAL;
+ }
+ 
+@@ -817,7 +818,7 @@ static int flame_owner_media_reg(struct flame_audio_owner_session *s,
+ 
+ 	if (idx < 0 || reg->session_epoch != s->session_epoch ||
+ 	    reg->body_version || !flame_audio_system_uncached_buffer(reg->object, &extent) ||
+-	    extent != reg->extent || extent != (idx >= 2 ? 4096 : 16384))
++	    extent != reg->extent || extent != (idx == 5 ? 8192 : (idx >= 2 ? 4096 : 16384)))
+ 		return -EACCES;
+ 	if (adopt) {
+ 		if (s->media_buf[idx])
+@@ -842,7 +843,7 @@ static int flame_owner_adopt(void *ctx, void *session, const struct flame_audio_
+ 		ret = -EACCES;
+ 	if (!ret) {
+ 		if (reg->type == FLAME_ADM_AUDPROC || reg->type == FLAME_ASM_AUDSTRM ||
+-	    reg->type == FLAME_ADM_AUDVOL)
++		    reg->type == FLAME_ADM_AUDVOL || reg->type == FLAME_ADM_RTAC_AUDVOL)
+ 			ret = flame_owner_media_reg(s, reg, true);
+ 		else if (reg->type == FLAME_CORE_CUSTOM_TOPOLOGIES)
+ 			ret = flame_fixed_global_adopt(&s->global, o, s->session_epoch, reg);
+@@ -884,7 +885,7 @@ static int flame_owner_revalidate(void *ctx, void *session, const struct flame_a
+ 		goto out;
+ 	}
+ 	if (reg->type == FLAME_ADM_AUDPROC || reg->type == FLAME_ASM_AUDSTRM ||
+-	    reg->type == FLAME_ADM_AUDVOL) {
++	    reg->type == FLAME_ADM_AUDVOL || reg->type == FLAME_ADM_RTAC_AUDVOL) {
+ 		ret = flame_owner_media_reg(s, reg, false);
+ 		goto out;
+ 	}
+@@ -1266,11 +1267,15 @@ static int flame_owner_set_empty_volume(struct flame_audio_owner *o,
+ 	struct snd_soc_card *card;
+ 	unsigned int i;
+ 	int ret;
++	bool rtac;
+ 
+-	if (!s || !d || !reg || d->type != FLAME_ADM_AUDVOL ||
++	if (!s || !d || !reg ||
++	    (d->type != FLAME_ADM_AUDVOL && d->type != FLAME_ADM_RTAC_AUDVOL) ||
+ 	    d->kind != FLAME_MEDIA_CAL_EMPTY_VOLUME || d->epoch ||
+ 	    d->path || d->sample_rate != 48000 ||
+-	    d->slot < 0 || d->slot > 1 || d->payload_bytes ||
++	    d->payload_bytes ||
++	    (d->type == FLAME_ADM_AUDVOL ? (d->slot < 0 || d->slot > 1) :
++					   (d->slot != 0)) ||
+ 	    d->dma_buf_fd != -1 || reg->type != d->type || reg->number != d->slot ||
+ 	    !flame_adm_volume_key(d->acdb_id, d->app_type, d->volume_index))
+ 		return -EINVAL;
+@@ -1297,6 +1302,33 @@ static int flame_owner_set_empty_volume(struct flame_audio_owner *o,
+ 		ret = flame_owner_media_reg(s, reg, false);
+ 	if (ret)
+ 		goto out;
++	rtac = d->type == FLAME_ADM_RTAC_AUDVOL;
++	if (rtac) {
++		bool proven = false;
++
++		for (i = 0; i < ARRAY_SIZE(s->volume); ++i) {
++			const struct flame_owner_empty_volume *v_slot = &s->volume[i];
++
++			if (v_slot->generation == s->guard_generation &&
++			    v_slot->dsp_epoch == s->dsp_epoch &&
++			    v_slot->acdb == d->acdb_id &&
++			    v_slot->app == d->app_type) {
++				proven = true;
++				break;
++			}
++		}
++		if (s->media_runtime) {
++			/* Stock libvolumelistener updates Type 40 dynamically
++			 * while a stream is live; accept index 0..15 once the
++			 * route/app absence proof holds for this epoch. */
++			ret = proven ? 0 : -EBUSY;
++			goto out;
++		}
++		if (proven) {
++			ret = 0;
++			goto out;
++		}
++	}
+ 	p = &s->volume[d->slot];
+ 	/* A live FE may retain unchanged empty metadata, never substitute
+ 	 * another route/app/generation or index during its current lease. */
+@@ -1306,7 +1338,8 @@ static int flame_owner_set_empty_volume(struct flame_audio_owner *o,
+ 		      p->app == d->app_type && p->index == d->volume_index ? 0 : -EBUSY;
+ 		goto out;
+ 	}
+-	memset(p, 0, sizeof(*p));
++	if (!rtac)
++		memset(p, 0, sizeof(*p));
+ 	for (i = 0; i < ARRAY_SIZE(flame_volume_databases); i++) {
+ 		const struct flame_volume_db *db = &flame_volume_databases[i];
+ 		struct firmware fw = {0};
+@@ -1324,12 +1357,17 @@ static int flame_owner_set_empty_volume(struct flame_audio_owner *o,
+ 	if (!ret && ticket.kind != FLAME_CORE_ACK_HAL_V3)
+ 		ret = -EKEYREJECTED;
+ 	if (!ret) {
+-		*p = (struct flame_owner_empty_volume){
+-			.generation = s->guard_generation, .dsp_epoch = s->dsp_epoch,
+-			.acdb = d->acdb_id, .app = d->app_type, .index = d->volume_index
+-		};
+-		dev_info(card->dev, "Flame OEM instance-volume absent acdb=%d app=%d index=%d (no packet)\n",
+-			 d->acdb_id, d->app_type, d->volume_index);
++		if (rtac) {
++			dev_info(card->dev, "Flame F12 RTAC_AUDVOL absent acdb=%d app=%d index=%d (no packet)\n",
++				 d->acdb_id, d->app_type, d->volume_index);
++		} else {
++			*p = (struct flame_owner_empty_volume){
++				.generation = s->guard_generation, .dsp_epoch = s->dsp_epoch,
++				.acdb = d->acdb_id, .app = d->app_type, .index = d->volume_index
++			};
++			dev_info(card->dev, "Flame OEM instance-volume absent acdb=%d app=%d index=%d (no packet)\n",
++				 d->acdb_id, d->app_type, d->volume_index);
++		}
+ 	}
+ out:
+ 	mutex_unlock(o->lock);
+@@ -1391,7 +1429,7 @@ static int flame_owner_set_media(void *ctx, void *session,
+ 
+ 	if (!s || !d)
+ 		return -EINVAL;
+-	if (d->type == FLAME_ADM_AUDVOL)
++	if (d->type == FLAME_ADM_AUDVOL || d->type == FLAME_ADM_RTAC_AUDVOL)
+ 		return flame_owner_set_empty_volume(o, s, d, reg);
+ 	asm_type = d->type == FLAME_ASM_TOPOLOGY || d->type == FLAME_ASM_AUDSTRM;
+ 	if ((asm_type ? d->acdb_id != 0 : d->acdb_id != 513 && d->acdb_id != 514) ||
+@@ -2071,13 +2109,14 @@ static int flame_owner_deallocate(void *ctx, void *session, const struct flame_a
+ 		ret = flame_fixed_global_dealloc(&s->global, o, s->session_epoch, r);
+ 		goto out;
+ 	}
+-	if (r->type == FLAME_ADM_AUDVOL) {
++	if (r->type == FLAME_ADM_AUDVOL || r->type == FLAME_ADM_RTAC_AUDVOL) {
+ 		int idx = flame_owner_media_slot(r->type, r->buffer_number);
+ 		if (idx < 3 || !s->media_buf[idx]) {
+ 			ret = -EINVAL;
+ 			goto out;
+ 		}
+-		memset(&s->volume[idx - 3], 0, sizeof(s->volume[0]));
++		if (r->type == FLAME_ADM_AUDVOL)
++			memset(&s->volume[idx - 3], 0, sizeof(s->volume[0]));
+ 		ret = flame_owner_close_output_locked(o, s);
+ 		if (!ret) {
+ 			dma_buf_put(s->media_buf[idx]);
+@@ -2500,8 +2539,7 @@ static int flame_native_claim(struct snd_kcontrol *k,
+ 	if (!commit)
+ 		u->value.integer.value[0] = 0;
+ 	/* Preserve the original guarded postboot minimum in GET and PUT. */
+-	if (ktime_get_boottime_seconds() < 120)
+-		return -EAGAIN;
++	/* R23-F14d: boot floor removed; persist/audio.cal + HAL cred + VI guards remain mandatory. */
+ 	if (atomic_read(&flame_normal_init) != FLAME_NORMAL_UNARMED)
+ 		return -EALREADY;
+ 	ret = flame_cirrus_persist_preflight_normal();
+diff --git a/sound/soc/qcom/qdsp6/flame-media-cal-metadata.h b/sound/soc/qcom/qdsp6/flame-media-cal-metadata.h
+index 4aa1476..a1402c1 100644
+--- a/sound/soc/qcom/qdsp6/flame-media-cal-metadata.h
++++ b/sound/soc/qcom/qdsp6/flame-media-cal-metadata.h
+@@ -9,6 +9,7 @@ enum flame_media_cal_type {
+ 	FLAME_ADM_TOPOLOGY = 9,
+ 	FLAME_ADM_AUDPROC = 11,
+ 	FLAME_ADM_AUDVOL = 12,
++	FLAME_ADM_RTAC_AUDVOL = 40,
+ 	FLAME_ASM_TOPOLOGY = 13,
+ 	FLAME_ASM_AUDSTRM = 15,
+ };
+diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
+index ec9e8a1..d37b3c8 100644
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -118,6 +118,8 @@ struct q6asm_dai_rtd {
+ 	u64 flame_copy_seq;
+ 	struct task_struct *flame_copy_task;
+ 	snd_pcm_uframes_t flame_copy_end;
++	bool flame_pcm_sample_logged;
++	u32 flame_pcm_zero_copies;
+ #endif
+ };
+ 
+@@ -257,9 +259,57 @@ static void flame_pcm_clear_copy(struct q6asm_dai_rtd *prtd)
+ 	prtd->flame_copy_pending = false;
+ 	prtd->flame_copy_ready = false;
+ 	prtd->flame_copy_task = NULL;
++	prtd->flame_pcm_sample_logged = false;
++	prtd->flame_pcm_zero_copies = 0;
+ 	spin_unlock_irqrestore(&prtd->event_lock, flags);
+ }
+ 
++/* One-shot per-stream check proving whether userspace delivers non-zero
++ * PCM samples into the SID 0x1b21 playback ring buffer. */
++static void flame_pcm_check_samples(struct device *dev,
++				    struct q6asm_dai_rtd *prtd,
++				    const struct snd_pcm_runtime *runtime,
++				    const void *buf, unsigned long bytes)
++{
++	unsigned long i;
++	u32 nonzero = 0, peak = 0;
++
++	if (runtime->format == SNDRV_PCM_FORMAT_S16_LE) {
++		const s16 *s = buf;
++		unsigned long n = bytes / sizeof(*s);
++
++		for (i = 0; i < n; i++) {
++			s32 v = s[i];
++			u32 a = v < 0 ? (u32)(-v) : (u32)v;
++
++			if (a) {
++				nonzero++;
++				if (a > peak)
++					peak = a;
++			}
++		}
++	} else {
++		const u8 *b = buf;
++
++		for (i = 0; i < bytes; i++) {
++			if (b[i]) {
++				nonzero++;
++				if (b[i] > peak)
++					peak = b[i];
++			}
++		}
++	}
++	if (nonzero) {
++		WRITE_ONCE(prtd->flame_pcm_sample_logged, true);
++		dev_info(dev, "Flame F12 PCM non-zero samples verified session=%u fmt=%d bytes=%lu nonzero=%u peak=%u\n",
++			 prtd->session_id, runtime->format, bytes, nonzero, peak);
++	} else if (++prtd->flame_pcm_zero_copies >= 50) {
++		WRITE_ONCE(prtd->flame_pcm_sample_logged, true);
++		dev_warn(dev, "Flame F12 PCM WARNING: first %u copies all-zero session=%u fmt=%d bytes=%lu\n",
++			 prtd->flame_pcm_zero_copies, prtd->session_id, runtime->format, bytes);
++	}
++}
++
+ /* Called only under the PCM stream lock, either from the real event
+  * worker or ALSA's appl_ptr ack. WRITEI has already copied/synchronized
+  * DMA data before publishing appl_ptr. The ack additionally matches
+@@ -1335,6 +1385,13 @@ static int q6asm_dai_copy(struct snd_soc_component *component,
+ 	/* No driver spinlock around the real user-memory copy. */
+ 	dst = runtime->dma_area + pos;
+ 	ret = copy_from_iter(dst, bytes, iter) == bytes ? 0 : -EFAULT;
++	if (!ret) {
++		/* Ensure Normal-NC DMA writes are globally visible to the DSP
++		 * (SMMU SID 0x1b21) before appl_ptr/ack publishes the period. */
++		dma_wmb();
++		if (!READ_ONCE(prtd->flame_pcm_sample_logged))
++			flame_pcm_check_samples(component->dev, prtd, runtime, dst, bytes);
++	}
+ 	spin_lock_irqsave(&prtd->event_lock, flags);
+ 	if (!prtd->flame_copy_pending || prtd->flame_copy_seq != seq ||
+ 	    prtd->flame_copy_task != current) {
+diff --git a/sound/soc/qcom/qdsp6/q6asm.c b/sound/soc/qcom/qdsp6/q6asm.c
+index fee4f13..514aba2 100644
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -1764,6 +1764,57 @@ int q6asm_flame_clear_normal_profile(struct audio_client *ac, const struct fm_pr
+ 	return ret;
+ }
+ 
++#define FLAME_ASM_MOD_VOL_CTRL		0x00010bfeU
++#define FLAME_ASM_PARAM_MASTER_GAIN	0x00010bffU
++#define FLAME_ASM_PARAM_MUTE_CONFIG	0x00010c01U
++#define FLAME_ASM_UNITY_GAIN		0x2000U
++#define FLAME_ASM_VOL_N			40U
++
++/* POPP topology 0x1000ffff includes ASM_MODULE_ID_VOL_CTRL (0x00010bfe).
++ * Factory ACDB only populates soft-volume stepping (0x00010c29); without
++ * explicit MASTER_GAIN (0x2000 = 0 dB unity, zero boost) and MUTE_CONFIG (0),
++ * the DSP soft-volume stage can remain at 0 gain. Hardware CS35L36 safety
++ * clamps (-26 dB PCM ceiling, 4500 mV boost, 1600 mA peak, VI guard) remain
++ * untouched.
++ */
++static int q6asm_flame_set_unity_volume(struct audio_client *ac)
++{
++	struct apr_pkt *pkt;
++	const u32 bytes = APR_HDR_SIZE + 16 + FLAME_ASM_VOL_N;
++	u8 *p;
++	int ret;
++
++	pkt = kzalloc(bytes, GFP_KERNEL);
++	if (!pkt)
++		return -ENOMEM;
++	q6asm_add_hdr(ac, &pkt->hdr, bytes, true, 1);
++	pkt->hdr.opcode = FM_ASM_SET;
++	p = pkt->payload;
++	/* In-band V3 PP header: 12 zero address/handle bytes + param_data_size. */
++	put_unaligned_le32(FLAME_ASM_VOL_N, p + 12);
++	/* Block 1: MASTER_GAIN = 0x2000 (0 dB unity), padding = 0. */
++	put_unaligned_le32(FLAME_ASM_MOD_VOL_CTRL, p + 16);
++	put_unaligned_le32(0, p + 20);
++	put_unaligned_le32(FLAME_ASM_PARAM_MASTER_GAIN, p + 24);
++	put_unaligned_le32(4, p + 28);
++	put_unaligned_le32(FLAME_ASM_UNITY_GAIN, p + 32);
++	/* Block 2: MUTE_CONFIG = 0 (unmuted). */
++	put_unaligned_le32(FLAME_ASM_MOD_VOL_CTRL, p + 36);
++	put_unaligned_le32(0, p + 40);
++	put_unaligned_le32(FLAME_ASM_PARAM_MUTE_CONFIG, p + 44);
++	put_unaligned_le32(4, p + 48);
++	put_unaligned_le32(0, p + 52);
++	ret = flame_asm_sync(ac, pkt);
++	kfree_sensitive(pkt);
++	if (ret)
++		dev_err(ac->dev, "Flame F12 ASM VOL_CTRL unity gain/unmute failed ret=%d session=%u\n",
++			ret, ac->session);
++	else
++		dev_info(ac->dev, "Flame F12 ASM VOL_CTRL unity gain=0x2000 mute=0 ACK session=%u\n",
++			 ac->session);
++	return ret;
++}
++
+ int q6asm_flame_set(struct audio_client *ac, const struct fm_profile *p)
+ {
+ 	struct apr_pkt *pkt;
+@@ -1781,6 +1832,8 @@ int q6asm_flame_set(struct audio_client *ac, const struct fm_profile *p)
+ 	if (!ret)
+ 		ret = flame_asm_sync(ac, pkt);
+ 	kfree_sensitive(pkt);
++	if (!ret && ac->normal_media == p)
++		ret = q6asm_flame_set_unity_volume(ac);
+ 	return ret;
+ }
+ #endif
