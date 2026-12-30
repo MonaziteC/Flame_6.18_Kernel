@@ -1,0 +1,129 @@
+diff --git a/drivers/soc/qcom/socinfo-flame-ssc.h b/drivers/soc/qcom/socinfo-flame-ssc.h
+new file mode 100644
+index 0000000..f5f94a2
+--- /dev/null
++++ b/drivers/soc/qcom/socinfo-flame-ssc.h
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Read-only board identity consumed by the stock Flame SSC registry.
++ * A Flame f2 registry can select on platform_version; Coral c2 differs.
++ * Use the SMEM item, never the marketing name, DT board-id, or an XL value.
++ */
++
++struct flame_ssc_attr {
++	struct device_attribute dev_attr;
++	u32 number;
++	const char *label;
++};
++
++struct flame_ssc_attrs {
++	struct attribute_group group;
++	struct attribute *list[5]; /* hw_platform, version, subtype ID, name, NULL */
++	struct flame_ssc_attr fields[4];
++	unsigned int count;
++};
++
++static ssize_t flame_ssc_show(struct device *dev, struct device_attribute *attr,
++			      char *buf)
++{
++	struct flame_ssc_attr *a = container_of(attr, struct flame_ssc_attr, dev_attr);
++
++	if (a->label)
++		return sysfs_emit(buf, "%s\n", a->label);
++
++	return sysfs_emit(buf, "%u\n", a->number);
++}
++
++static void flame_ssc_add(struct flame_ssc_attrs *f, const char *name,
++			  u32 num, const char *label)
++{
++	struct flame_ssc_attr *a = &f->fields[f->count];
++
++	sysfs_attr_init(&a->dev_attr.attr);
++	a->dev_attr.attr.name = name;
++	a->dev_attr.attr.mode = 0444;
++	a->dev_attr.show = flame_ssc_show;
++	a->number = num;
++	a->label = label;
++	f->list[f->count++] = &a->dev_attr.attr;
++}
++
++static void flame_ssc_register_attrs(struct device *dev,
++				     struct soc_device_attribute *attr,
++				     const struct socinfo *s, size_t size)
++{
++	static const char *const oem_subtypes[] = {
++		"Unknown", "charm", "strange", "strange_2a",
++	};
++	const struct attribute_group *old = attr->custom_attr_group;
++	struct flame_ssc_attrs *f;
++	u32 fmt, subtype;
++
++	/* OEM=5 is the Google 4.14 table. QRD/ADP use different tables. */
++	if (size < offsetofend(struct socinfo, hw_plat) ||
++	    le32_to_cpu(s->hw_plat) != 5)
++		return;
++	fmt = le32_to_cpu(s->fmt);
++	if (SOCINFO_MAJOR(fmt) || SOCINFO_MINOR(fmt) < 3)
++		return;
++
++	/*
++	 * Raw ACK has no custom group. In the integrated tree R17 provides
++	 * exactly hw_platform; reuse it verbatim. Never replace a foreign ABI.
++	 */
++	if (old && (old->name || old->is_visible || old->bin_attrs ||
++		    !old->attrs || !old->attrs[0] || old->attrs[1] ||
++		    strcmp(old->attrs[0]->name, "hw_platform")))
++		return;
++
++	f = devm_kzalloc(dev, sizeof(*f), GFP_KERNEL);
++	if (!f) {
++		dev_warn(dev, "Flame SSC board attributes unavailable (ENOMEM)\n");
++		return;
++	}
++	if (old)
++		f->list[f->count++] = old->attrs[0];
++	else
++		flame_ssc_add(f, "hw_platform", 0, "OEM");
++	if (SOCINFO_MINOR(fmt) >= 4 && size >= offsetofend(struct socinfo, plat_ver))
++		flame_ssc_add(f, "platform_version", le32_to_cpu(s->plat_ver), NULL);
++	if (SOCINFO_MINOR(fmt) >= 6 && size >= offsetofend(struct socinfo, hw_plat_subtype)) {
++		subtype = le32_to_cpu(s->hw_plat_subtype);
++		flame_ssc_add(f, "platform_subtype_id", subtype, NULL);
++		flame_ssc_add(f, "platform_subtype", 0, subtype < ARRAY_SIZE(oem_subtypes) ?
++			      oem_subtypes[subtype] : "Invalid");
++	}
++	f->group.attrs = f->list;
++	attr->custom_attr_group = &f->group;
++}
+diff --git a/drivers/soc/qcom/socinfo.c b/drivers/soc/qcom/socinfo.c
+index 772f4db..8741192 100644
+--- a/drivers/soc/qcom/socinfo.c
++++ b/drivers/soc/qcom/socinfo.c
+@@ -7,6 +7,7 @@
+ #include <linux/debugfs.h>
+ #include <linux/err.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/random.h>
+ #include <linux/slab.h>
+@@ -184,6 +185,9 @@ struct qcom_socinfo {
+ #endif /* CONFIG_DEBUG_FS */
+ };
+ 
++/* Board-specific below; no guessed values, DSP calls or hardware writes. */
++#include "socinfo-flame-ssc.h"
++
+ struct soc_id {
+ 	unsigned int id;
+ 	const char *name;
+@@ -903,4 +907,7 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
+ 
++	if (of_machine_is_compatible("google,flame"))
++		flame_ssc_register_attrs(&pdev->dev, &qs->attr, info, item_size);
++
+ 	qs->soc_dev = soc_device_register(&qs->attr);
+ 	if (IS_ERR(qs->soc_dev))
+ 		return PTR_ERR(qs->soc_dev);

@@ -1,0 +1,21 @@
+// Opt-in engineering material. Run the pinned NDK builder first and place its
+// BSD-licensed output/notice next to this file in a private vendor directory.
+soong_namespace {}
+package { default_applicable_licenses: ["flame_chre_sdsp_license"], }
+license {
+    name: "flame_chre_sdsp_license",
+    visibility: [":__subpackages__"],
+    license_kinds: ["SPDX-license-identifier-BSD-3-Clause"],
+    license_text: ["LICENSE.upstream.txt"],
+}
+cc_prebuilt_library_shared {
+    name: "libflame_chre_sdsp",
+    vendor: true,
+    visibility: ["//system/chre:__pkg__"],
+    compile_multilib: "64",
+    arch: { arm64: { srcs: ["libflame_chre_sdsp.so"], }, },
+    shared_libs: ["liblog"],
+    system_shared_libs: ["libc", "libdl", "libm"],
+    strip: { none: true, },
+    check_elf_files: true,
+}

@@ -1,0 +1,20 @@
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -870,7 +870,7 @@
+ 			if (!fastrpc_valid_sdsp_dma(fl, map->phys, len)) {
+ 				dev_err(sess->dev, "SDSP DMA mapping outside context-bank window\n");
+ 				err = -ERANGE;
+-				goto map_err;
++				goto get_err;
+ 			}
+ 		} else {
+ 			map->phys += ((u64)fl->sctx->sid << 32);
+@@ -883,7 +883,7 @@
+ 		dev_dbg(sess->dev, "Bad size passed len 0x%llx map size 0x%llx\n",
+ 				len, map->size);
+ 		err = -EINVAL;
+-		goto map_err;
++		goto get_err;
+ 	}
+ 	map->va = sg_virt(map->table->sgl);
+ 	map->len = len;

@@ -1,0 +1,5 @@
+9564431240be134495ff08076ae976371f2c08c7cfb68f0f4e47f51cd40f0fb9  after-f18/01-fastrpc-cleanup.patch
+d384a2e571b98313cead591e5c8cefea41eb4410ab28b963d3fceec17bf1faf1  after-f18/02-socinfo-ssc-platform.patch
+e1b9989f4c8a23b087ad2d87d4e06a78d6e21888c088daaefbd624cf9f7f54e2  after-f18/03-camss-qos.patch
+2c780844fd13dbe6e7021d9e3c9c6e80e17e9cf47cfa66ef3de2048c96687e06  after-f18/04-imx363-power-order.patch
+5ed0fc0fe40eab1811ca4592442d50f6f8090c5194ccb5b619e7681195cd49aa  after-f18/05-flame-imx363-board.patch

@@ -1,0 +1,194 @@
+diff --git a/drivers/media/i2c/imx363.c b/drivers/media/i2c/imx363.c
+index c96c6cf50577fb6fef36213e3bbf7d74596d67ac..f45216dcfc974568294d4297ad47b8f95d6fea56 100644
+--- a/drivers/media/i2c/imx363.c
++++ b/drivers/media/i2c/imx363.c
+@@ -6,6 +6,7 @@
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <media/v4l2-cci.h>
+@@ -462,6 +463,12 @@ static const char * const imx363_supply_name[] = {
+ 
+ #define IMX363_NUM_SUPPLIES ARRAY_SIZE(imx363_supply_name)
+ 
++/* Pixel 4 wide module: upstream PMIC rails first, then sensor/VCM rails. */
++static const char * const flame_wide_supply_name[] = {
++	"vextra2", "vextra3", "vextra1", "vaf", "vio", "vdig", "vana", "vextra0"
++};
++static_assert(ARRAY_SIZE(flame_wide_supply_name) == IMX363_NUM_SUPPLIES);
++
+ enum {
+ 	IMX363_LINK_FREQ_2300MBPS,
+ 	IMX363_LINK_FREQ_640MBPS,
+@@ -586,6 +593,9 @@ struct imx363 {
+ 	struct mutex mutex;
+ 
+ 	struct clk *clk;
++	bool flame_wide;
++	bool flame_clk_on;
++	unsigned int flame_rails_on;
+ 	struct regulator_bulk_data supplies[IMX363_NUM_SUPPLIES];
+ };
+ 
+@@ -999,12 +1009,87 @@ static int imx363_stop_streaming(struct imx363 *imx363)
+ 	return 0;
+ }
+ 
++/*
++ * Retain the prefix if a disable fails. Never remove a parent rail from
++ * under a child that the regulator framework could not turn off.
++ */
++static int flame_wide_disable_rails(struct imx363 *imx363, struct device *dev)
++{
++	while (imx363->flame_rails_on) {
++		struct regulator_bulk_data *rail =
++			&imx363->supplies[imx363->flame_rails_on - 1];
++		int ret;
++
++		ret = regulator_disable(rail->consumer);
++		if (ret)
++			return dev_err_probe(dev, ret, "failed to disable %s\n", rail->supply);
++		imx363->flame_rails_on--;
++	}
++	return 0;
++}
++
++static int flame_wide_power_on(struct imx363 *imx363, struct device *dev)
++{
++	int ret;
++
++	/* Do not use regulator_bulk_enable(): it may enable rails in parallel. */
++	while (imx363->flame_rails_on < IMX363_NUM_SUPPLIES) {
++		struct regulator_bulk_data *rail =
++			&imx363->supplies[imx363->flame_rails_on];
++
++		ret = regulator_enable(rail->consumer);
++		if (ret) {
++			dev_err_probe(dev, ret, "failed to enable %s\n", rail->supply);
++			goto unwind;
++		}
++		imx363->flame_rails_on++;
++	}
++	gpiod_set_value_cansleep(imx363->reset_gpio, 1);
++	usleep_range(1000, 1500);
++	ret = clk_prepare_enable(imx363->clk);
++	if (!ret) {
++		imx363->flame_clk_on = true;
++		usleep_range(10000, 11000);
++		return 0;
++	}
++	dev_err_probe(dev, ret, "failed to enable wide camera clock\n");
++	gpiod_set_value_cansleep(imx363->reset_gpio, 0);
++	usleep_range(1000, 1500);
++unwind:
++	flame_wide_disable_rails(imx363, dev);
++	return ret;
++}
++
++static int flame_wide_power_off(struct imx363 *imx363, struct device *dev,
++				bool runtime_suspend)
++{
++	int ret;
++
++	if (imx363->flame_clk_on) {
++		clk_disable_unprepare(imx363->clk);
++		imx363->flame_clk_on = false;
++		usleep_range(1000, 1500);
++	}
++	gpiod_set_value_cansleep(imx363->reset_gpio, 0);
++	usleep_range(1000, 1500);
++	ret = flame_wide_disable_rails(imx363, dev);
++	if (ret && runtime_suspend) {
++		/* Runtime PM retains the active state on suspend error. */
++		if (flame_wide_power_on(imx363, dev))
++			dev_err(dev, "failed to recover wide camera power after suspend error\n");
++	}
++	return ret;
++}
++
+ static int imx363_power_on(struct device *dev)
+ {
+ 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+ 	struct imx363 *imx363 = to_imx363(sd);
+ 	int ret;
+ 
++	if (imx363->flame_wide)
++		return flame_wide_power_on(imx363, dev);
++
+ 	ret = regulator_bulk_enable(IMX363_NUM_SUPPLIES,
+ 				    imx363->supplies);
+ 	if (ret) {
+@@ -1030,11 +1115,14 @@ static int imx363_power_on(struct device *dev)
+ 	return 0;
+ }
+ 
+-static int imx363_power_off(struct device *dev)
++static int imx363_do_power_off(struct device *dev, bool runtime_suspend)
+ {
+ 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+ 	struct imx363 *imx363 = to_imx363(sd);
+ 
++	if (imx363->flame_wide)
++		return flame_wide_power_off(imx363, dev, runtime_suspend);
++
+ 	clk_disable_unprepare(imx363->clk);
+ 
+ 	gpiod_set_value_cansleep(imx363->reset_gpio, 0);
+@@ -1044,6 +1132,11 @@ static int imx363_power_off(struct device *dev)
+ 	return 0;
+ }
+ 
++static int imx363_power_off(struct device *dev)
++{
++	return imx363_do_power_off(dev, true);
++}
++
+ static int imx363_set_stream(struct v4l2_subdev *sd, int enable)
+ {
+ 	struct imx363 *imx363 = to_imx363(sd);
+@@ -1258,8 +1351,10 @@ static int imx363_get_regulators(struct imx363 *imx363,
+ {
+ 	unsigned int i;
+ 
++	imx363->flame_wide = of_device_is_compatible(client->dev.of_node, "google,flame-imx363");
+ 	for (i = 0; i < IMX363_NUM_SUPPLIES; i++)
+-		imx363->supplies[i].supply = imx363_supply_name[i];
++		imx363->supplies[i].supply = imx363->flame_wide ?
++			flame_wide_supply_name[i] : imx363_supply_name[i];
+ 
+ 	return devm_regulator_bulk_get(&client->dev,
+ 				    IMX363_NUM_SUPPLIES, imx363->supplies);
+@@ -1360,8 +1455,10 @@ static int imx363_probe(struct i2c_client *client)
+ 	imx363->csi2_flags = ep.bus.mipi_csi2.flags;
+ 
+ 	/* request optional reset pin */
+-	imx363->reset_gpio = devm_gpiod_get_optional(&client->dev, "reset",
+-						     GPIOD_OUT_LOW);
++	if (imx363->flame_wide)
++		imx363->reset_gpio = devm_gpiod_get(&client->dev, "reset", GPIOD_OUT_LOW);
++	else
++		imx363->reset_gpio = devm_gpiod_get_optional(&client->dev, "reset", GPIOD_OUT_LOW);
+ 	if (IS_ERR(imx363->reset_gpio)) {
+ 		ret = PTR_ERR(imx363->reset_gpio);
+ 		goto error_endpoint_free;
+@@ -1417,7 +1514,7 @@ error_handler_free:
+ 	imx363_free_controls(imx363);
+ 
+ error_identify:
+-	imx363_power_off(&client->dev);
++	imx363_do_power_off(&client->dev, false);
+ 
+ error_endpoint_free:
+ 	v4l2_fwnode_endpoint_free(&ep);
+@@ -1436,7 +1533,7 @@ static void imx363_remove(struct i2c_client *client)
+ 
+ 	pm_runtime_disable(&client->dev);
+ 	if (!pm_runtime_status_suspended(&client->dev))
+-		imx363_power_off(&client->dev);
++		imx363_do_power_off(&client->dev, false);
+ 	pm_runtime_set_suspended(&client->dev);
+ }
+ 

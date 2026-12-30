@@ -1,0 +1,207 @@
+diff --git a/Documentation/devicetree/bindings/media/qcom,sm8150-camss.yaml b/Documentation/devicetree/bindings/media/qcom,sm8150-camss.yaml
+index 26f8939001df2d116a3b66011c3cc56f8b2cf1a2..e7569137a42a0e385af6f7c61b044bba1a6c6cdf 100644
+--- a/Documentation/devicetree/bindings/media/qcom,sm8150-camss.yaml
++++ b/Documentation/devicetree/bindings/media/qcom,sm8150-camss.yaml
+@@ -199,9 +199,10 @@ properties:
+ 
+   reg:
+     minItems: 12
+-    maxItems: 12
++    maxItems: 14
+ 
+   reg-names:
++    minItems: 12
+     items:
+       - const: csiphy0
+       - const: csiphy1
+@@ -215,6 +216,8 @@ properties:
+       - const: csid_lite0
+       - const: vfe_lite1
+       - const: csid_lite1
++      - const: cpas
++      - const: camnoc
+ 
+   vdda-phy-supply:
+     description:
+@@ -224,6 +227,19 @@ properties:
+     description:
+       1.2V supply to CSIPHY IP blocks.
+ 
++# The two shared resources were absent in older DTBs; supply both or neither.
++oneOf:
++  - properties:
++      reg:
++        maxItems: 12
++      reg-names:
++        maxItems: 12
++  - properties:
++      reg:
++        minItems: 14
++      reg-names:
++        minItems: 14
++
+ required:
+   - clock-names
+   - clocks
+diff --git a/arch/arm64/boot/dts/qcom/sm8150.dtsi b/arch/arm64/boot/dts/qcom/sm8150.dtsi
+index 5122e461f07b2059e817c31e1ef9cca0a1f5631e..d74d3b79b68b0fa0358a75fcee4ee94e02ac6479 100644
+--- a/arch/arm64/boot/dts/qcom/sm8150.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8150.dtsi
+@@ -3940,7 +3940,9 @@
+ 			      <0 0xacc4000 0 0x4000>,
+ 			      <0 0xacc8000 0 0x1000>,
+ 			      <0 0xaccb000 0 0x4000>,
+-			      <0 0xaccf000 0 0x1000>;
++			      <0 0xaccf000 0 0x1000>,
++			      <0 0xac40000 0 0x1000>,
++			      <0 0xac42000 0 0x5000>;
+ 
+ 			reg-names = "csiphy0",
+ 				    "csiphy1",
+@@ -3953,7 +3955,9 @@
+ 				    "vfe_lite0",
+ 				    "csid_lite0",
+ 				    "vfe_lite1",
+-				    "csid_lite1";
++				    "csid_lite1",
++				    "cpas",
++				    "camnoc";
+ 
+ 			interrupts = <GIC_SPI 477 IRQ_TYPE_EDGE_RISING>,
+ 				     <GIC_SPI 478 IRQ_TYPE_EDGE_RISING>,
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe-17x.c b/drivers/media/platform/qcom/camss/camss-vfe-17x.c
+index e5ee7e717b3bcb88916249cb710d90e840082a4a..acddc5049a80ca2f4423d352dd28f61af8dc02e6 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe-17x.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-17x.c
+@@ -204,10 +204,42 @@ static void vfe_global_reset(struct vfe_device *vfe)
+ 	writel_relaxed(reset_bits, vfe->base + VFE_GLOBAL_RESET_CMD);
+ }
+ 
++/*
++ * Restore the two IFE port LUTs at capture start; they lose context in
++ * power collapse. These entries are identical in Titan 175 CPAS 1.0.0
++ * and 1.0.1. Never apply these offsets to another fabric revision.
++ */
++static void vfe_175_restore_camnoc_qos(struct camss *camss)
++{
++	void __iomem *base = camss->camnoc_base;
++	u32 camera, cpas, port;
++
++	if (!base)
++		return;
++
++	/* vfe_get() has enabled the camera domain and the CPAS AHB clock. */
++	camera = readl(camss->cpas_base) & GENMASK(23, 0);
++	cpas = readl(camss->cpas_base + 4);
++	if (camera != 0x010705 || (cpas != 0x10000000 && cpas != 0x10000001))
++		return;
++
++	/* IFE02 and IFE13. Leave UBWC, IRQs and non-IFE ports alone. */
++	for (port = 0x400; port <= 0x800; port += 0x400) {
++		writel_relaxed(0x66666543, base + port + 0x30);
++		writel_relaxed(0x66666666, base + port + 0x34);
++		writel_relaxed(0xffffff00, base + port + 0x40);
++		writel_relaxed(0x00000001, base + port + 0x48);
++	}
++	/* Flush posted writes before configuring the VFE write master. */
++	readl(base + 0x848);
++}
++
+ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
+ {
+ 	u32 val;
+ 
++	vfe_175_restore_camnoc_qos(vfe->camss);
++
+ 	/*Set Debug Registers*/
+ 	val = DEBUG_STATUS_CFG_STATUS0(1) |
+ 	      DEBUG_STATUS_CFG_STATUS0(7);
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index 42fda6a23e6ded04592e98b1b1b7904a8fd5c73f..0071ba1b23c86f993b8750895bae9863f13fbe05 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -1445,6 +1445,8 @@ static const struct camss_subdev_resources csid_res_sm8150[] = {
+ };
+ 
+ /*
++ * Active CAMNOC requires at least 3 GB/s / 32 bytes = 93.75 MHz;
++ * the first supported active OPP is 150 MHz. Keep higher stream votes.
+  * cpas_ahb is left at the CAMCC default 80 MHz; it is not matched by
+  * vfe_match_clock_names(). The VFE/VFE-Lite rates are set from the
+  * remaining clock-rate tables.
+@@ -1458,7 +1460,7 @@ static const struct camss_subdev_resources vfe_res_sm8150[] = {
+ 		.clock_rate = { { 0 },
+ 				{ 0 },
+ 				{ 0 },
+-				{ 19200000, 150000000, 266666667, 320000000, 400000000, 480000000 },
++				{ 150000000, 266666667, 320000000, 400000000, 480000000 },
+ 				{ 400000000, 558000000, 637000000, 847000000, 950000000 },
+ 				{ 0 }, },
+ 		.reg = { "vfe0" },
+@@ -1481,7 +1483,7 @@ static const struct camss_subdev_resources vfe_res_sm8150[] = {
+ 		.clock_rate = { { 0 },
+ 				{ 0 },
+ 				{ 0 },
+-				{ 19200000, 150000000, 266666667, 320000000, 400000000, 480000000 },
++				{ 150000000, 266666667, 320000000, 400000000, 480000000 },
+ 				{ 400000000, 558000000, 637000000, 847000000, 950000000 },
+ 				{ 0 }, },
+ 		.reg = { "vfe1" },
+@@ -1503,7 +1505,7 @@ static const struct camss_subdev_resources vfe_res_sm8150[] = {
+ 		.clock_rate = { { 0 },
+ 				{ 0 },
+ 				{ 0 },
+-				{ 19200000, 150000000, 266666667, 320000000, 400000000, 480000000 },
++				{ 150000000, 266666667, 320000000, 400000000, 480000000 },
+ 				{ 320000000, 400000000, 480000000, 600000000 }, },
+ 		.reg = { "vfe_lite0" },
+ 		.interrupt = { "vfe_lite0" },
+@@ -1522,7 +1524,7 @@ static const struct camss_subdev_resources vfe_res_sm8150[] = {
+ 		.clock_rate = { { 0 },
+ 				{ 0 },
+ 				{ 0 },
+-				{ 19200000, 150000000, 266666667, 320000000, 400000000, 480000000 },
++				{ 150000000, 266666667, 320000000, 400000000, 480000000 },
+ 				{ 320000000, 400000000, 480000000, 600000000 }, },
+ 		.reg = { "vfe_lite1" },
+ 		.interrupt = { "vfe_lite1" },
+@@ -3941,6 +3943,26 @@ static int camss_init_subdevices(struct camss *camss)
+ 		}
+ 	}
+ 
++	/* SM8150: old DTBs lack both CPAS resources and retain old behaviour. */
++	if (res->version == CAMSS_8150) {
++		struct resource *cpas, *camnoc;
++
++		cpas = platform_get_resource_byname(pdev, IORESOURCE_MEM, "cpas");
++		camnoc = platform_get_resource_byname(pdev, IORESOURCE_MEM, "camnoc");
++		if (!!cpas != !!camnoc)
++			return dev_err_probe(camss->dev, -EINVAL, "incomplete CPAS resources\n");
++		if (cpas) {
++			if (resource_size(cpas) < 8 || resource_size(camnoc) < 0x84c)
++				return dev_err_probe(camss->dev, -EINVAL, "short CPAS resources\n");
++			camss->cpas_base = devm_ioremap_resource(camss->dev, cpas);
++			if (IS_ERR(camss->cpas_base))
++				return PTR_ERR(camss->cpas_base);
++			camss->camnoc_base = devm_ioremap_resource(camss->dev, camnoc);
++			if (IS_ERR(camss->camnoc_base))
++				return PTR_ERR(camss->camnoc_base);
++		}
++	}
++
+ 	/* Get optional CSID wrapper regs shared between CSID devices */
+ 	if (res->csid_wrapper_res) {
+ 		char *reg = res->csid_wrapper_res->reg;
+diff --git a/drivers/media/platform/qcom/camss/camss.h b/drivers/media/platform/qcom/camss/camss.h
+index 9c8d7302d76ce97c4d0fbc2d7b140ea4e7889c94..61de299263f8938a000db3a147cbdeec8b94e816 100644
+--- a/drivers/media/platform/qcom/camss/camss.h
++++ b/drivers/media/platform/qcom/camss/camss.h
+@@ -123,6 +123,8 @@ struct camss {
+ 	struct ispif_device *ispif;
+ 	struct vfe_device *vfe;
+ 	void __iomem *csid_wrapper_base;
++	void __iomem *cpas_base;
++	void __iomem *camnoc_base;
+ 	atomic_t ref_count;
+ 	int genpd_num;
+ 	struct device *genpd;
