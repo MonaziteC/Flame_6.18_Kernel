@@ -1,0 +1,192 @@
+--- a/research/flame-sensors/registry-seed/flame_sensor_seed.c
++++ b/research/flame-sensors/registry-seed/flame_sensor_seed.c
+@@ -54,6 +54,34 @@
+ #endif
+  return directory ? S_ISDIR(s.st_mode):S_ISREG(s.st_mode);
+ }
++// The actual F15d stock init.sm8150.rc applies these exact metadata
++// operations at early-boot, AFTER our new early SSC listener would start.
++// Apply them only to the already verified RAM staging copy, before publishing.
++// Never change source FDs or other original file metadata.
++enum stock_role { KEEP_META, STOCK_REGISTRY_DIR, STOCK_REGISTRY_FILE, STOCK_SETTINGS_FILE };
++static struct stat stock_meta(const struct stat *s,enum stock_role role){
++ struct stat target=*s;
++ if(role==STOCK_REGISTRY_DIR){target.st_uid=0;target.st_gid=1000;target.st_mode=(target.st_mode&~0777)|0775;}
++ else if(role==STOCK_REGISTRY_FILE){target.st_mode=(target.st_mode&~0777)|0664;}
++ else if(role==STOCK_SETTINGS_FILE){target.st_uid=0;target.st_gid=0;}
++ return target;
++}
++// The real native listener is uid/gid system(1000), not privileged root.
++// Reject unreadable registry material; do not manufacture read permission.
++static bool listener_can_read(const struct stat *s){
++ if(s->st_uid==1000)return (s->st_mode&S_IRUSR)!=0;
++ if(s->st_gid==1000)return (s->st_mode&S_IRGRP)!=0;
++ return (s->st_mode&S_IROTH)!=0;
++}
++static void host_ownership(struct stat *s,enum stock_role role){
++#ifdef HOST_TEST
++ // Fixture lacks Android's root/system identities; separately exercise the
++ // exact numeric stock_meta mapping in META_TEST before this adaptation.
++ if(role==STOCK_REGISTRY_DIR||role==STOCK_SETTINGS_FILE){s->st_uid=geteuid();s->st_gid=getegid();}
++#else
++ (void)s;(void)role;
++#endif
++}
+ static bool meta_matches(int fd,const struct stat *s){
+  struct stat got;
+  return !fstat(fd,&got)&&labelled(fd)&&got.st_uid==s->st_uid&&got.st_gid==s->st_gid&&
+@@ -75,7 +103,7 @@
+  for(size_t i=0;i<len;i++){unsigned c=(unsigned char)n[i];
+  if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.'))return false;}return true;
+ }
+-static int copy_one(int s,int d,const char *name,count_t *c){
++static int copy_one(int s,int d,const char *name,count_t *c,bool registry_leaf){
+  struct stat st,pre; int si=-1,di=-1,ret=-1;unsigned char b[BUFSZ],cmp[BUFSZ];
+  // Reject device nodes/FIFOs before opening; immutable source mount in production.
+  if(!name_ok(name)||fstatat(s,name,&pre,AT_SYMLINK_NOFOLLOW)||!safe_meta(pre,false))goto done;
+@@ -84,6 +112,12 @@
+  !labelled(si)||st.st_ino!=pre.st_ino||st.st_dev!=pre.st_dev||
+  st.st_size<0||st.st_size>MAX_FILE||c->n>=MAX_COUNT||
+  (size_t)st.st_size>MAX_TOTAL-c->sum)goto done;
++ enum stock_role role=KEEP_META;
++ if(registry_leaf&&!strcmp(name,"sensors_registry"))role=STOCK_REGISTRY_FILE;
++ if(registry_leaf&&!strcmp(name,"sensors_settings"))role=STOCK_SETTINGS_FILE;
++ struct stat target=stock_meta(&st,role);
++ if(!listener_can_read(&target))goto done;
++ host_ownership(&target,role);
+  if((di=child(d,name,O_RDWR|O_CREAT|O_EXCL,0600))<0)goto done;
+  for(size_t left=(size_t)st.st_size;left;){size_t n=left>BUFSZ?BUFSZ:left;
+  if(full(si,b,n,false)||full(di,b,n,true))goto done;
+@@ -92,7 +126,7 @@
+  for(size_t left=(size_t)st.st_size;left;){size_t n=left>BUFSZ?BUFSZ:left;
+  if(full(si,b,n,false)||full(di,cmp,n,false)||memcmp(b,cmp,n))goto done;
+  left-=n;}
+- if(meta(di,&st))goto done;
++ if(meta(di,&target))goto done;
+  c->n++;c->sum+=(size_t)st.st_size;ret=0;
+ done:
+  if(si>=0)close(si);
+@@ -113,8 +147,11 @@
+  struct dirent *e;
+  while(1){errno=0;e=readdir(dir);if(!e){if(errno)goto done;break;}
+  if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
+- if(copy_one(sl,cl,e->d_name,&count))goto done;}
+- if(!count.n||copy_one(s,out,"sns_reg_version",&count)||meta(cl,&leaf)||meta(out,&st))goto done;
++ if(copy_one(sl,cl,e->d_name,&count,true))goto done;}
++ if(!count.n||copy_one(s,out,"sns_reg_version",&count,false))goto done;
++ struct stat leaf_target=stock_meta(&leaf,STOCK_REGISTRY_DIR),root_target=stock_meta(&st,STOCK_REGISTRY_DIR);
++ host_ownership(&leaf_target,STOCK_REGISTRY_DIR);host_ownership(&root_target,STOCK_REGISTRY_DIR);
++ if(meta(cl,&leaf_target)||meta(out,&root_target))goto done;
+  // Capture the verified staging object and re-open the published directory
+  // through the same no-symlink/no-XDEV resolver. Readiness is never inferred
+  // merely from rename success or a pre-existing directory.
+@@ -122,7 +159,7 @@
+  if(fstat(out,&candidate)||syscall(SYS_renameat2,staging,"registry-candidate",d,"registry",RENAME_NOREPLACE))goto done;
+  int published=child(d,"registry",O_RDONLY|O_DIRECTORY,0);
+  bool ok=published>=0&&!fstat(published,&live)&&live.st_dev==candidate.st_dev&&
+- live.st_ino==candidate.st_ino&&meta_matches(published,&st);
++ live.st_ino==candidate.st_ino&&meta_matches(published,&root_target);
+  if(published>=0)close(published);
+  if(!ok)goto done;
+  rc=0;
+@@ -243,6 +280,28 @@
+ }
+ #elif defined(MOUNT_TEST)
+ int main(void){int r=scan_mounts(stdin,makedev(8,2));printf("%d\n",r);return 0;}
++#elif defined(META_TEST)
++int main(void){
++ // Test real production metadata transformations before host UID adaptation.
++ struct stat s={.st_uid=1000,.st_gid=0,.st_mode=S_IFDIR|0750};
++ struct stat d=stock_meta(&s,STOCK_REGISTRY_DIR);
++ if(d.st_uid!=0||d.st_gid!=1000||(d.st_mode&0777)!=0775)return 1;
++ s=(struct stat){.st_uid=1000,.st_gid=1000,.st_mode=S_IFREG|0600};
++ d=stock_meta(&s,STOCK_REGISTRY_FILE);
++ if(d.st_uid!=1000||d.st_gid!=1000||(d.st_mode&0777)!=0664||!listener_can_read(&d))return 1;
++ d=stock_meta(&s,STOCK_SETTINGS_FILE);
++ if(d.st_uid!=0||d.st_gid!=0||(d.st_mode&0777)!=0600||listener_can_read(&d))return 1;
++ s.st_mode=S_IFREG|0644;d=stock_meta(&s,STOCK_SETTINGS_FILE);
++ if(d.st_uid!=0||d.st_gid!=0||(d.st_mode&0777)!=0644||!listener_can_read(&d))return 1;
++ s=(struct stat){.st_uid=0,.st_gid=1000,.st_mode=S_IFREG|0640};
++ d=stock_meta(&s,KEEP_META);
++ if(d.st_uid!=0||d.st_gid!=1000||d.st_mode!=s.st_mode||!listener_can_read(&d))return 1;
++ s.st_mode=S_IFREG|0600;if(listener_can_read(&s))return 1;
++ // Owner check wins over group/other; no fallback to more generous class.
++ s=(struct stat){.st_uid=1000,.st_gid=1000,.st_mode=S_IFREG|0044};
++ if(listener_can_read(&s))return 1;
++ puts("7 exact stock metadata/DAC rules PASS (no source modification)");return 0;
++}
+ #else
+ int main(int argc,char **argv){if(argc!=4)return 2;int a=open(argv[1],O_RDONLY|O_DIRECTORY),b=open(argv[2],O_RDONLY|O_DIRECTORY),c=open(argv[3],O_RDONLY|O_DIRECTORY);return (a<0||b<0||c<0||seed(a,b,c))?1:0;}
+ #endif
+--- a/research/flame-sensors/registry-seed/test_seed.py
++++ b/research/flame-sensors/registry-seed/test_seed.py
+@@ -7,8 +7,12 @@
+  with tempfile.TemporaryDirectory() as td:
+   base=Path(td);s=base/'source';t=base/'ram';st=base/'stage';leaf=s/'registry'
+   leaf.mkdir(parents=True);s.chmod(0o750);leaf.chmod(0o770);t.mkdir();st.mkdir(mode=0o700)
+-  a=leaf/'lsm6dsr_0';a.write_bytes(bytes(range(256))*75);a.chmod(0o640)
++  a=leaf/'lsm6dsr_0';a.write_bytes(bytes(range(256))*75)
++  ordinary_mode=0o640 if a.stat().st_uid==1000 or a.stat().st_gid==1000 else 0o644
++  a.chmod(ordinary_mode)
+   v=s/'sns_reg_version';v.write_bytes(b'fixture_1\n');v.chmod(0o644)
++  sr=leaf/'sensors_registry';sr.write_bytes(b'fixture-registry');sr.chmod(0o640)
++  ss=leaf/'sensors_settings';ss.write_bytes(b'fixture-settings');ss.chmod(0o644)
+   other=s/'unrelated';other.write_bytes(b'not copied')
+   if kind=='symlink': (leaf/'link').symlink_to(other)
+   elif kind=='hardlink': os.link(a,leaf/'alias')
+@@ -26,8 +30,11 @@
+   elif kind=='no-version': v.unlink()
+   elif kind=='empty-version': v.write_bytes(b'')
+   elif kind=='huge-version': v.write_bytes(b'x'*4100)
+-  elif kind=='no-leaf': a.unlink();leaf.rmdir()
+-  elif kind=='empty': a.unlink()
++  elif kind=='marker-unreadable': v.chmod(0o200)
++  elif kind=='entry-unreadable': a.chmod(0o200)
++  elif kind=='settings-stock-unreadable': ss.chmod(0o600)
++  elif kind=='no-leaf': a.unlink();sr.unlink();ss.unlink();leaf.rmdir()
++  elif kind=='empty': a.unlink();sr.unlink();ss.unlink()
+   elif kind=='live': (t/'registry').mkdir();(t/'registry/preserve').write_bytes(b'keep')
+   elif kind=='sentinel': (t/'registry').symlink_to(other)
+   elif kind=='stale': (st/'registry-candidate').mkdir()
+@@ -35,10 +42,18 @@
+   assert (out.returncode==0)==(kind=='ok'),(kind,out)
+   if kind=='ok':
+    assert not (t/'registry/unrelated').exists()
+-   b=t/'registry/registry/lsm6dsr_0';assert b.read_bytes()==a.read_bytes() and b.stat().st_mode&0o777==0o640
++   b=t/'registry/registry/lsm6dsr_0';assert b.read_bytes()==a.read_bytes() and b.stat().st_mode&0o777==ordinary_mode
+    assert (t/'registry/sns_reg_version').read_bytes()==v.read_bytes()
+-   assert (t/'registry').stat().st_mode&0o777==0o750
+-   assert (t/'registry/registry').stat().st_mode&0o777==0o770
++   assert (t/'registry').stat().st_mode&0o777==0o775
++   assert (t/'registry/registry').stat().st_mode&0o777==0o775
++   assert s.stat().st_mode&0o777==0o750 and leaf.stat().st_mode&0o777==0o770
++   assert (t/'registry/registry/sensors_registry').stat().st_mode&0o777==0o664
++   assert sr.stat().st_mode&0o777==0o640
++   assert (t/'registry/registry/sensors_settings').stat().st_mode&0o777==0o644 and ss.stat().st_mode&0o777==0o644
++   assert (t/'registry/registry/sensors_registry').stat().st_uid==sr.stat().st_uid
++   assert (t/'registry/registry/sensors_registry').stat().st_gid==sr.stat().st_gid
++   assert (t/'registry/registry/sensors_registry').read_bytes()==sr.read_bytes()
++   assert (t/'registry/registry/sensors_settings').read_bytes()==ss.read_bytes()
+    assert (t/'registry/sns_reg_version').stat().st_mode&0o777==0o644
+    assert not any(st.iterdir())
+    for p,q in ((s,t/'registry'),(leaf,t/'registry/registry'),(a,b),(v,t/'registry/sns_reg_version')):
+@@ -49,6 +64,6 @@
+   elif kind=='live': assert (t/'registry/preserve').read_bytes()==b'keep'
+   elif kind=='sentinel': assert (t/'registry').is_symlink() and other.read_bytes()==b'not copied'
+   else: assert not (t/'registry').exists()
+-cases='ok symlink hardlink nested fifo world-writable exec gid-bit huge sum count bad-name no-version empty-version huge-version no-leaf empty live sentinel stale'.split()
++cases='ok symlink hardlink nested fifo world-writable exec gid-bit huge sum count bad-name no-version empty-version huge-version marker-unreadable entry-unreadable settings-stock-unreadable no-leaf empty live sentinel stale'.split()
+ for c in cases:run(c)
+ print(f'{len(cases)} host scenarios PASS (publication, scope, source immutable, hashes via byte readback, metadata, limits, unsafe shapes, collisions).')
+--- a/research/flame-sensors/registry-seed/verify.sh
++++ b/research/flame-sensors/registry-seed/verify.sh
+@@ -7,7 +7,9 @@
+ cd "$here"
+ cc -Wall -Wextra -Werror -O2 -DHOST_TEST flame_sensor_seed.c -o "$d/seed"
+ cc -Wall -Wextra -Werror -Wno-unused-function -O2 -DHOST_TEST -DMOUNT_TEST flame_sensor_seed.c -o "$d/mount"
++cc -Wall -Wextra -Werror -Wno-unused-function -O2 -DHOST_TEST -DMETA_TEST flame_sensor_seed.c -o "$d/meta"
+ "$NDK_CC" -Wall -Wextra -Werror -O2 -fPIE -pie -Wl,-z,relro,-z,now flame_sensor_seed.c -o "$d/android"
+ python3 test_seed.py "$d/seed"
+ python3 test_mounts.py "$d/mount"
++"$d/meta"
+ readelf -h "$d/android" | grep 'Machine:.*AArch64'

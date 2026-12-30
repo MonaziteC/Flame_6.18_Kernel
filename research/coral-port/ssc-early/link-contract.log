@@ -1,0 +1,5 @@
+vendor: actual F15d derived camera candidate (unchanged sensor bytes) 3cb73fba55a3bcfc96c9076eab81bc70775b50fe350e0e9f824c5a2b143a69f3
+/bin/chre_daemon_msm all OEM-provider dynamic imports match: [('remote_handle_close', 'FUNC'), ('remote_handle_invoke', 'FUNC'), ('remote_handle_open', 'FUNC')]
+/lib64/libssc_default_listener.so all OEM-provider dynamic imports match: [('remote_handle_close', 'FUNC'), ('remote_handle_invoke', 'FUNC'), ('remote_handle_open', 'FUNC')]
+strong imports resolved: 147 provider: ndk-stubs
+Oslo app ID 0x476f6f676c001014, v5; no on-device load or Motion Sense was tested.

@@ -1,0 +1,9 @@
+QEMU smoke exit=0 (expected timeout only if fixture stays resident)
+[    5.406375][    T1] FLAME-PROBE PID1_READY
+[   20.874171][    T1] V18 using PixelOS system-as-root
+[   22.761938][    T1] V18 CI DM NAMES OK
+[   22.743638][    T1] V18 CI FIRMWARE FSTAB OK
+[   22.854449][    T1] V18 CI CGROUP MIGRATION OK
+[   22.854632][    T1] V18 CI PID1 HANDOFF OK
+scratch.raw: OK
+QEMU RAM KIT SMOKE PASS

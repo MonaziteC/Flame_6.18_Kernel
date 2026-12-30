@@ -1,0 +1,54 @@
+; Source-only separate least-privilege SSC advertisement gate for Flame.
+; All new device permissions are local self QRTR operations and TWO exact
+; canonical SLPI leaf files. The ordinary HAL and old listener are untouched.
+(type vendor_flame_ssc_gate)
+(type vendor_flame_ssc_gate_exec)
+(roletype r vendor_flame_ssc_gate)
+(roletype object_r vendor_flame_ssc_gate_exec)
+(typeattributeset domain (vendor_flame_ssc_gate))
+(typeattributeset file_type (vendor_flame_ssc_gate_exec))
+(typeattributeset vendor_file_type (vendor_flame_ssc_gate_exec))
+(typeattributeset exec_type (vendor_flame_ssc_gate_exec))
+(typetransition init_202604 vendor_flame_ssc_gate_exec process vendor_flame_ssc_gate)
+(allow init_202604 vendor_flame_ssc_gate (process (transition siginh rlimitinh)))
+(allow init_202604 vendor_flame_ssc_gate_exec (file (execute open read getattr map)))
+(allow vendor_flame_ssc_gate vendor_flame_ssc_gate_exec (file (entrypoint execute read open getattr map)))
+(allow vendor_flame_ssc_gate init_202604 (process (sigchld)))
+
+; The frozen source opens only local NS socket and does NEW/DEL_LOOKUP
+; for exactly service 400/version1/instance0, no remote QMI messages.
+; No additions to sensors/chre/hal_sensors_default, no ioctl/connect/sockopt.
+(allow vendor_flame_ssc_gate self (qipcrtr_socket (create bind read write getattr)))
+
+(type vendor_flame_slpi_gate_name)
+(type vendor_flame_slpi_gate_state)
+(roletype object_r vendor_flame_slpi_gate_name)
+(roletype object_r vendor_flame_slpi_gate_state)
+(typeattributeset fs_type (vendor_flame_slpi_gate_name vendor_flame_slpi_gate_state))
+(typeattributeset sysfs_type (vendor_flame_slpi_gate_name vendor_flame_slpi_gate_state))
+; ACK soc@0 from dt node fullname and remoteproc class glue path. Hardware
+; logs identify index0/slpi. The old /soc sysfs_ssr entries remain unchanged.
+(genfscon sysfs "/devices/platform/soc@0/5c00000.remoteproc/remoteproc/remoteproc0/name" (u object_r vendor_flame_slpi_gate_name ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc@0/5c00000.remoteproc/remoteproc/remoteproc0/state" (u object_r vendor_flame_slpi_gate_state ((s0) (s0))))
+(allow vendor_flame_ssc_gate vendor_flame_slpi_gate_name (file (getattr read open)))
+(allow vendor_flame_ssc_gate vendor_flame_slpi_gate_state (file (getattr read open)))
+; In paired early experiment original boot_completed SLPI row is removed.
+; Only independent worker may write the new exact leaf. Other DSPs unchanged.
+(allow vendor_init_202604 vendor_flame_slpi_gate_name (file (getattr open read)))
+(allow vendor_init_202604 vendor_flame_slpi_gate_state (file (getattr open read)))
+
+(type vendor_flame_ssc_ready_prop)
+(roletype object_r vendor_flame_ssc_ready_prop)
+(typeattributeset property_type (vendor_flame_ssc_ready_prop))
+(typeattributeset vendor_property_type (vendor_flame_ssc_ready_prop))
+(typeattributeset vendor_internal_property_type (vendor_flame_ssc_ready_prop))
+; Only the dedicated gate sets the exact boolean. Existing platform init
+; remains the system property service; vendor_init has read only.
+(allow vendor_flame_ssc_gate property_socket_202604 (sock_file (write)))
+(allow vendor_flame_ssc_gate init_202604 (unix_stream_socket (connectto)))
+(allow vendor_flame_ssc_gate vendor_flame_sensor_gate_prop (file (read open getattr map)))
+(allow vendor_flame_ssc_gate boot_status_prop_202604 (file (read open getattr map)))
+(allow vendor_flame_ssc_gate vendor_flame_ssc_ready_prop (file (read open getattr map)))
+(allow vendor_flame_ssc_gate vendor_flame_ssc_ready_prop (property_service (set)))
+(allow vendor_init_202604 vendor_flame_ssc_ready_prop (file (read open getattr map)))
+

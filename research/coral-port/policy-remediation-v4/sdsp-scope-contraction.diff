@@ -1,0 +1,24 @@
+--- a/research/flame-sensors/sdsp-access/sdsp_device.cil
++++ b/research/flame-sensors/sdsp-access/sdsp_device.cil
+@@ -1,4 +1,5 @@
+-; Native SM8150 SDSP only. Preserve the two existing vendor service domains.
++; Native SM8150 SDSP only. This ordinary-sensor experiment authorizes only
++; the existing sensors service domain. No CHRE/Oslo transport change.
+ ; ACK requires read-only opens for the selected private userspace transport.
+ ; No legacy aliases, root-PD attach, CREATE, direct allocation fallback,
+ ; other DSP, direct block I/O, or policy-wide permissive exemptions.
+@@ -6,13 +7,11 @@
+ (roletype object_r vendor_flame_sdsp_rpc_device)
+ (typeattributeset dev_type (vendor_flame_sdsp_rpc_device))
+ (typeattribute vendor_flame_sdsp_rpc_clients)
+-(typeattributeset vendor_flame_sdsp_rpc_clients (chre sensors))
++(typeattributeset vendor_flame_sdsp_rpc_clients (sensors))
+ (allow vendor_flame_sdsp_rpc_clients vendor_flame_sdsp_rpc_device (chr_file (getattr open read ioctl)))
+ ; INVOKE, INIT_ATTACH_SNS, MEM_MAP, MEM_UNMAP, GET_DSP_INFO.
+ (allowx vendor_flame_sdsp_rpc_clients vendor_flame_sdsp_rpc_device (ioctl chr_file (0x5203 0x5208 0x520a 0x520b 0x520d)))
+ ; Standard nonsecure system DMA heap allocation instead of obsolete ION.
+ ; hal_sensors_default already has this in the F15 baseline.
+-(allow chre dmabuf_system_heap_device_202604 (chr_file (getattr open read ioctl)))
+-(allowx chre dmabuf_system_heap_device_202604 (ioctl chr_file (0x4800)))
+ (allow sensors dmabuf_system_heap_device_202604 (chr_file (getattr open read ioctl)))
+ (allowx sensors dmabuf_system_heap_device_202604 (ioctl chr_file (0x4800)))

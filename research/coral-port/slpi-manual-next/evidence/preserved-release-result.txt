@@ -1,0 +1,1 @@
+Prior delivered ZIP and 2-ram.img SHA verified unchanged; 137 archived files including all 105 prior modules, vmlinux, Image, DTB, config, symvers, logs verified after rebuild. Complete prior source snapshot retained.

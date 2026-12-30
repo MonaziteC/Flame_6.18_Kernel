@@ -1,0 +1,16 @@
+system__etc__selinux__plat_sepolicy.cil: OK
+system__etc__selinux__mapping__202604.cil: OK
+system__etc__selinux__plat_sepolicy_genfs_202604.cil: OK
+system_ext__etc__selinux__mapping__202604.cil: OK
+system_ext__etc__selinux__system_ext_sepolicy.cil: OK
+product__etc__selinux__mapping__202604.cil: OK
+product__etc__selinux__product_sepolicy.cil: OK
+vendor__etc__selinux__plat_pub_versioned.cil: OK
+odm__etc__selinux__odm_sepolicy.cil: OK
+property-negative.cil: OK
+seed-negative.cil: OK
+sdsp-sensors-only-negative.cil: OK
+gate-negative.cil: OK
+early-negative.cil: OK
+sole-writer-negative.cil: OK
+STRICT_EARLY_ALL_ASSERTIONS_ENABLED_PASS

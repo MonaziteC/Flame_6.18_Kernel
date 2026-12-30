@@ -1,0 +1,5 @@
+; Additional worker-specific independent assertions. The updated radio negative
+; already denies all unrelated state writers while preserving two actual
+; inherited platform domains. No duplicate state-writer typeattribute.
+(neverallow vendor_flame_slpi_start self (capability (sys_admin sys_rawio dac_override dac_read_search)))
+(neverallow vendor_flame_slpi_start vendor_file (file (write append create setattr)))

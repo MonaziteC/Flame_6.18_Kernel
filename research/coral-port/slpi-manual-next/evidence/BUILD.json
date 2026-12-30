@@ -1,0 +1,75 @@
+{
+  "base_boot_sha256": "a91e0ad873553d7c07a705cdabc0488564aaa61fa7a1ddbf00f6c647cfda6569",
+  "loader_sha256": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc",
+  "kernel_release": "6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi",
+  "Image_sha256": "cf75e01974731c4ccfcc7d13e88a8023730b3198cfa789f2fe6f0b2a8e1aaec9",
+  "dtb_sha256": "738ea66cf0687b6d394ef22e7ea2326b41284675d478a6df3059b03680e43397",
+  "old_ramdisk_sha256": "170887495f4cf220096a555140b07024098873f128805edce0677ff918de93f5",
+  "new_ramdisk_sha256": "6b12f0d626222e3a2e00634288e78c22e6d600e2803da23d446d560314275adf",
+  "boot_sha256": "b388a416471f45dcec02400f4ba655eae2c392225ea3f733973c9abc31d4beb2",
+  "boot_bytes": 24236032,
+  "old_boot_id": "3c113013c95e4f1977e9719548f32320df9368b7",
+  "new_boot_id": "d833a3a472f9ff72f453282facca4c66935f42ca",
+  "cpio_entries": 17,
+  "unchanged_non_module_records": 9,
+  "changed_modules": {
+    "drivers/boot_watch.ko": {
+      "old_sha256": "5f9a720ad6a63630c291ec2e4277790a2b18f760e84a80f21aeaaa75e560b6f1",
+      "new_sha256": "7b39aa6bb5654004f2e7d82bf3e3de874d365b960b0863887b234b7f95cf80fa",
+      "old_bytes": 234504,
+      "new_bytes": 234496
+    },
+    "drivers/flamelog.ko": {
+      "old_sha256": "633baa3fedf6b6d2e05d3b1376bc57a977711228882c559dd0b8b2880a7570d4",
+      "new_sha256": "da7aecf4c942349fdf29e7f55767f63703009ffcbfab24e41aba31af04ebccf2",
+      "old_bytes": 334072,
+      "new_bytes": 334072
+    },
+    "drivers/ftm5.ko": {
+      "old_sha256": "617e79428128b74ff1a9cb9016925f55673bceff6edbdbb75625b91cea43fe03",
+      "new_sha256": "e6c389342c8d7c2122546fe4141710c4ae1682ed346378b2723d6ba779b011a1",
+      "old_bytes": 2162696,
+      "new_bytes": 2162696
+    },
+    "drivers/i2c-qcom-geni.ko": {
+      "old_sha256": "0de45df8aaf41834b8d2936bb0b657930b3451607777eba96339147fcc284df1",
+      "new_sha256": "d7e7d4763c2297cc5564775e4fd3022e4e72c87eb5c00e4fac80bfb87d7ef6c2",
+      "old_bytes": 331032,
+      "new_bytes": 331032
+    },
+    "drivers/max1720x_battery.ko": {
+      "old_sha256": "80eb56fde0fcbdd7f9faf9dcdaa1800aeaac278932b436f7a63a5defdc9146ab",
+      "new_sha256": "e4a9c143e4ac54f669cff2ce59b8015d7e8430e7810f2dd76bf699e5054fc1b4",
+      "old_bytes": 308008,
+      "new_bytes": 308008
+    },
+    "drivers/pm8941-pwrkey.ko": {
+      "old_sha256": "e89d9345a6732d397ff2c120074f999e607779db5b66e0ee08ff1d0585e3e237",
+      "new_sha256": "5c03783d4c6d41e2e01b968528a9654dea599fa14593b72a6fb720e55f5f9b04",
+      "old_bytes": 236384,
+      "new_bytes": 236384
+    },
+    "drivers/qcom_tsens.ko": {
+      "old_sha256": "608d53b24ba1ac2abea9017de9a6e6f5dc949aee882e67f9bbcd017e67d255ab",
+      "new_sha256": "d19beeab9e56a1ef91cf0494a1d66e433c21c15a51c60a2a9776351c41e105e9",
+      "old_bytes": 719864,
+      "new_bytes": 719928
+    },
+    "drivers/rtc-pm8xxx.ko": {
+      "old_sha256": "9e181b77f376c21b74720a036dfb2c34fc2dc08dd8d6ef251a12aa83efb77704",
+      "new_sha256": "9ae778334c4b5507fe2e80848b4470de6dd1a97cfc3a146af63fa2d08e2acf9a",
+      "old_bytes": 239072,
+      "new_bytes": 239072
+    }
+  },
+  "cmdline_unchanged": false,
+  "cmdline_added": "androidboot.flame_sensor_registry=1 qcom_q6v5_pas.flame_slpi_manual_boot=1",
+  "system_vendor_unchanged": true,
+  "qemu": "PASS: actual packaged replacement ramdisk reached synthetic Android PID1 handoff; A32/A64 ashmem+memfd cross-ABI probes passed; non-Flame virt did not activate manual mode. No hardware SensorService, QRTR, FastRPC, camera, or Android HAL validation.",
+  "exported_crc_map_identical": true,
+  "exported_symbols": 20570,
+  "all_modules_new_release": 105,
+  "old_release_preserved": true,
+  "patch_sha256": "ca1c214d2c898c03d064b65dd080ae11850ab47f0b50eb40c6bbb91edc240411",
+  "host_gate_tests_passed": 16
+}

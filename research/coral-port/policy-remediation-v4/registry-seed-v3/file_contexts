@@ -1,0 +1,2 @@
+/vendor/bin/flame_sensor_seed      u:object_r:vendor_flame_sensor_seed_exec:s0
+/mnt/vendor/flame-sensor-stage(/.*)? u:object_r:sensors_persist_file:s0

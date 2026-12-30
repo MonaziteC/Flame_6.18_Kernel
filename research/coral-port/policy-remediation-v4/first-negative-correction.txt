@@ -1,0 +1,7 @@
+Initial full merged policy strict compile: rc255, 3 custom negative assertion failures; no policy produced.
+Failed custom assertions: other actors including vendor_init -> exact state write/append; vendor_init -> exact state write/append; vendor_init -> exact name write/append.
+All 3 trace to the same original platform rule (system/sepolicy/private/vendor_init.te:238; exact plat_sepolicy.cil line80478; base_typeattr_1167=sysfs_type minus sysfs_usermodehelper):
+  (allow vendor_init base_typeattr_1167 (file (ioctl read write getattr lock append map open watch watch_reads)))
+Official sepolicy_tests.py asserts all sysfs genfs contexts carry sysfs_type. Removing or falsifying that attribute would be wrong. Existing platform ueventd also legitimately has sysfs_type write.
+Correction: preserve exact platform and sysfs_type, retain explicit added vendor-init grant removal and actual original SLPI start RC row removal. In source-only independent state-write negative, exclude the sole new worker and the two existing trusted platform actors vendor_init/ueventd; all other domains denied. New separate independent checks bound worker capabilities and vendor files. Never disable or weaken platform assertions. Actual merged rule text SHA unchanged.
+Updated radio early-negative SHA5597ff30bde78c8cf57c65d32dfcc0a70774f288728da28589f85cfee73c9e03.

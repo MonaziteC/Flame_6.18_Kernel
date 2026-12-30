@@ -1,0 +1,7 @@
+vendor.flame.sensor.ssc_ready u:object_r:vendor_flame_ssc_ready_prop:s0 exact bool
+vendor.flame.sensor.slpi_attempted u:object_r:vendor_flame_slpi_worker_prop:s0 exact bool
+vendor.flame.sensor.slpi_boot_ok u:object_r:vendor_flame_slpi_worker_prop:s0 exact bool
+vendor.flame.sensor.slpi_safe_skip u:object_r:vendor_flame_slpi_worker_prop:s0 exact bool
+vendor.flame.sensor.listener_registered u:object_r:vendor_flame_listener_reg_prop:s0 exact bool
+vendor.flame.sensor.first_hal_released u:object_r:vendor_flame_first_hal_prop:s0 exact bool
+vendor.flame.sensor.finish_stop_service u:object_r:vendor_flame_ssc_ready_prop:s0 exact enum vendor.sensors vendor.flame-ssc-wait

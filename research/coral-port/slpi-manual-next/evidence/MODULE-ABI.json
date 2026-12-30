@@ -1,0 +1,845 @@
+{
+  "release": "6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi",
+  "modules": [
+    {
+      "kind": "in_tree",
+      "module": "out/arch/arm64/geniezone/gzvm.ko",
+      "sha256": "8810c23f25781eb503fa6307f5ff059b3af4a7a3fa8a87ca823d8b80b031246c",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 107,
+      "basic_crc": 107
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/android/tests/binder_alloc_kunit.ko",
+      "sha256": "a64cd083b9cb8a86e7d21e338579b7d40742a58520dfe5f1904fc10a5a9b1669",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 29,
+      "basic_crc": 29
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/base/regmap/regmap-kunit.ko",
+      "sha256": "af2800403f4c4a1e22b8718c01bc823a047a4d1d218485b6198c5fd171faf905",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 40,
+      "basic_crc": 40
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/base/regmap/regmap-ram.ko",
+      "sha256": "7123b3dc77f4e6ce9c4f47475f66bfd98e4c6bc74b091b265b56800c0dc633ec",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 6,
+      "basic_crc": 6
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/base/regmap/regmap-raw-ram.ko",
+      "sha256": "f110e4cc9ffc52587e54d563300b1c036b4d8eb9e15b3ec02ea7eebec54f4f6d",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 7,
+      "basic_crc": 7
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/block/virtio_blk.ko",
+      "sha256": "944e354cac272db1e504f4afdd0bb8162be70a86e22a41b83fbaf23fe7ee8f74",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 85,
+      "basic_crc": 85
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/bluetooth/btsdio.ko",
+      "sha256": "7b45dae39566bd0140988c6f82e2eb259e0646b05b87875ea914d52cf7e250b5",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 33,
+      "basic_crc": 33
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/char/hw_random/cctrng.ko",
+      "sha256": "d70cb03312487b60c0f7134a83c45b693c5bfd0b067d0f13e154316a24a4e13e",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 41,
+      "basic_crc": 41
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/char/virtio_console.ko",
+      "sha256": "346b88bbbf2ee5f170a60bb1c81854b647241c351f42702e3fe17da0c82232c0",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 99,
+      "basic_crc": 99
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/clk/clk-gate_test.ko",
+      "sha256": "7b2a73075c39a6d89a326d8f2fbbc0a65d62c0c8aafc1e0411622562a86a2bd4",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 27,
+      "basic_crc": 27
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/clk/clk-test.ko",
+      "sha256": "4b404bd717f58a504828e3dc056e3f27ff703224be7c0c656347e3c8dff86988",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 50,
+      "basic_crc": 50
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/clk/clk_kunit_helpers.ko",
+      "sha256": "d733f5c73a34b21b0b7e3722b59e149786f82b8fac0d38a1156ca5fe805063e8",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 15,
+      "basic_crc": 15
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/gnss/gnss.ko",
+      "sha256": "bb43e2ea52b3ce2cf343218dca813ccddef576af0c10892f058f5c5f06a90304",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 51,
+      "basic_crc": 51
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/hid/hid-uclogic-test.ko",
+      "sha256": "84d58689ddf8ebd4be0395182986550dd8a9dae834e2f6158da596e199de9bc0",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 10,
+      "basic_crc": 10
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/hwtracing/coresight/coresight-etm4x.ko",
+      "sha256": "88aee001d7de91e0c24a99076f7d92eb846c7291b9e937f36936ff0210c2beec",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 78,
+      "basic_crc": 78
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/hwtracing/coresight/coresight-funnel.ko",
+      "sha256": "56bc14fe83f403ba8ee49c20cd7e10682b7f96ae8614d12393ddc148a1cc3a5d",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 41,
+      "basic_crc": 41
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/hwtracing/coresight/coresight-replicator.ko",
+      "sha256": "79b21c1a61dcbb59ec2f6551c347ee51304943c9d2ac021c47485ff4ab61a4e0",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 40,
+      "basic_crc": 40
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/hwtracing/coresight/coresight-trbe.ko",
+      "sha256": "5e0f3589895efcf100db63168a032b6ca5d3f1b79e8ae95a012451c49af7cdbd",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 46,
+      "basic_crc": 46
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/hwtracing/coresight/coresight.ko",
+      "sha256": "34ebeffde88ec6f5e6fc3bb5e96fcf75b40e253ad98b100a6c6269fad4e82e9a",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 124,
+      "basic_crc": 124
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/iio/test/iio-test-format.ko",
+      "sha256": "8c61e833e256bf9d6ed2d8cb2937bab034fe6be39fc6ee8337becc156eac0c6d",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 11,
+      "basic_crc": 11
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/input/tests/input_test.ko",
+      "sha256": "ccd645a102e3aad22318b7c9d23427656c1d152c61d4b53a9fac1f8edb66a496",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 24,
+      "basic_crc": 24
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/misc/open-dice.ko",
+      "sha256": "ea88153f7f33f70ab507f3530f2306d695d87cba09edaa55550a1ab31d056a83",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 19,
+      "basic_crc": 19
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/misc/vcpu_stall_detector.ko",
+      "sha256": "c36e31df8ded335b056968b439b46e7d15581cf251e04eb038cc0d494cc9f377",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 26,
+      "basic_crc": 26
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/can/dev/can-dev.ko",
+      "sha256": "58f210885b7c7012c7b9c0092604189871593ed3103b04f5b7b1f8e8d5e8a5a4",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 64,
+      "basic_crc": 64
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/can/slcan/slcan.ko",
+      "sha256": "907cc26bed91ad417a99f29dbe7a5aea7917c94514d7182420850c9b6108e992",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 54,
+      "basic_crc": 54
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/can/vcan.ko",
+      "sha256": "f9b24300d3e3f42100cfe3e1e79a4c466695c33f60ec60868137003cd46df1f6",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 16,
+      "basic_crc": 16
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/macsec.ko",
+      "sha256": "9c322d2c264d308ed03f579bbc8a2712fef84ee09e905573da6b012c0825b5c1",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 109,
+      "basic_crc": 109
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/mii.ko",
+      "sha256": "280c941b207114a7a1a2ccb5364f0e3c4572544d0a3edf8b702b256afaeaa6e5",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 7,
+      "basic_crc": 7
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/ppp/bsd_comp.ko",
+      "sha256": "acc014e7c999ed471b9ae26a73de7ca04157947d9c63ea1d7ba1511bd787ffe9",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 10,
+      "basic_crc": 10
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/ppp/ppp_deflate.ko",
+      "sha256": "de94681807586fcf11fb83adda9ce6f1e2f0002f099d8acbe7d8260f44f2efa5",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 21,
+      "basic_crc": 21
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/ppp/ppp_generic.ko",
+      "sha256": "6d761649c4ae69a8e3c17fc3a58c4014c9930d739a4d58e50ff4c8a442097a3c",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 109,
+      "basic_crc": 109
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/ppp/ppp_mppe.ko",
+      "sha256": "776a2975f08fe3f4d33fa7c09932f16cff2ff58bbb5e9cb79b7ec9269dba7228",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 16,
+      "basic_crc": 16
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/ppp/pppox.ko",
+      "sha256": "df62893508c0976d912c943ee7faefcbd8ea2bdd1ab564d5aff78992b1422346",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 11,
+      "basic_crc": 11
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/ppp/pptp.ko",
+      "sha256": "ba639a8640ced6b07b80d2226006f5e59d2ba80952af97713a8477c2cc64c3b3",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 58,
+      "basic_crc": 58
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/slip/slhc.ko",
+      "sha256": "91271c0a27cfcb2789045234f6ad2979d9f4906b7900214664c80a9359ccfeeb",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 11,
+      "basic_crc": 11
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/usb/aqc111.ko",
+      "sha256": "7edf8c2a7e66b5a26c2a4f23ce4d3a0468cd89659dafdc77b001d70270965745",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 53,
+      "basic_crc": 53
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/usb/asix.ko",
+      "sha256": "fe0e7bba4178a66a5ac5dc3238fd64f712e0f86e0e62a2524589c70c6cf1a4a9",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 100,
+      "basic_crc": 100
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/usb/ax88179_178a.ko",
+      "sha256": "9f087323c85450c8ebe6b282d9daadada8e76ed5ef0aefc78ae8d6fbe82de515",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 58,
+      "basic_crc": 58
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/usb/cdc_eem.ko",
+      "sha256": "e6350cf1fdb8c3e298290123ef8e8c53f37a3267e3aab25a4fd5de5adeebbd01",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 24,
+      "basic_crc": 24
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/usb/cdc_ether.ko",
+      "sha256": "ab3440ba2e8111f90f27bbac50ca2589d1d6f67e3270bd3b9c9f8efca251233b",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 30,
+      "basic_crc": 30
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/usb/cdc_ncm.ko",
+      "sha256": "6d64cfccbfde2e5a67d361be30ae0b6dd34c75bf73c7bc4c8d51d1b201b22e30",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 72,
+      "basic_crc": 72
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/usb/r8152.ko",
+      "sha256": "2e499e5d68e5cb0e8a3ed2e00c28b7b1a4ffe15108b0099667588f62be1eb245",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 131,
+      "basic_crc": 131
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/usb/r8153_ecm.ko",
+      "sha256": "69ca86e97930e71e875dfbb2b5da6c55be98dea33efeff225fe090e8ee94f0c0",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 15,
+      "basic_crc": 15
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/usb/rtl8150.ko",
+      "sha256": "918b013444efbabaab52d50aee2d01ad6a324ace7505c67333b9ddf4544913cc",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 55,
+      "basic_crc": 55
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/usb/usbnet.ko",
+      "sha256": "87301a79585985fba0cbe89cc179f76b4bb5af8dcf61851e0a3a717a2f94cba3",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 94,
+      "basic_crc": 94
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/net/wwan/wwan.ko",
+      "sha256": "352dabf28a1f921aa6d970eacdbc30312ab1c7c9e51bae6d435202c801537695",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 78,
+      "basic_crc": 78
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/of/of_kunit_helpers.ko",
+      "sha256": "67886d6a0644a19a0be729ab592a9c9477db0a461d073310df09ed9ecf2032af",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 5,
+      "basic_crc": 5
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/perf/dwc_pcie_pmu.ko",
+      "sha256": "f0e531142ce1333b76f902ceaaca9974f97b70b7a5d7801acf7577d9864b8c6a",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 43,
+      "basic_crc": 43
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/pps/pps_core.ko",
+      "sha256": "88f697356a80410bcae7a153dc20e60b676112db91859fb9bb8ac3bf05a90c1c",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 45,
+      "basic_crc": 45
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/ptp/ptp.ko",
+      "sha256": "5af4e065f65ae4ed4540abd73fa8a7764ae2dbf6d0de1ebd64eb879b4361b303",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 93,
+      "basic_crc": 93
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/rtc/test_rtc_lib.ko",
+      "sha256": "5c9c219103d45d15266da29f5694ce228db643b27dfd8291d5f0fb67fc2bc160",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 7,
+      "basic_crc": 7
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/thunderbolt/thunderbolt.ko",
+      "sha256": "1bd6aafac8b4d5e3a90c4ae61b3159176ef326a5c60b04434e285c51bbedd0e4",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 205,
+      "basic_crc": 205
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/usb/class/cdc-acm.ko",
+      "sha256": "c4073d40bb3aaa1ce173d26727fc377a7dc81a9a8c9ebe6d85e6cc832f936ac7",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 95,
+      "basic_crc": 95
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/usb/mon/usbmon.ko",
+      "sha256": "e8d97d32287c3d2fab70d198ae94e6764e42c3a2156fa3ab9619f0b2959b984a",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 64,
+      "basic_crc": 64
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/usb/serial/ftdi_sio.ko",
+      "sha256": "ce9b89ba2c811d8bc1a91e5e73be9d994f69e66deaa96e899d8154a1cdc3cca5",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 48,
+      "basic_crc": 48
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/usb/serial/usbserial.ko",
+      "sha256": "07b2a6845b1d35833ad3edf12f3bedbf93a82390c29db6a5f522ac4ee5339034",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 104,
+      "basic_crc": 104
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/virtio/virtio_balloon.ko",
+      "sha256": "95228e408b1a02bcb3c3f58137e0550c254e6f2c985fb50194f72b7cc26a051b",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 79,
+      "basic_crc": 79
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/virtio/virtio_pci.ko",
+      "sha256": "203a9be64938908a2836b6f0d7c9aae91392b05a9351768839e7d1a993d20faf",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 114,
+      "basic_crc": 114
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/virtio/virtio_pci_legacy_dev.ko",
+      "sha256": "86b1ebeff874c0b491177549adab731776964782950077ebf9e1b2d847ee3d06",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 16,
+      "basic_crc": 16
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/drivers/virtio/virtio_pci_modern_dev.ko",
+      "sha256": "18d22b8d75638a461aac635920df8bfcf66611bd6952ac535edca478ddd6c80a",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 24,
+      "basic_crc": 24
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/fs/ext4/ext4-inode-test.ko",
+      "sha256": "e2469cd10dac4ddaac967f595227ba3c459eebfdf344ff5086315c742ce4a851",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 5,
+      "basic_crc": 5
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/fs/fat/fat_test.ko",
+      "sha256": "83a5ec3b84bb86604b613680dc9ebe6d553568ee33c524b3bc5b934519f3fd4d",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 7,
+      "basic_crc": 7
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/fs/netfs/netfs.ko",
+      "sha256": "8b7fc2608b3aba3d55cf7aff282f7ac8b13364ecc62338504ab8b266e962dbdc",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 142,
+      "basic_crc": 142
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/kernel/kheaders.ko",
+      "sha256": "de0bc021544d7457968e3c5fa66082246eb0ab7c6a9b34b23d13910ebdc589b9",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 5,
+      "basic_crc": 5
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/kernel/time/time_test.ko",
+      "sha256": "40f27e96dc719e2a548b8c16b35c21052acd130610bc2656b672e0389c6e0d44",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 6,
+      "basic_crc": 6
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/lib/crc/crc-ccitt.ko",
+      "sha256": "e9001fa434e6191bc7a55546196cd60c270aecac38b72cca04829ae1727ad117",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 1,
+      "basic_crc": 1
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/lib/kunit/kunit-example-test.ko",
+      "sha256": "61bdac3e59ba62e3d9f841a0f9523ed30eebec9697a89f6b1dee3218273fce58",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 28,
+      "basic_crc": 28
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/lib/kunit/kunit-test.ko",
+      "sha256": "69972d4d009201add400897fe576b05a32da5b45a833693f97c1541428df402d",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 42,
+      "basic_crc": 42
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/lib/kunit/kunit.ko",
+      "sha256": "e621ea57ba398eebf6990fc668cdd9167391c7d858f879d1814a7fb0b8ee11fc",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 92,
+      "basic_crc": 92
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/lib/kunit/platform-test.ko",
+      "sha256": "18abd21707e9a8ee9ec0cc823c17b3d6dfeaf40ac70ad34265a8d11a834b5ce7",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 22,
+      "basic_crc": 22
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/6lowpan/6lowpan.ko",
+      "sha256": "6e05794487bf6d62eb41d204a525ea30222a504f7937313c5191cff994d50cf6",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 29,
+      "basic_crc": 29
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/6lowpan/nhc_dest.ko",
+      "sha256": "3f2b44abd5afcb22d4f6cf0dd1cb7ebf0814a4181f9a59458830642326385627",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 3,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/6lowpan/nhc_fragment.ko",
+      "sha256": "71108d8143d82256f160b6ec7e5817a4e60413a72dcafa0679dc5fddd0771998",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 3,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/6lowpan/nhc_hop.ko",
+      "sha256": "bb0ef3dbfdcf6489eb41d927cb1c0791e894f43e386cdea4bce5b25b975b4db5",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 3,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/6lowpan/nhc_ipv6.ko",
+      "sha256": "efd64b9c282affac6e0675f30e33cebea9ee393257359e43374fa12354d5016f",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 3,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/6lowpan/nhc_mobility.ko",
+      "sha256": "66c987665e94cae2a70c1d09b011bd8f258d28780403b03a55d09d3534e628ae",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 3,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/6lowpan/nhc_routing.ko",
+      "sha256": "5182a95848b5746be84e2f6fa56fc255bb777141ecea519e7beac6298cb75252",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 3,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/6lowpan/nhc_udp.ko",
+      "sha256": "42f0a4e2159961ee080e6e1a0542773d73fb6e417df9b058836f531ab93fdada",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 7,
+      "basic_crc": 7
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/8021q/8021q.ko",
+      "sha256": "7d22148a2d000c0d7c9e6cea1d10db4fd34b7f4d3ce4968a71717fe142f0f567",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 100,
+      "basic_crc": 100
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/9p/9pnet.ko",
+      "sha256": "39c69818e6fede16a5d9ca6983e0344db6d0abff92c278004a0abbc9ea1f8005",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 85,
+      "basic_crc": 85
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/9p/9pnet_fd.ko",
+      "sha256": "7187c422a454bcb4df4d49654ba30480cc63b371d00d1d4e55ca2613e2ba6cc6",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 46,
+      "basic_crc": 46
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/can/can-bcm.ko",
+      "sha256": "251c3c99afc4f29f3c7f39999e754af1dae109b8c796a2a3fad2ee45925c24eb",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 82,
+      "basic_crc": 82
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/can/can-gw.ko",
+      "sha256": "5017cd3db7012d2fab5c59d4ac3feb9da0ca50be2c0a14b57789178c68c72aed",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 43,
+      "basic_crc": 43
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/can/can-raw.ko",
+      "sha256": "af015e6df2f3db13ab8dc20609bc9ad4dab42df28a09a352beffd842b601acaa",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 61,
+      "basic_crc": 61
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/can/can.ko",
+      "sha256": "4f8b889a37235c6c3f94c3dc734a3836e53860a2429def89d3d8db5ec6610824",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 60,
+      "basic_crc": 60
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/core/dev_addr_lists_test.ko",
+      "sha256": "326984fee15f74258c06ab156aa622c5dbd6b61f6b6f556c94d2dcc30960b753",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 21,
+      "basic_crc": 21
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/ieee802154/6lowpan/ieee802154_6lowpan.ko",
+      "sha256": "79194e5a886e0e9485a614a92c21d3f6b07bd85c668ab5caf6c280b26862df63",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 68,
+      "basic_crc": 68
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/ieee802154/ieee802154.ko",
+      "sha256": "0cf76e188c5fd020a1c8a492c7ea53f4fbd921acaae61be3c5bb73dfb4b4ae08",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 96,
+      "basic_crc": 96
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/ieee802154/ieee802154_socket.ko",
+      "sha256": "286bffdccbede0663a519452a656fafa1fb75a32ab8e1210a2e69169ee7ec068",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 75,
+      "basic_crc": 75
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/l2tp/l2tp_core.ko",
+      "sha256": "8424f0845d73d094cf35c93aaa02d55daae5293f7023958f2f7fe1fe249c17e8",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 84,
+      "basic_crc": 84
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/l2tp/l2tp_ppp.ko",
+      "sha256": "eb9266a46e72b71eb87cdeefd8c29b84ceac293f8070163dca8c0bb894835694",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 79,
+      "basic_crc": 79
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/mac802154/mac802154.ko",
+      "sha256": "8c913a3e006190b15127306fd5d35cc835546409e4ce15729444e2a6ff9ff5cf",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 143,
+      "basic_crc": 143
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/tipc/tipc.ko",
+      "sha256": "36028d8320186f91ebce102e023693839eb34899085f65cdfad35e9c1253c4ca",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 246,
+      "basic_crc": 246
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/tipc/tipc_diag.ko",
+      "sha256": "9c9e2e14f8ebd738144606ba8cee235d9ac9cae5407e7eacf68d215c8e257c90",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 11,
+      "basic_crc": 11
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/net/vmw_vsock/vmw_vsock_virtio_transport.ko",
+      "sha256": "285789423914139eff4b9853d60fca46e705d7acc38a582e498eaec02da07c17",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 79,
+      "basic_crc": 79
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/sound/soc/soc-topology-test.ko",
+      "sha256": "0ed14df30026d08a1a92a06f35c87a35e8ed590da860145e262dc394cc333df1",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 18,
+      "basic_crc": 18
+    },
+    {
+      "kind": "in_tree",
+      "module": "out/sound/soc/soc-utils-test.ko",
+      "sha256": "149701cdd5788c3f165cdaca03a30c4e89d1ab4d0399ef32dde0d36400cb2352",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 9,
+      "basic_crc": 9
+    },
+    {
+      "kind": "ram_boot",
+      "module": "external-boot/ext/boot_watch.ko",
+      "sha256": "7b39aa6bb5654004f2e7d82bf3e3de874d365b960b0863887b234b7f95cf80fa",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 33,
+      "basic_crc": 33
+    },
+    {
+      "kind": "ram_boot",
+      "module": "external-boot/ext/flamelog.ko",
+      "sha256": "da7aecf4c942349fdf29e7f55767f63703009ffcbfab24e41aba31af04ebccf2",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 56,
+      "basic_crc": 56
+    },
+    {
+      "kind": "ram_boot",
+      "module": "external-boot/ext/fts/ftm5.ko",
+      "sha256": "e6c389342c8d7c2122546fe4141710c4ae1682ed346378b2723d6ba779b011a1",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 115,
+      "basic_crc": 115
+    },
+    {
+      "kind": "ram_boot",
+      "module": "external-boot/ext/i2c-qcom-geni.ko",
+      "sha256": "d7e7d4763c2297cc5564775e4fd3022e4e72c87eb5c00e4fac80bfb87d7ef6c2",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 72,
+      "basic_crc": 72
+    },
+    {
+      "kind": "ram_boot",
+      "module": "external-boot/ext/max1720x_battery.ko",
+      "sha256": "e4a9c143e4ac54f669cff2ce59b8015d7e8430e7810f2dd76bf699e5054fc1b4",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 27,
+      "basic_crc": 27
+    },
+    {
+      "kind": "ram_boot",
+      "module": "external-boot/ext/pm8941-pwrkey.ko",
+      "sha256": "5c03783d4c6d41e2e01b968528a9654dea599fa14593b72a6fb720e55f5f9b04",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 28,
+      "basic_crc": 28
+    },
+    {
+      "kind": "ram_boot",
+      "module": "external-boot/ext/qcom_tsens.ko",
+      "sha256": "d19beeab9e56a1ef91cf0494a1d66e433c21c15a51c60a2a9776351c41e105e9",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 52,
+      "basic_crc": 52
+    },
+    {
+      "kind": "ram_boot",
+      "module": "external-boot/ext/rtc-pm8xxx.ko",
+      "sha256": "9ae778334c4b5507fe2e80848b4470de6dd1a97cfc3a146af63fa2d08e2acf9a",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-ashmem-rust-slpi SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 36,
+      "basic_crc": 36
+    }
+  ]
+}

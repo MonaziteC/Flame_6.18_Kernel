@@ -1,0 +1,4 @@
+23 host scenarios PASS (publication, scope, source immutable, hashes via byte readback, metadata, limits, unsafe shapes, collisions).
+19 mount fixtures PASS
+7 exact stock metadata/DAC rules PASS (no source modification)
+  Machine:                           AArch64

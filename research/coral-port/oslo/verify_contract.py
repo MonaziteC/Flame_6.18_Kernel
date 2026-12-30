@@ -4,6 +4,8 @@ import argparse, hashlib, json, os, re, struct, subprocess, sys
 from pathlib import Path
 
 IMAGES={
+ "deecd2e72a689433c8e6b3a291fd91e854da2b286197ce69b793899a0963e589":"actual F15d",
+ "3cb73fba55a3bcfc96c9076eab81bc70775b50fe350e0e9f824c5a2b143a69f3":"actual F15d derived camera candidate (unchanged sensor bytes)",
  "a592ec9f59cf13412f067faaa1d200abd5b2f0312812b7ba4ed280e54d26c66d":"F15",
  "ab5a7da5bccbd081ed6b4e4e60fe4754f576b31999018cfa3a15779f839c67e1":"F6 (F7/F15 do not edit these objects)",
 }

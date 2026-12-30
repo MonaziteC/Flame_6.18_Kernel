@@ -144,8 +144,7 @@ checks the real register call; success of the first local name selection is
 not an attach ACK. A native event descriptor is obtained from the real
 listener. Startup calls are constrained by a 30 s alarm. Actual successful
 `mod_table_invoke` dispatches in the upstream reverse listener are counted,
-not a fabricated status. No successful reverse callback within 30 s is
-a failure; the process exits rather than retrying. A genuine callback
+not a fabricated status. The paired early experiment in `../ssc-early` gates actual registration and a valid eventfd before first HAL, with an independent real fixed SUID waiter. A missing callback at 180 s is diagnostic only after successful early acceptance; do not self-terminate a registered listener before a legitimate client can invoke it. Init stops only the private listener when the early waiter fails, never retries it or restarts the ordinary HAL. A genuine callback
 only proves reverse messaging, not the invoked operation's exact firmware
 semantics or SSC sensor events.
 

@@ -1,0 +1,13 @@
+Actual F15d vendor_file_contexts SHA1f4f474cda4634e83b166e1fa6cde6bc091555567c33e6d35d20211637e2b658.
+Appended source fragments only: seed file_contexts SHA7f4afd742d73a26103b7dce770c8c2723d2e1218aa6c7ba86d5b7b20f618c3b5; sensors-only SDSP file_contexts SHAc70c0f67b23a159cd8579dca37ca252e0d6ef7e72351f9842bd6a7c4596ba0f1; gate SHA5478b3da7bf06e728f25bb29147f85744b95d6ad875af159770659d85fe53e75; worker SHAc4e46e6eba34f0a499c9ed06148f6b4a57c77cb0d6050aa2427ffd30f049b684; private listener file_contexts.in SHAb6d7d988b9ba1514af3e0757bea2101d258a1f49e3e61209566962a5b2a99970.
+Real libselinux selabel_open/selabel_lookup_raw using original actual context text + reviewed fragments, exact expected target types:
+/vendor/bin/flame_sensor_seed u:object_r:vendor_flame_sensor_seed_exec:s0
+/vendor/bin/flame_slpi_start u:object_r:vendor_flame_slpi_start_exec:s0
+/vendor/bin/flame_ssc_gate u:object_r:vendor_flame_ssc_gate_exec:s0
+/vendor/bin/flame_sscrpcd u:object_r:sensors_exec:s0
+/dev/fastrpc-sdsp u:object_r:vendor_flame_sdsp_rpc_device:s0
+/mnt/vendor/flame-sensor-stage u:object_r:sensors_persist_file:s0
+/mnt/vendor/flame-sensor-stage/registry-candidate/registry/foo u:object_r:sensors_persist_file:s0
+/mnt/vendor/persist/sensors/registry/sns_reg_version u:object_r:sensors_persist_file:s0
+/vendor/bin/sscrpcd u:object_r:sensors_exec:s0 (legacy unaffected)
+9/9 PASS; host read-only metadata lookup, not an installed device label test.

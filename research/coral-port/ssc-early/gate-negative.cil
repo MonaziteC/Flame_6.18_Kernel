@@ -1,0 +1,15 @@
+; Source-only negative assertions. Do not bypass inherited neverallows.
+(neverallow vendor_flame_ssc_gate self (qipcrtr_socket (ioctl connect listen accept setopt getopt relabelto relabelfrom)))
+(neverallow vendor_flame_ssc_gate sysfs_202604 (file (open read write append)))
+(neverallow vendor_flame_ssc_gate sysfs_ssr (file (open read write append)))
+(neverallow vendor_flame_ssc_gate vendor_flame_slpi_gate_name (file (write append create setattr rename unlink)))
+(neverallow vendor_flame_ssc_gate vendor_flame_slpi_gate_state (file (write append create setattr rename unlink)))
+(neverallow vendor_flame_ssc_gate vendor_flame_sdsp_rpc_device (chr_file (open read write ioctl map)))
+(neverallow vendor_flame_ssc_gate dmabuf_system_heap_device_202604 (chr_file (open read write ioctl map)))
+(neverallow vendor_flame_ssc_gate persist_block_device (blk_file (open read write ioctl map)))
+(neverallow vendor_flame_ssc_gate vendor_flame_sensor_gate_prop (property_service (set)))
+(neverallow vendor_init_202604 vendor_flame_ssc_ready_prop (property_service (set)))
+(typeattribute vendor_flame_ssc_nongate)
+(typeattributeset vendor_flame_ssc_nongate (and domain (not (vendor_flame_ssc_gate init_202604))))
+(neverallow vendor_flame_ssc_nongate vendor_flame_ssc_ready_prop (property_service (set)))
+

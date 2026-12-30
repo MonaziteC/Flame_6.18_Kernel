@@ -1,0 +1,6 @@
+Synthetic sensors-only policy strict compile PASS
+Rejected prohibited CHRE native SDSP open PASS
+Rejected prohibited unrelated domain native SDSP PASS
+Rejected prohibited sensors write PASS
+Rejected prohibited sensors unreviewed ioctl PASS
+Rejected prohibited sensors root-PD/create/legacy ioctl PASS

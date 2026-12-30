@@ -1,0 +1,1 @@
+97 in-tree + 8 RAM-boot modules, all regenerated and exact new vermagic; 5376 extended CRC records including 419 RAM CRC records and matching basic CRCs; 20,570 exported symbol CRC/provider map exactly unchanged. KCFI normalized integers remain enabled.

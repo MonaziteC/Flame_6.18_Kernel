@@ -1,0 +1,5 @@
+/(vendor|system/vendor)/bin/flame_ssc_gate u:object_r:vendor_flame_ssc_gate_exec:s0
+/(vendor|system/vendor)/bin/flame_slpi_start u:object_r:vendor_flame_slpi_start_exec:s0
+# Existing F15 /vendor/bin/sscrpcd label, scoped to this one audited replacement.
+# No new general DSP service domain or permission is introduced by this entry.
+/(vendor|system/vendor)/bin/flame_sscrpcd    u:object_r:sensors_exec:s0

@@ -1,0 +1,40 @@
+PASS early verified seed/pair/release0
+PASS late without safe skip/boot done denied
+PASS no seed early denied
+PASS positive manual offline no-attempt skip
+PASS wrong marker no skip
+PASS unknown attempted cannot mark skip
+PASS attempted or D-state never late retry
+PASS absent positive skip never late
+PASS early still running cannot late
+PASS safe skip+stopped+unattempted baseline only
+PASS already boot OK cannot add ref
+PASS HAL released no late early worker
+PASS all true stops completed waiter only
+PASS registry failure stop private listener
+PASS accel failure stop private listener
+PASS seed/SLPI/release changed stop private listener
+PASS registered lost stop private listener
+PASS stale registered but dead service stop listener
+PASS empty retry once
+PASS protocol/permission no retry
+PASS two attempts maximum
+PASS state changed no retry
+PASS deadline no retry
+PASS actual firmware root 0644 exact RO size
+PASS wrong firmware length denied
+PASS nonregular firmware denied
+PASS wrong owner denied
+PASS wider mode denied
+PASS RW mount denied
+PASS official wire accel default no subscription
+PASS registry nondefault no subscription
+PASS real-shape nonzero UID fixture
+PASS shape valid empty returns retry not ready
+PASS truncation fatal
+PASS wrong datatype fatal
+PASS ambiguous default accel fatal
+PASS QMI ACK+client required
+PASS ACK alone cannot qualify
+PASS wrong client fails
+HOST ONLY 39 tests; no actual DSP/request executed

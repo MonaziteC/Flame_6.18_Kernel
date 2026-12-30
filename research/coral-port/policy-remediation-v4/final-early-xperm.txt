@@ -1,0 +1,12 @@
+CHRE heap XPERM unchanged:
+chre dmabuf_system_heap_device chr_file xperm entries=0; conditional_rules=none
+Sensors SDSP XPERM exact:
+xperm: vendor_flame_sdsp_rpc_clients vendor_flame_sdsp_rpc_device chr_file key=0x100 kind=0x1 driver=0x52
+03 08 0a 0b 0d
+sensors vendor_flame_sdsp_rpc_device chr_file xperm entries=1; conditional_rules=none
+chre vendor_flame_sdsp_rpc_device chr_file xperm entries=0; conditional_rules=none
+vendor_flame_ssc_gate vendor_flame_sdsp_rpc_device chr_file xperm entries=0; conditional_rules=none
+vendor_flame_slpi_start vendor_flame_sdsp_rpc_device chr_file xperm entries=0; conditional_rules=none
+hal_sensors_default vendor_flame_sdsp_rpc_device chr_file xperm entries=0; conditional_rules=none
+shell vendor_flame_sdsp_rpc_device chr_file xperm entries=0; conditional_rules=none
+PASS: CHRE prior heap xperm unaffected; only designated sensors SDSP explicit reviewed ioctl xperms
