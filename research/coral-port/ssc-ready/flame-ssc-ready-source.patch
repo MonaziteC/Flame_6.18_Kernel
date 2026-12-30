@@ -1,0 +1,625 @@
+diff --git a/research/coral-port/ssc-ready/README.md b/research/coral-port/ssc-ready/README.md
+new file mode 100644
+--- /dev/null
++++ b/research/coral-port/ssc-ready/README.md
+@@ -0,0 +1,160 @@
++# Flame native SSC readiness gate — experimental source only
++
++This is a deliberately paired RAM-boot/vendor experiment for the owner’s Pixel 4
++(Flame), not a default vendor install and not a physical-sensor success claim.
++No device action, partition modification, DSP restart, HAL restart, firmware,
++calibration export, property spoof or system/framework change is performed.
++
++## Current evidence and remaining gate
++
++F15d raw vendor inventory SHA256
++deecd2e72a689433c8e6b3a291fd91e854da2b286197ce69b793899a0963e589;
++the camera candidate retained these sensor/CHRE/SELinux bytes. Actual
++init.flame618.rc SHA256 4e22e446af152be31b8026dba70c429a20c4efb831d8002c2228c09169ea7812
++starts all four remoteprocs at sys.boot_completed=1. vendor.sensors starts
++early_hal, vendor.sensors.qti core, multi-HAL hal, CHRE late_start. Preserve
++the four DSP starts. The old vendor.lowi invokes sscrpcd without sensorspd and
++is not the vendor.sensors instance; leave LOWI and all other services alone.
++
++The true Rust kernel boot log shows UID2000 Enforcing, both ARM ABIs 65 checks
++passed/0 failed with two denied bare ashmem opens each; the boot-UUID ashmem
++node has identical rdev and correct ashmem_libcutils_device label, both ABI
++legacy ioctls/mmap and memfd 7680-byte truncate/seals are real, and memfd
++SCM_RIGHTS data passed in both directions. Bare ashmem_device open is
++intentionally forbidden by Android platform domain.te; do not widen it. This
++does not prove direct raw cross-ABI because that original test selected the
++bare node. Current F15d lib64/libcutils.so and lib/libcutils.so match the
++previous disassembled PixelOS 17 selection: true sys.use_memfd forces memfd,
++otherwise the automatic API threshold is vendor API >=202604, device API>=37
++with memfd_class capability. Actual vendor.api_level=29, board.api_level=202604,
++product.first_api_level=29, SDK37. Legal removal of the inherited two vendor
++setprop commands for sys.use_memfd and their violating setter rule is
++separately handled by the strict policy work (do not set a new override).
++With no forced=true, these actual libraries select native boot-UUID ashmem
++naturally. Existing effective AVs in exact prior policy: sensors, chre and
++hal_sensors_default may open/read/write/ioctl/map ashmem_libcutils_device, not
++open ashmem_device. No raw permission repair is needed. Ordinary SSC QMI
++transport and our private FastRPC provider use native QRTR and the actual
++nonsecure DMA heap, not this ashmem UAPI. The shared-memory fix alone does
++not produce SSC events.
++
++The earlier root diagnostic returned real QRTR SSC service 400 v1 instance0,
++QMI/SNS ACK success, and an empty default accel SUID event. These are evidence
++of DSP transport, not physical sensor enumeration. Do not ask to repeat that
++unchanged test before registry initialization actually changes.
++
++## Exact opt-in source integration
++
++Use the accompanying vendor registry-seed-v2 source: it starts only for
++androidboot.flame_sensor_registry=1 and Flame, mounts/reuses the verified
++physical persist read-only mount without writing it, copies only factory
++sensor registry to guarded TMPFS, checks byte and metadata readback, atomically
++publishes and verifies actual inode, then sets vendor.flame.sensor.registry_ready=1.
++A failed/partial seed never arms this readiness gate. The existing private
++listener in research/coral-port/oslo independently validates and pins the
++trusted RAM registry root, constrains reverse paths, performs actual Sensors
++static PD attach/registration, and requires a real callback within its own
++bounded startup. Do not enable or duplicate it before this gate.
++
++In a **separate opt-in experimental vendor source build**, replace the SINGLE
++vendor.sensors service stanza using this directory's
++vendor.sensors.sscrpcd.rc.in (instead of the older inactive Oslo template).
++The vendor.sensors service is disabled/oneshot; an ordinary unpaired boot of
++this experimental vendor does NOT start the former legacy listener. Keep the
++ordinary vendor image unchanged for nonexperiment use. This does not replace
++the lowi daemon, ADSP/CDSP/modem or CHRE services. The new init action waits for
++the existing boot_completed condition AND the actual seed-ready property
++AND the original boot opt-in/device identity. The dedicated gate service runs
++as normal system UID/GID, no capabilities, once only with a 35s init timeout.
++It has a separate type transition under init, not a shell tool or impersonation
++of the existing HAL. Gate binary builds against vendor libc/liblog; actual
++installed dynamic loader/ABI must still be verified before deployment.
++
++The native gate first rechecks exact boot opt-in and actual seed-ready.
++It checks the expected mainline canonical SLPI name/state leaves derived from
++ACK 3dd93d5f... DTS soc@0 (no reg), of_device_make_bus_id kbasename of the
++bus node fullname, child remoteproc@5c00000 translated address, class-device
++glue directory, and the owner's real device capture indexed remoteproc0
++name=slpi. The actual canonical sysfs symlink target has **not** been read on
++this phone. The exact source-derived path is
++/sys/devices/platform/soc@0/5c00000.remoteproc/remoteproc/remoteproc0/{name,state}.
++Open only under pinned sysfs O_PATH + openat2 BENEATH/NO_SYMLINKS/NO_XDEV,
++verify sysfs type, regular two files and exact newline-delimited slpi/running.
++No alternate remoteproc index/path; absent path or unexpected state may wait
++only within the global bound or fail. No state writes. The old F15d CIL
++/sys/devices/platform/soc legacy label entries are kept byte-for-byte; only
++two candidate soc@0 leaves gain narrowly named labels. Existing vendor_init's
++exact state write is retained to avoid breaking the original boot-completed
++SLPI start; gate is read only. No legacy sysfs_ssr or generic sysfs file reads
++are granted to the gate; normal generic directory traversal is inherited
++from platform. No new audio rights or old audio reader permission changes.
++
++Only after real SLPI running does the gate open its own native AF_QIPCRTR
++datagram socket under dedicated vendor_flame_ssc_gate domain. Its local NS
++NEW_LOOKUP and DEL_LOOKUP exact filter 400/instance field 1 (version1,
++instance0) uses the pinned kernel QRTR ABI, no QMI query to the remote DSP,
++no sensor subscription, no FastRPC/PAS. Validate exact local NS origin,
++20-byte NEW_SERVER message, distinct valid remote endpoint, exact service
++and instance, and the zero sentinel that terminates the initial server list.
++Ambiguity/malformed frames stop; no result or missing sentinel causes only
++bounded retry. Identical retransmission does not create another endpoint.
++Remove the exact lookup, close the client, recheck seed and SLPI state, and
++only then set vendor.flame.sensor.ssc_ready=1. This is a distinct nonpersistent
++exact bool property with dedicated internal type/sole gate setter (trusted
++platform init remains the property service); vendor_init reader only. No
++other production/vendor domain is granted a setter. Both opt-in and seed
++checks remain in the start trigger. The gate has 25s monotonic budget, a
++30s unblocked SIGALRM and service timeout. Successful advertisement is
++merely transport readiness to permit one listener attempt, not sensor
++registration. Actual listener validates RAM root and real reverse invocation.
++
++## Stock HAL timing is still a separate acceptance gate
++
++Read-only static audit of actual F15d sensors.ssc.so
++d81b863ea87e144e5c78ae95c6025fa99ae6a6319eba66b88281599e8e5a44d7
++and libssc.so bafc4ec47312ef93bed0462d16941b3de5d67ecf03281b64e5308bc8fd64b1a6:
++sensor_factory::is_registry_up (0x45164) has a genuinely bounded registry SUID
++lookup loop at 0x45334–0x45420 (counter initialized 81, decrements per lookup,
++1s timed condition wait and 0x0ee6b280 ns sleep); qmi_wait_for_service
++(0xddf0) registers a real QMI service notifier and waits a finite number of
++5s/500ms intervals, with a separate SSR error reconnection path. The singleton
++sensor_factory constructor at 0x4597c checks registry readiness before
++discover_sensors and retrieve_attributes at 0x459e0/0x459f0. Crucially,
++sensors_hal::get_sensors_list at 0x532a8 derives count and pointer from the
++cached vector at this+0x118, and sensors_hal::get_instance is a singleton.
++The normal HAL getSensorsList call does not freshly enumerate SSC every time.
++SSR rediscovery/reconnection code exists for previously instantiated sensors;
++we have NOT established that an initially empty static sensor list
++automatically repopulates. No active SSR trigger or forced restart is allowed.
++Do not delay or disable original HAL at sys.boot_completed by guess, because
++framework boot may depend on its service. Preserve stock HAL startup while
++validating actual native listener+registry. On a future approved single boot:
++verify seed/SLPI/advertisement and real listener register+successful reverse
++invocation, then real nonzero accel SUID and safe bounded accelerometer
++data through the already audited native QMI probe, and inspect the existing
++normal Android sensor registration/events. If native data works while the
++Android static list remains empty, separately fix/prove HAL initial
++enumeration/reconnection timing with actual source; do not fake sensor
++status or bypass service restrictions. CHRE nanoapp, Soli gesture and face
++authentication are separate later steps, not enabled by this gate.
++
++## Offline validation
++
++Set NDK_CC to aarch64-linux-android35-clang from existing NDK r28c, run
++verify.sh in this directory. It uses a private temporary scratch directory and
++compiles host fixtures and ARM64 PIE (-Wall -Wextra -Werror). It does not run
++the Android binary. Current host fixture count: 26 real control-flow/parser
++checks, no device simulation claimed. A separate full strict secilc35 compile
++against the exact ten actual platform/product/vendor/odm components, corrected
++F15d base, registry-seed-v2, private SDSP specialization and all negative
++assertions, including this gate, returned 0 (no -N; output discarded).
++Independent host effective-policy checks confirmed old generic/legacy AV
++matrix, original vendor_init state write, both gate leaves read only,
++gate sysfs generic/SSR file reads denied, gate local QRTR create/bind/read/write/
++getattr allowed but ioctl/connect denied, partition/DMA/FastRPC and seed
++setter denied, only the dedicated gate can set the new vendor readiness bool.
++Actual runtime SELinux/kernel sysfs/QRTR and Android linkage remain to be
++checked under the real normal service context; host policy success is a
++necessary gate, not a phone result. No binary policy or proprietary ELF is
++included in this source change.
++
+diff --git a/research/coral-port/ssc-ready/flame_ssc_gate.c b/research/coral-port/ssc-ready/flame_ssc_gate.c
+new file mode 100644
+--- /dev/null
++++ b/research/coral-port/ssc-ready/flame_ssc_gate.c
+@@ -0,0 +1,291 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++/* Flame only, one-shot read-only SSC advertising gate. No sensor request,
++ * registry writes, PAS, FastRPC opens, DSP start, or service control.
++ * A genuine advertisement is not an SSC sample or a listener ACK. */
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <linux/magic.h>
++#include <linux/openat2.h>
++#include <linux/qrtr.h>
++#include <poll.h>
++#include <signal.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/statfs.h>
++#include <sys/syscall.h>
++#include <time.h>
++#include <unistd.h>
++#ifndef HOST_TEST
++#include <sys/system_properties.h>
++#include <android/log.h>
++#endif
++
++#define SSC_ID 400u
++#define SSC_INSTANCE 1u /* QRTR encodes version 1, instance 0. */
++#define READINESS_PROP "vendor.flame.sensor.ssc_ready"
++#define SEED_PROP "vendor.flame.sensor.registry_ready"
++#define LEAF_DIR "devices/platform/soc@0/5c00000.remoteproc/remoteproc/remoteproc0/"
++#define BUDGET_MS 25000
++#define LOOKUP_MS 1500
++#define WAIT_MS 200
++
++struct advert {
++    uint32_t local, node, port;
++    bool have, done;
++};
++static uint32_t le32(const unsigned char *p) {
++    return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
++}
++static void put32(unsigned char *p, uint32_t x) {
++    for (unsigned i=0;i<4;i++) p[i]=(unsigned char)(x>>(8*i));
++}
++static void lookup_packet(unsigned char out[20], uint32_t command) {
++    memset(out,0,20);
++    put32(out,command);put32(out+4,SSC_ID);put32(out+8,SSC_INSTANCE);
++}
++/* Only actual local NS notifications, exactly shaped. A missing sentinel is
++ * never ready; an ambiguous match or malformed notification is fatal. */
++static int consume(struct advert *a,const unsigned char *b,size_t n,uint32_t node,uint32_t port) {
++    if(a->done || n!=20 || node!=a->local || port!=QRTR_PORT_CTRL || le32(b)!=QRTR_TYPE_NEW_SERVER)
++        return -1;
++    uint32_t svc=le32(b+4), inst=le32(b+8), dn=le32(b+12), dp=le32(b+16);
++    if(!svc&&!inst&&!dn&&!dp){a->done=true;return 0;}
++    if(svc!=SSC_ID||inst!=SSC_INSTANCE||dn==a->local||dn==QRTR_NODE_BCAST||
++       !dp||dp>=QRTR_PORT_CTRL) return -1;
++    if(a->have && (a->node!=dn||a->port!=dp)) return -1;
++    a->have=true;a->node=dn;a->port=dp;return 0;
++}
++static int advert_result(const struct advert *a) { return a->done&&a->have?1:0; }
++
++/* Testable orchestration. Methods return: 1=ready, 0=not ready, negative=fatal.
++ * The publication can happen once and only after a second real state/seed
++ * check. Waiting cannot silently turn a failed first-stage state into success. */
++struct ops {
++    int (*props)(void *);
++    int (*state)(void *);
++    int (*lookup)(void *,int64_t);
++    int (*publish)(void *);
++    int64_t (*now)(void *);
++    int (*pause)(void *,unsigned);
++};
++enum fail_stage { GATE_OK=0, GATE_PROPS=1, GATE_CLOCK=2, GATE_STATE=3,
++                  GATE_LOOKUP=4, GATE_RECHECK=5, GATE_PUBLISH=6, GATE_TIMEOUT=7 };
++static enum fail_stage run_gate(const struct ops *o,void *ctx) {
++    int64_t start=o->now(ctx);if(start<0)return GATE_CLOCK;
++    int64_t end=start+BUDGET_MS;
++    for(;;) {
++        if(o->props(ctx)!=1)return GATE_PROPS;
++        int64_t now=o->now(ctx);if(now<0)return GATE_CLOCK;if(now>=end)return GATE_TIMEOUT;
++        int state=o->state(ctx);if(state<0)return GATE_STATE;
++        if(state==1){
++            now=o->now(ctx);if(now<0)return GATE_CLOCK;if(now>=end)return GATE_TIMEOUT;
++            int64_t limit=now+LOOKUP_MS;if(limit>end)limit=end;
++            int advertised=o->lookup(ctx,limit);if(advertised<0)return GATE_LOOKUP;
++            if(advertised==1){
++                now=o->now(ctx);if(now<0||now>=end)return GATE_TIMEOUT;
++                if(o->props(ctx)!=1||o->state(ctx)!=1)return GATE_RECHECK;
++                now=o->now(ctx);if(now<0||now>=end)return GATE_TIMEOUT;
++                /* No operation after successful property publication is a
++                 * prerequisite of readiness. Init may consume it immediately. */
++                return o->publish(ctx)==1?GATE_OK:GATE_PUBLISH;
++            }
++        }
++        if(o->pause(ctx,WAIT_MS)<0)return GATE_CLOCK;
++    }
++}
++#ifndef HOST_TEST
++#define TAG "FlameSscReady"
++struct ctx {int sysfs;};
++static int64_t monotonic_ms(void *unused) {
++    (void)unused;struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return -1;
++    return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
++}
++static int pause_ms(void *unused,unsigned ms) {
++    (void)unused;struct timespec t={ms/1000,(long)(ms%1000)*1000000};
++    for(;;){if(!nanosleep(&t,&t))return 0;if(errno!=EINTR)return -1;}
++}
++static bool prop_equals(const char *name,const char *expected) {
++    char v[PROP_VALUE_MAX]={0};int n=__system_property_get(name,v);
++    return n==(int)strlen(expected)&&!strcmp(v,expected);
++}
++static int props(void *unused) {
++    (void)unused;
++    return prop_equals("ro.boot.flame_sensor_registry","1")&&
++           prop_equals("ro.product.vendor.device","flame")&&
++           prop_equals("sys.boot_completed","1")&&prop_equals(SEED_PROP,"1")&&
++           !prop_equals(READINESS_PROP,"1");
++}
++/* The selected ACK DTS and of_device_make_bus_id() give soc@0, and the
++ * actual captured Flame remoteproc index/name is 0/slpi. No fallback to
++ * different DSPs or broad /sys/class enumeration if this contract drifts. */
++static int leaf(int root,const char *path,char *out,size_t cap) {
++    struct open_how how={.flags=O_RDONLY|O_CLOEXEC|O_NOFOLLOW,
++        .resolve=RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|RESOLVE_NO_XDEV};
++    int fd=(int)syscall(SYS_openat2,root,path,&how,sizeof how);
++    if(fd<0)return -1;
++    struct stat st;struct statfs fs;int ret=-1;
++    if(fstat(fd,&st)||fstatfs(fd,&fs))goto done;
++    if(!S_ISREG(st.st_mode)||fs.f_type!=SYSFS_MAGIC){errno=EPROTO;goto done;}
++    ssize_t n;
++    do n=read(fd,out,cap-1);while(n<0&&errno==EINTR);
++    if(n<=0||(size_t)n>=cap-1){if(n>=0)errno=EPROTO;goto done;}
++    /* Both exact ACK attributes always emit one trailing newline. Reject a
++     * short/incomplete value rather than accepting a valid-looking prefix. */
++    if(out[n-1]!='\n'){errno=EPROTO;goto done;}
++    --n;
++    if(n<=0||memchr(out,'\0',(size_t)n)||memchr(out,'\n',(size_t)n)){errno=EPROTO;goto done;}
++    out[n]='\0';ret=0;
++done:;
++    int e=errno;close(fd);errno=e;return ret;
++}
++static int state(void *p) {
++    struct ctx *x=p;char name[48],status[48];
++    if(leaf(x->sysfs,LEAF_DIR "name",name,sizeof name)) {
++        /* Enumeration can be late. Any permission, label or shape failure
++         * is fatal rather than an excuse to try another device. */
++        return errno==ENOENT?0:-1;
++    }
++    if(strcmp(name,"slpi")){errno=EPROTO;return -1;}
++    if(leaf(x->sysfs,LEAF_DIR "state",status,sizeof status))return errno==ENOENT?0:-1;
++    if(!strcmp(status,"running"))return 1;
++    if(!strcmp(status,"offline")||!strcmp(status,"suspended"))return 0;
++    /* crashed/deleted/invalid/attached etc are not a readiness condition. */
++    errno=EIO;return -1;
++}
++static int send_ctrl(int fd,const struct sockaddr_qrtr *ctrl,uint32_t command) {
++    unsigned char packet[20];lookup_packet(packet,command);
++    ssize_t n=sendto(fd,packet,sizeof packet,MSG_DONTWAIT,(const struct sockaddr*)ctrl,sizeof *ctrl);
++    if(n<0)return -1;
++    if(n!=sizeof packet){errno=EIO;return -1;}return 0;
++}
++static int lookup(void *unused,int64_t until) {
++    (void)unused;int fd=socket(AF_QIPCRTR,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
++    if(fd<0)return (errno==EAFNOSUPPORT||errno==EPROTONOSUPPORT)?-1:((errno==EAGAIN||errno==ENODEV)?0:-1);
++    struct sockaddr_qrtr local={0};socklen_t len=sizeof local;
++    int r=-1;bool requested=false;
++    if(getsockname(fd,(struct sockaddr*)&local,&len)||len!=sizeof local||local.sq_family!=AF_QIPCRTR||
++       local.sq_node==QRTR_NODE_BCAST)goto done;
++    local.sq_port=0;
++    if(bind(fd,(struct sockaddr*)&local,sizeof local))goto done;
++    struct sockaddr_qrtr ctrl={AF_QIPCRTR,local.sq_node,QRTR_PORT_CTRL};
++    if(send_ctrl(fd,&ctrl,QRTR_TYPE_NEW_LOOKUP)){
++        if(errno==ENODEV||errno==EAGAIN||errno==ECONNREFUSED)r=0;
++        goto done;
++    }
++    requested=true;struct advert a={.local=local.sq_node};
++    for(;;){
++        int64_t now=monotonic_ms(NULL);if(now<0)goto done;
++        if(now>=until){r=0;break;}
++        struct pollfd p={fd,POLLIN,0};int n=poll(&p,1,(int)(until-now));
++        if(n<0&&errno==EINTR)continue;
++        if(n<0)goto done;
++        if(!n){r=0;break;}
++        if(!(p.revents&POLLIN)||p.revents&(POLLERR|POLLNVAL|POLLHUP)){errno=EIO;goto done;}
++        unsigned char b[20];struct sockaddr_qrtr from={0};len=sizeof from;
++        ssize_t size=recvfrom(fd,b,sizeof b,MSG_TRUNC|MSG_DONTWAIT,(struct sockaddr*)&from,&len);
++        if(size<0&&(errno==EAGAIN||errno==EINTR))continue;
++        if(size<0)goto done;
++        if(len!=sizeof from||from.sq_family!=AF_QIPCRTR||
++          consume(&a,b,(size_t)size,from.sq_node,from.sq_port)<0){errno=EPROTO;goto done;}
++        if(a.done){
++            r=advert_result(&a);
++            if(r==1)__android_log_print(ANDROID_LOG_INFO,TAG,
++                "unique SSC advertisement service=400 version=1 instance=0 node=%u port=%u",a.node,a.port);
++            break;
++        }
++    }
++done:;
++    int saved=errno;
++    if(requested){
++        /* Same exact lookup filter. Close also destroys our local client. */
++        struct sockaddr_qrtr ctrl={AF_QIPCRTR,local.sq_node,QRTR_PORT_CTRL};
++        if(send_ctrl(fd,&ctrl,QRTR_TYPE_DEL_LOOKUP)&&r==1){saved=errno;r=-1;}
++    }
++    close(fd);errno=saved;return r;
++}
++static int publish(void *unused) {
++    (void)unused;
++    return __system_property_set(READINESS_PROP,"1")==0?1:-1;
++}
++int main(int argc,char **argv) {
++    (void)argv;
++    if(argc!=1||getuid()!=1000||geteuid()!=1000||getgid()!=1000||getegid()!=1000)return 1;
++    /* Startup is finite even if kernel IO or the property service hangs. */
++    struct sigaction sa={.sa_handler=SIG_DFL};sigset_t set;
++    sigemptyset(&sa.sa_mask);sigemptyset(&set);sigaddset(&set,SIGALRM);
++    if(sigaction(SIGALRM,&sa,NULL)||sigprocmask(SIG_UNBLOCK,&set,NULL))return 1;
++    alarm(30);
++    struct ctx c={.sysfs=open("/sys",O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW)};
++    struct statfs fs;
++    if(c.sysfs<0||fstatfs(c.sysfs,&fs)||fs.f_type!=SYSFS_MAGIC)return 1;
++    const struct ops o={props,state,lookup,publish,monotonic_ms,pause_ms};
++    enum fail_stage result=run_gate(&o,&c);
++    close(c.sysfs);
++    if(result!=GATE_OK){
++        __android_log_print(ANDROID_LOG_ERROR,TAG,"readiness refused stage=%d errno=%d; listener not armed",result,errno);
++        return 1;
++    }
++    __android_log_print(ANDROID_LOG_INFO,TAG,"seed and actual SLPI state plus unique SSC NS advertisement verified; only listener startup armed");
++    return 0;
++}
++#else
++#include <stdlib.h>
++static void require(bool b,const char *what){if(!b){fprintf(stderr,"FAIL %s\n",what);exit(1);}printf("PASS %s\n",what);}
++static void msg(unsigned char b[20],uint32_t svc,uint32_t inst,uint32_t node,uint32_t port){
++    lookup_packet(b,QRTR_TYPE_NEW_SERVER);put32(b+4,svc);put32(b+8,inst);put32(b+12,node);put32(b+16,port);
++}
++struct fixture {int64_t time;int prop,slpi,ad,pubs,lookups,states;bool drop_seed,drop_state,force_late,fail_publish;};
++static int fprop(void *p){struct fixture *f=p;return f->drop_seed&&f->lookups?0:f->prop;}
++static int fstate(void *p){struct fixture *f=p;f->states++;return f->drop_state&&f->lookups?0:f->slpi;}
++static int flookup(void *p,int64_t limit){struct fixture *f=p;f->lookups++;f->time=f->force_late?BUDGET_MS:limit;return f->ad;}
++static int fpub(void *p){struct fixture *f=p;f->pubs++;return f->fail_publish?-1:1;}
++static int64_t fnow(void *p){return ((struct fixture*)p)->time;}
++static int fpause(void *p,unsigned n){((struct fixture*)p)->time+=n;return 0;}
++static const struct ops fops={fprop,fstate,flookup,fpub,fnow,fpause};
++static void testcase(struct fixture f,enum fail_stage expected,int pub,const char *name) {
++    enum fail_stage r=run_gate(&fops,&f);
++    bool no_lookup=(expected!=GATE_PROPS&&expected!=GATE_STATE&&!(expected==GATE_TIMEOUT&&!f.slpi))||f.lookups==0;
++    require(r==expected&&f.pubs==pub&&no_lookup,name);
++}
++int main(void){
++    unsigned char b[20];struct advert a={.local=1};
++    lookup_packet(b,QRTR_TYPE_NEW_LOOKUP);
++    require(le32(b)==10&&le32(b+4)==400&&le32(b+8)==1&&!le32(b+12)&&!le32(b+16),"exact filter and command");
++    lookup_packet(b,QRTR_TYPE_DEL_LOOKUP);
++    require(le32(b)==11&&le32(b+4)==400&&le32(b+8)==1,"exact deletion filter");
++    msg(b,400,1,9,13);
++    require(consume(&a,b,20,1,QRTR_PORT_CTRL)==0&&advert_result(&a)==0,"advertisement without sentinel cannot arm");
++    msg(b,0,0,0,0);
++    require(consume(&a,b,20,1,QRTR_PORT_CTRL)==0&&advert_result(&a)==1,"unique endpoint and real sentinel");
++    a=(struct advert){.local=1};require(!consume(&a,b,20,1,QRTR_PORT_CTRL)&&!advert_result(&a),"empty list not ready");
++    a=(struct advert){.local=1};msg(b,400,1,9,13);require(!consume(&a,b,20,1,QRTR_PORT_CTRL),"first endpoint");
++    require(!consume(&a,b,20,1,QRTR_PORT_CTRL),"identical announcement is not a second endpoint");
++    msg(b,400,1,10,13);require(consume(&a,b,20,1,QRTR_PORT_CTRL)<0,"ambiguous endpoint fatal");
++    a=(struct advert){.local=1};msg(b,401,1,9,13);require(consume(&a,b,20,1,QRTR_PORT_CTRL)<0,"wrong service fatal");
++    a=(struct advert){.local=1};msg(b,400,1,9,0);require(consume(&a,b,20,1,QRTR_PORT_CTRL)<0,"invalid port fatal");
++    a=(struct advert){.local=1};msg(b,400,2,9,13);require(consume(&a,b,20,1,QRTR_PORT_CTRL)<0,"wrong version fatal");
++    a=(struct advert){.local=1};msg(b,400,1,1,13);require(consume(&a,b,20,1,QRTR_PORT_CTRL)<0,"local endpoint not DSP");
++    a=(struct advert){.local=1};msg(b,400,1,QRTR_NODE_BCAST,13);require(consume(&a,b,20,1,QRTR_PORT_CTRL)<0,"broadcast endpoint fatal");
++    a=(struct advert){.local=1};msg(b,400,1,9,13);require(consume(&a,b,19,1,QRTR_PORT_CTRL)<0,"truncated frame fatal");
++    require(consume(&a,b,20,2,QRTR_PORT_CTRL)<0,"foreign notifier fatal");
++    require(consume(&a,b,20,1,13)<0,"non NS notifier fatal");
++    struct fixture f={.prop=1,.slpi=1,.ad=1};
++    testcase(f,GATE_OK,1,"all gates true once");
++    f.prop=0;testcase(f,GATE_PROPS,0,"missing seed/opt-in no lookup/deployment");f.prop=1;
++    f.slpi=-1;testcase(f,GATE_STATE,0,"wrong path/name/permission fatal");f.slpi=0;
++    testcase(f,GATE_TIMEOUT,0,"SLPI never running bounded timeout");f.slpi=1;
++    f.ad=-1;testcase(f,GATE_LOOKUP,0,"malformed/ambiguous lookup fatal");f.ad=0;
++    testcase(f,GATE_TIMEOUT,0,"no endpoint/missing sentinel bounded retry only");f.ad=1;
++    f.drop_seed=true;testcase(f,GATE_RECHECK,0,"seed revoked before publish");f.drop_seed=false;
++    f.drop_state=true;testcase(f,GATE_RECHECK,0,"SLPI state change before publish");f.drop_state=false;
++    f.force_late=true;testcase(f,GATE_TIMEOUT,0,"late advertisement cannot publish");f.force_late=false;
++    f.fail_publish=true;testcase(f,GATE_PUBLISH,1,"legitimate publication refusal");
++    puts("HOST_FIXTURES_ONLY no DSP, property, or device was accessed");return 0;
++}
++#endif
++
+diff --git a/research/coral-port/ssc-ready/verify.sh b/research/coral-port/ssc-ready/verify.sh
+new file mode 100755
+--- /dev/null
++++ b/research/coral-port/ssc-ready/verify.sh
+@@ -0,0 +1,14 @@
++#!/bin/sh
++set -eu
++here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
++: "${NDK_CC:?set NDK_CC to existing r28c aarch64-linux-android35-clang}"
++d=$(mktemp -d)
++trap 'rm -rf "$d"' EXIT HUP INT TERM
++cd "$here"
++cc -std=c11 -Wall -Wextra -Werror -O2 -DHOST_TEST flame_ssc_gate.c -o "$d/host-fixture"
++"$d/host-fixture"
++"$NDK_CC" -std=c11 -Wall -Wextra -Werror -O2 -fPIE -pie -Wl,-z,relro,-z,now flame_ssc_gate.c -llog -o "$d/flame_ssc_gate"
++readelf -h "$d/flame_ssc_gate" | grep 'Machine:.*AArch64'
++readelf -d "$d/flame_ssc_gate" | grep NEEDED
++sha256sum flame_ssc_gate.c "$d/flame_ssc_gate"
++
+diff --git a/research/coral-port/ssc-ready/Android.bp.in b/research/coral-port/ssc-ready/Android.bp.in
+new file mode 100644
+--- /dev/null
++++ b/research/coral-port/ssc-ready/Android.bp.in
+@@ -0,0 +1,11 @@
++// Inactive source recipe; only an explicitly paired vendor product includes it.
++// Do not automatically install the service or a second vendor.sensors stanza.
++cc_binary {
++    name: "flame_ssc_gate",
++    vendor: true,
++    srcs: ["flame_ssc_gate.c"],
++    shared_libs: ["liblog"],
++    cflags: ["-Wall", "-Wextra", "-Werror"],
++    compile_multilib: "64",
++}
++
+diff --git a/research/coral-port/ssc-ready/ssc-gate.cil b/research/coral-port/ssc-ready/ssc-gate.cil
+new file mode 100644
+--- /dev/null
++++ b/research/coral-port/ssc-ready/ssc-gate.cil
+@@ -0,0 +1,54 @@
++; Source-only separate least-privilege SSC advertisement gate for Flame.
++; All new device permissions are local self QRTR operations and TWO exact
++; canonical SLPI leaf files. The ordinary HAL and old listener are untouched.
++(type vendor_flame_ssc_gate)
++(type vendor_flame_ssc_gate_exec)
++(roletype r vendor_flame_ssc_gate)
++(roletype object_r vendor_flame_ssc_gate_exec)
++(typeattributeset domain (vendor_flame_ssc_gate))
++(typeattributeset file_type (vendor_flame_ssc_gate_exec))
++(typeattributeset vendor_file_type (vendor_flame_ssc_gate_exec))
++(typeattributeset exec_type (vendor_flame_ssc_gate_exec))
++(typetransition init_202604 vendor_flame_ssc_gate_exec process vendor_flame_ssc_gate)
++(allow init_202604 vendor_flame_ssc_gate (process (transition siginh rlimitinh)))
++(allow init_202604 vendor_flame_ssc_gate_exec (file (execute open read getattr map)))
++(allow vendor_flame_ssc_gate vendor_flame_ssc_gate_exec (file (entrypoint execute read open getattr map)))
++(allow vendor_flame_ssc_gate init_202604 (process (sigchld)))
++
++; The frozen source opens only local NS socket and does NEW/DEL_LOOKUP
++; for exactly service 400/version1/instance0, no remote QMI messages.
++; No additions to sensors/chre/hal_sensors_default, no ioctl/connect/sockopt.
++(allow vendor_flame_ssc_gate self (qipcrtr_socket (create bind read write getattr)))
++
++(type vendor_flame_slpi_gate_name)
++(type vendor_flame_slpi_gate_state)
++(roletype object_r vendor_flame_slpi_gate_name)
++(roletype object_r vendor_flame_slpi_gate_state)
++(typeattributeset fs_type (vendor_flame_slpi_gate_name vendor_flame_slpi_gate_state))
++(typeattributeset sysfs_type (vendor_flame_slpi_gate_name vendor_flame_slpi_gate_state))
++; ACK soc@0 from dt node fullname and remoteproc class glue path. Hardware
++; logs identify index0/slpi. The old /soc sysfs_ssr entries remain unchanged.
++(genfscon sysfs "/devices/platform/soc@0/5c00000.remoteproc/remoteproc/remoteproc0/name" (u object_r vendor_flame_slpi_gate_name ((s0) (s0))))
++(genfscon sysfs "/devices/platform/soc@0/5c00000.remoteproc/remoteproc/remoteproc0/state" (u object_r vendor_flame_slpi_gate_state ((s0) (s0))))
++(allow vendor_flame_ssc_gate vendor_flame_slpi_gate_name (file (getattr read open)))
++(allow vendor_flame_ssc_gate vendor_flame_slpi_gate_state (file (getattr read open)))
++; Preserve the existing vendor_init's exact boot_completed state write.
++; No gate state write, and no label change for any other remoteproc.
++(allow vendor_init_202604 vendor_flame_slpi_gate_name (file (getattr open read)))
++(allow vendor_init_202604 vendor_flame_slpi_gate_state (file (getattr open read write)))
++
++(type vendor_flame_ssc_ready_prop)
++(roletype object_r vendor_flame_ssc_ready_prop)
++(typeattributeset property_type (vendor_flame_ssc_ready_prop))
++(typeattributeset vendor_property_type (vendor_flame_ssc_ready_prop))
++(typeattributeset vendor_internal_property_type (vendor_flame_ssc_ready_prop))
++; Only the dedicated gate sets the exact boolean. Existing platform init
++; remains the system property service; vendor_init has read only.
++(allow vendor_flame_ssc_gate property_socket_202604 (sock_file (write)))
++(allow vendor_flame_ssc_gate init_202604 (unix_stream_socket (connectto)))
++(allow vendor_flame_ssc_gate vendor_flame_sensor_gate_prop (file (read open getattr map)))
++(allow vendor_flame_ssc_gate boot_status_prop_202604 (file (read open getattr map)))
++(allow vendor_flame_ssc_gate vendor_flame_ssc_ready_prop (file (read open getattr map)))
++(allow vendor_flame_ssc_gate vendor_flame_ssc_ready_prop (property_service (set)))
++(allow vendor_init_202604 vendor_flame_ssc_ready_prop (file (read open getattr map)))
++
+diff --git a/research/coral-port/ssc-ready/gate-negative.cil b/research/coral-port/ssc-ready/gate-negative.cil
+new file mode 100644
+--- /dev/null
++++ b/research/coral-port/ssc-ready/gate-negative.cil
+@@ -0,0 +1,15 @@
++; Source-only negative assertions. Do not bypass inherited neverallows.
++(neverallow vendor_flame_ssc_gate self (qipcrtr_socket (ioctl connect listen accept setopt getopt relabelto relabelfrom)))
++(neverallow vendor_flame_ssc_gate sysfs_202604 (file (open read write append)))
++(neverallow vendor_flame_ssc_gate sysfs_ssr (file (open read write append)))
++(neverallow vendor_flame_ssc_gate vendor_flame_slpi_gate_name (file (write append create setattr rename unlink)))
++(neverallow vendor_flame_ssc_gate vendor_flame_slpi_gate_state (file (write append create setattr rename unlink)))
++(neverallow vendor_flame_ssc_gate vendor_flame_sdsp_rpc_device (chr_file (open read write ioctl map)))
++(neverallow vendor_flame_ssc_gate dmabuf_system_heap_device_202604 (chr_file (open read write ioctl map)))
++(neverallow vendor_flame_ssc_gate persist_block_device (blk_file (open read write ioctl map)))
++(neverallow vendor_flame_ssc_gate vendor_flame_sensor_gate_prop (property_service (set)))
++(neverallow vendor_init_202604 vendor_flame_ssc_ready_prop (property_service (set)))
++(typeattribute vendor_flame_ssc_nongate)
++(typeattributeset vendor_flame_ssc_nongate (and domain (not (vendor_flame_ssc_gate init_202604))))
++(neverallow vendor_flame_ssc_nongate vendor_flame_ssc_ready_prop (property_service (set)))
++
+diff --git a/research/coral-port/ssc-ready/file_contexts.fragment b/research/coral-port/ssc-ready/file_contexts.fragment
+new file mode 100644
+--- /dev/null
++++ b/research/coral-port/ssc-ready/file_contexts.fragment
+@@ -0,0 +1,1 @@
++/(vendor|system/vendor)/bin/flame_ssc_gate u:object_r:vendor_flame_ssc_gate_exec:s0
+diff --git a/research/coral-port/ssc-ready/property_contexts.fragment b/research/coral-port/ssc-ready/property_contexts.fragment
+new file mode 100644
+--- /dev/null
++++ b/research/coral-port/ssc-ready/property_contexts.fragment
+@@ -0,0 +1,1 @@
++vendor.flame.sensor.ssc_ready u:object_r:vendor_flame_ssc_ready_prop:s0 exact bool
+diff --git a/research/coral-port/ssc-ready/vendor.sensors.sscrpcd.rc.in b/research/coral-port/ssc-ready/vendor.sensors.sscrpcd.rc.in
+new file mode 100644
+--- /dev/null
++++ b/research/coral-port/ssc-ready/vendor.sensors.sscrpcd.rc.in
+@@ -0,0 +1,33 @@
++# Inactive experiment source template only. The surrounding opt-in vendor
++# source build must replace the ONE existing vendor.sensors stanza.
++# The original vendor.lowi /vendor/bin/sscrpcd and all other DSPs stay unchanged.
++service vendor.sensors /vendor/bin/flame_sscrpcd sensorspd
++    class early_hal
++    user system
++    group system wakelock
++    capabilities BLOCK_SUSPEND
++    shutdown critical
++    disabled
++    oneshot
++
++service vendor.flame-ssc-gate /vendor/bin/flame_ssc_gate
++    class late_start
++    user system
++    group system
++    capabilities
++    disabled
++    oneshot
++    timeout_period 35
++
++# The unchanged F15d init action starts all remoteprocs at boot_completed.
++# Our helper waits for real SLPI running and real SSC advertisement; this
++# action can execute before the existing remoteproc start action.
++on property:sys.boot_completed=1 && property:ro.boot.flame_sensor_registry=1 && property:ro.product.vendor.device=flame && property:vendor.flame.sensor.registry_ready=1
++    start vendor.flame-ssc-gate
++
++# Only a successful dedicated helper publishes ssc_ready=1 this boot.
++# The listener independently authenticates/pins the RAM registry root,
++# performs actual sensors PD attach and the default-listener registration.
++on property:vendor.flame.sensor.ssc_ready=1 && property:vendor.flame.sensor.registry_ready=1 && property:sys.boot_completed=1 && property:ro.boot.flame_sensor_registry=1 && property:ro.product.vendor.device=flame
++    start vendor.sensors
++

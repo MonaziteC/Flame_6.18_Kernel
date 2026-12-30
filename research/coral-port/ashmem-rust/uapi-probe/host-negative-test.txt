@@ -1,0 +1,22 @@
+BEGIN mode=HOST uid=1000 euid=1000 ABI=64 page=4096 SET_SIZE=0x40087703 SET_PROT=0x40087705 GET_ID=0x8008770b
+PASS scope=memfd ABI=64 test=memfd_create value=3 errno=0
+PASS scope=memfd ABI=64 test=ftruncate_7680_or_shared_size value=0 errno=0
+PASS scope=memfd ABI=64 test=F_ADD_SEALS_size value=0 errno=0
+PASS scope=memfd ABI=64 test=size_seals_present value=6 errno=0
+PASS scope=memfd ABI=64 test=MAP_SHARED_RW value=0 errno=0
+PASS scope=memfd ABI=64 test=fstat_size value=7680 errno=0
+PASS scope=memfd ABI=64 test=host_F_SEAL_FUTURE_WRITE value=0 errno=0
+PASS scope=memfd ABI=64 test=host_new_shared_write_rejected value=-1 errno=1
+SKIP scope=memfd ABI=64 test=host_does_not_validate_ACK_ashmem_compat value=0 errno=0
+PASS scope=memfd ABI=64 test=close_while_mapped value=0 errno=0
+PASS scope=memfd ABI=64 test=mapping_survives_close value=23 errno=0
+PASS scope=plain_tmpfs ABI=64 test=open_anonymous_plain_tmpfs value=3 errno=0
+PASS scope=plain_tmpfs ABI=64 test=plain_tmpfs_GET_SIZE_ENOTTY value=-1 errno=25
+PASS scope=cross_memfd ABI=64 test=memfd_create value=3 errno=0
+PASS scope=cross_memfd ABI=64 test=ftruncate_7680_or_shared_size value=0 errno=0
+PASS scope=cross_memfd ABI=64 test=F_ADD_SEALS_size value=0 errno=0
+PASS scope=cross_memfd ABI=64 test=size_seals_present value=6 errno=0
+PASS scope=cross_memfd ABI=64 test=MAP_SHARED_RW value=0 errno=0
+DATA cross sender_bits=64 receiver_bits=0 backend=3 sender_closed=1 receiver_status=0 marker=25
+FAIL scope=cross_memfd ABI=64 test=host_same_ABI_SCM_RIGHTS_logic value=-1 errno=0
+SUMMARY mode=host_only ABI=64 pass=17 fail=1 blocked=0 kernel_UAPI=FAIL actual_HAL_FMQ=NOT_TESTED

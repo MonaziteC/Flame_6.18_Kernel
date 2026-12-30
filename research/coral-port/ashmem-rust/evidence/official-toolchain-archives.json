@@ -1,0 +1,62 @@
+[
+  {
+    "name": "clang",
+    "subdir": "bin",
+    "url": "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/4a7d0a5e443c27d8f68fbd46abfab464e1355a69/clang-r596125/bin.tar.gz",
+    "archive_sha256": "0b16af6afb2f8478cbf418d7f02c2d26d8c56e3e9cb2a0e7bbad3160ae3915fd",
+    "compressed_bytes": 305443398,
+    "files_selected": 27,
+    "uncompressed_file_bytes": 381501860,
+    "remaining_free": 12573253632
+  },
+  {
+    "name": "clang",
+    "subdir": "lib",
+    "url": "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/4a7d0a5e443c27d8f68fbd46abfab464e1355a69/clang-r596125/lib.tar.gz",
+    "archive_sha256": "fa514085faaa5063609cd162f1114834545bc9a6ece68fd5bd085bf4059ef243",
+    "compressed_bytes": 484839253,
+    "files_selected": 1257,
+    "uncompressed_file_bytes": 1463375704,
+    "remaining_free": 11082375168
+  },
+  {
+    "name": "clang",
+    "subdir": "include",
+    "url": "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/4a7d0a5e443c27d8f68fbd46abfab464e1355a69/clang-r596125/include.tar.gz",
+    "archive_sha256": "2459a40e670a11122ae15468cd5399cc957f8a86b3e2021eea0d2ec13e0d80d4",
+    "compressed_bytes": 13411929,
+    "files_selected": 6379,
+    "uncompressed_file_bytes": 84843278,
+    "remaining_free": 10982625280
+  },
+  {
+    "name": "rust",
+    "subdir": "bin",
+    "url": "https://android.googlesource.com/platform/prebuilts/rust-toolchain/linux-x86/+archive/bd37566402c8fca6bededdd4932cd33cc4baa3ab/1.91.1.p5/bin.tar.gz",
+    "archive_sha256": "3407c3987a7050f7b88b8a82fc0c146b50b67f2898ba36a3c32ca42dbe7595eb",
+    "compressed_bytes": 50562752,
+    "files_selected": 7,
+    "uncompressed_file_bytes": 103006120,
+    "remaining_free": 10879602688
+  },
+  {
+    "name": "rust",
+    "subdir": "lib",
+    "url": "https://android.googlesource.com/platform/prebuilts/rust-toolchain/linux-x86/+archive/bd37566402c8fca6bededdd4932cd33cc4baa3ab/1.91.1.p5/lib.tar.gz",
+    "archive_sha256": "6ffdbd98a2125dbd27d35248cd85272612ad1a4ad430d023241b80d7634f5fd0",
+    "compressed_bytes": 637217794,
+    "files_selected": 3624,
+    "uncompressed_file_bytes": 430633708,
+    "remaining_free": 10437398528
+  },
+  {
+    "name": "rust",
+    "subdir": "lib64",
+    "url": "https://android.googlesource.com/platform/prebuilts/rust-toolchain/linux-x86/+archive/bd37566402c8fca6bededdd4932cd33cc4baa3ab/1.91.1.p5/lib64.tar.gz",
+    "archive_sha256": "dbe0f6d51f94062255d99cf9b4cbd2655db84b3a9caf7068f1f590d4fd0c500e",
+    "compressed_bytes": 564582,
+    "files_selected": 2,
+    "uncompressed_file_bytes": 1821056,
+    "remaining_free": 10435571712
+  }
+]

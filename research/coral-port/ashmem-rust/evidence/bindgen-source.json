@@ -1,0 +1,7 @@
+{
+  "url": "https://android.googlesource.com/platform/prebuilts/clang-tools/+/4155cb466dcd9b53c6f873829c53aa6f905449dd/linux-x86/bin/bindgen?format=TEXT",
+  "commit": "4155cb466dcd9b53c6f873829c53aa6f905449dd",
+  "git_blob": "2264577f85add46283454b109a03ada1c93a828e",
+  "bytes": 20169456,
+  "sha256": "066435d1670d6680a4363ad4e3a12e7d6b9dc866fa956b24069e5d2cd08d0258"
+}

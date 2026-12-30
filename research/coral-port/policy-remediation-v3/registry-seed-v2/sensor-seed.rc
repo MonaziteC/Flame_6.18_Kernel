@@ -1,0 +1,31 @@
+# Opt in per RAM boot, never by changing a persistent system setting. All metadata-
+# changing commands are behind per-boot selectors armed by the bounded guard.
+on post-fs && property:ro.boot.flame_sensor_registry=1 && property:ro.product.vendor.device=flame
+    setprop vendor.flame.sensor.registry_ready 0
+    setprop vendor.flame.sensor.ramdir /dev/null
+    setprop vendor.flame.sensor.mountdir /dev/null
+    exec_start vendor.flame-sensor-guard
+    mkdir ${vendor.flame.sensor.mountdir:-/dev/null}/vendor/flame-persist-ro 0755 root root
+    mount ext4 /dev/block/platform/soc/1d84000.ufshc/by-name/persist ${vendor.flame.sensor.mountdir:-/dev/null}/vendor/flame-persist-ro ro nosuid nodev noexec noatime noload
+    mkdir ${vendor.flame.sensor.ramdir:-/dev/null}/vendor/persist/sensors 0775 root system
+    mkdir ${vendor.flame.sensor.ramdir:-/dev/null}/vendor/flame-sensor-stage 0700 root root
+    restorecon ${vendor.flame.sensor.ramdir:-/dev/null}/vendor/flame-sensor-stage
+    setprop vendor.flame.sensor.mountdir /dev/null
+    setprop vendor.flame.sensor.ramdir /dev/null
+    exec_start vendor.flame-sensor-seed
+
+service vendor.flame-sensor-guard /vendor/bin/flame_sensor_seed guard
+    disabled
+    oneshot
+    timeout_period 3
+    user root
+    group root system
+    capabilities
+
+service vendor.flame-sensor-seed /vendor/bin/flame_sensor_seed seed
+    disabled
+    oneshot
+    timeout_period 8
+    user root
+    group root system
+    capabilities CHOWN FOWNER

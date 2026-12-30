@@ -1,0 +1,10 @@
+appdomain declarations 70 combined queried domains 73 permissions 657 changed 9
+(('isolated_app', 'sysfs_gpu', 'file', 'ioctl'), 'YES', 'NO')
+(('isolated_app', 'sysfs_gpu', 'file', 'read'), 'YES', 'NO')
+(('isolated_app', 'sysfs_gpu', 'file', 'getattr'), 'YES', 'NO')
+(('isolated_app', 'sysfs_gpu', 'file', 'lock'), 'YES', 'NO')
+(('isolated_app', 'sysfs_gpu', 'file', 'map'), 'YES', 'NO')
+(('isolated_app', 'sysfs_gpu', 'file', 'open'), 'YES', 'NO')
+(('isolated_app', 'sysfs_gpu', 'file', 'watch'), 'YES', 'NO')
+(('isolated_app', 'sysfs_gpu', 'file', 'watch_reads'), 'YES', 'NO')
+(('isolated_app', 'hal_graphics_mapper_service', 'service_manager', 'find'), 'YES', 'NO')

@@ -1,0 +1,11 @@
+--- a/vendor/etc/init/flame_memfd.rc
++++ b/vendor/etc/init/flame_memfd.rc
+@@ -1,5 +1,3 @@
+-on early-init
+-    setprop sys.use_memfd true
+-
+-on post-fs
+-    setprop sys.use_memfd true
++# No vendor override of the platform-owned sys.use_memfd property.
++# Native ACK Rust ashmem is required on the booted kernel.
++# Android libcutils selects the actual supported shared-memory UAPI.

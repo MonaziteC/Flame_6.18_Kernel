@@ -1,0 +1,4 @@
+; Assertions for independent offline review. No new permissions.
+(neverallow vendor_init_202604 use_memfd_prop_202604 (property_service (set)))
+(neverallow vendor_init_202604 default_prop_202604 (property_service (set)))
+(neverallow vendor_init_202604 default_prop_202604 (file (read getattr map open)))

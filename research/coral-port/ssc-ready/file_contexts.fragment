@@ -1,0 +1,1 @@
+/(vendor|system/vendor)/bin/flame_ssc_gate u:object_r:vendor_flame_ssc_gate_exec:s0

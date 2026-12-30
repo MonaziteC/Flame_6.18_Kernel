@@ -1,0 +1,7 @@
+QEMU Ashmem UAPI exit=0
+ASHMEM_QEMU_CHILD /bin/probe-a64 rc=0
+ASHMEM_QEMU_CHILD /bin/probe-a32 rc=0
+SUMMARY mode=QEMU ABI=64 pass=77 fail=0 blocked=0 kernel_UAPI=PASS actual_HAL_FMQ=NOT_TESTED
+SUMMARY mode=QEMU ABI=32 pass=77 fail=0 blocked=0 kernel_UAPI=PASS actual_HAL_FMQ=NOT_TESTED
+ASHMEM_QEMU_OVERALL=PASS
+QEMU ASHMEM UAPI PASS

@@ -1,0 +1,27 @@
+PASS exact filter and command
+PASS exact deletion filter
+PASS advertisement without sentinel cannot arm
+PASS unique endpoint and real sentinel
+PASS empty list not ready
+PASS first endpoint
+PASS identical announcement is not a second endpoint
+PASS ambiguous endpoint fatal
+PASS wrong service fatal
+PASS invalid port fatal
+PASS wrong version fatal
+PASS local endpoint not DSP
+PASS broadcast endpoint fatal
+PASS truncated frame fatal
+PASS foreign notifier fatal
+PASS non NS notifier fatal
+PASS all gates true once
+PASS missing seed/opt-in no lookup/deployment
+PASS wrong path/name/permission fatal
+PASS SLPI never running bounded timeout
+PASS malformed/ambiguous lookup fatal
+PASS no endpoint/missing sentinel bounded retry only
+PASS seed revoked before publish
+PASS SLPI state change before publish
+PASS late advertisement cannot publish
+PASS legitimate publication refusal
+HOST_FIXTURES_ONLY no DSP, property, or device was accessed

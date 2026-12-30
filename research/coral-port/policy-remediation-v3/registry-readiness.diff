@@ -1,0 +1,107 @@
+--- a/research/flame-sensors/registry-seed/flame_sensor_seed.c
++++ b/research/flame-sensors/registry-seed/flame_sensor_seed.c
+@@ -54,8 +54,14 @@
+ #endif
+  return directory ? S_ISDIR(s.st_mode):S_ISREG(s.st_mode);
+ }
++static bool meta_matches(int fd,const struct stat *s){
++ struct stat got;
++ return !fstat(fd,&got)&&labelled(fd)&&got.st_uid==s->st_uid&&got.st_gid==s->st_gid&&
++ (got.st_mode&(S_IFMT|07777))==(s->st_mode&(S_IFMT|07777))&&
++ (S_ISDIR(s->st_mode)|| (got.st_size==s->st_size&&got.st_nlink==1));
++}
+ static int meta(int fd, const struct stat *s){
+- return (!labelled(fd) || fchown(fd,s->st_uid,s->st_gid) || fchmod(fd,s->st_mode&0777))?-1:0;
++ return (!labelled(fd)||fchown(fd,s->st_uid,s->st_gid)||fchmod(fd,s->st_mode&0777)||!meta_matches(fd,s))?-1:0;
+ }
+ static int full(int fd,void *buf,size_t n,bool wr){
+  char *b=buf;
+@@ -109,14 +115,23 @@
+  if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
+  if(copy_one(sl,cl,e->d_name,&count))goto done;}
+  if(!count.n||copy_one(s,out,"sns_reg_version",&count)||meta(cl,&leaf)||meta(out,&st))goto done;
+- if(syscall(SYS_renameat2,staging,"registry-candidate",d,"registry",RENAME_NOREPLACE))goto done;
++ // Capture the verified staging object and re-open the published directory
++ // through the same no-symlink/no-XDEV resolver. Readiness is never inferred
++ // merely from rename success or a pre-existing directory.
++ struct stat candidate,live;
++ if(fstat(out,&candidate)||syscall(SYS_renameat2,staging,"registry-candidate",d,"registry",RENAME_NOREPLACE))goto done;
++ int published=child(d,"registry",O_RDONLY|O_DIRECTORY,0);
++ bool ok=published>=0&&!fstat(published,&live)&&live.st_dev==candidate.st_dev&&
++ live.st_ino==candidate.st_ino&&meta_matches(published,&st);
++ if(published>=0)close(published);
++ if(!ok)goto done;
+  rc=0;
+ done:
+  if(dir)closedir(dir);
+  if(sl>=0)close(sl);
+  if(cl>=0)close(cl);
+  if(out>=0)close(out);
+- if(rc)return fail("seed refused; live registry left untouched");
++ if(rc)return fail("seed refused; no readiness published; no partial file set");
+  puts("flame-sensor-seed: metadata and byte readback OK; RAM registry published");return 0;
+ }
+ #if !defined(HOST_TEST) || defined(MOUNT_TEST)
+@@ -158,6 +173,7 @@
+ #include <sys/system_properties.h>
+ #define RAM_PROP "vendor.flame.sensor.ramdir"
+ #define MOUNT_PROP "vendor.flame.sensor.mountdir"
++#define READY_PROP "vendor.flame.sensor.registry_ready"
+ static bool empty_dir(int fd){
+  int n=child(fd,".",O_RDONLY|O_DIRECTORY,0);if(n<0)return false;
+  DIR *dir=fdopendir(n);if(!dir){close(n);return false;}
+@@ -217,7 +233,13 @@
+  in.st_dev!=part.st_rdev||in.st_dev==o.st_dev||state!=1)return fail("source not protected")!=0;
+  int s=child(root,"sensors/registry",O_RDONLY|O_DIRECTORY,0);
+  if(s<0)return fail("factory registry not available")!=0;
+- return seed(s,dst,stage)!=0;
++ if(seed(s,dst,stage))return 1;
++ // Only successful complete RAM publication may arm the listener. The init
++ // action initializes this nonpersistent boolean to 0 before either helper.
++ // If publication of this property fails the complete RAM copy does not
++ // authorize starting a consumer: leave readiness false and report failure.
++ if(__system_property_set(READY_PROP,"1"))return fail("registry readiness set failed")!=0;
++ return 0;
+ }
+ #elif defined(MOUNT_TEST)
+ int main(void){int r=scan_mounts(stdin,makedev(8,2));printf("%d\n",r);return 0;}
+--- a/research/flame-sensors/registry-seed/sensor-seed.rc
++++ b/research/flame-sensors/registry-seed/sensor-seed.rc
+@@ -1,6 +1,7 @@
+ # Opt in per RAM boot, never by changing a persistent system setting. All metadata-
+ # changing commands are behind per-boot selectors armed by the bounded guard.
+ on post-fs && property:ro.boot.flame_sensor_registry=1 && property:ro.product.vendor.device=flame
++    setprop vendor.flame.sensor.registry_ready 0
+     setprop vendor.flame.sensor.ramdir /dev/null
+     setprop vendor.flame.sensor.mountdir /dev/null
+     exec_start vendor.flame-sensor-guard
+--- a/research/flame-sensors/registry-seed/property_contexts
++++ b/research/flame-sensors/registry-seed/property_contexts
+@@ -1,2 +1,3 @@
+ vendor.flame.sensor.ramdir u:object_r:vendor_flame_sensor_gate_prop:s0 exact enum /dev/null /mnt
+ vendor.flame.sensor.mountdir u:object_r:vendor_flame_sensor_gate_prop:s0 exact enum /dev/null /mnt
++vendor.flame.sensor.registry_ready u:object_r:vendor_flame_sensor_gate_prop:s0 exact bool
+--- a/research/flame-sensors/registry-seed/test_seed.py
++++ b/research/flame-sensors/registry-seed/test_seed.py
+@@ -6,7 +6,7 @@
+ def run(kind):
+  with tempfile.TemporaryDirectory() as td:
+   base=Path(td);s=base/'source';t=base/'ram';st=base/'stage';leaf=s/'registry'
+-  leaf.mkdir(parents=True);t.mkdir();st.mkdir(mode=0o700)
++  leaf.mkdir(parents=True);s.chmod(0o750);leaf.chmod(0o770);t.mkdir();st.mkdir(mode=0o700)
+   a=leaf/'lsm6dsr_0';a.write_bytes(bytes(range(256))*75);a.chmod(0o640)
+   v=s/'sns_reg_version';v.write_bytes(b'fixture_1\n');v.chmod(0o644)
+   other=s/'unrelated';other.write_bytes(b'not copied')
+@@ -37,6 +37,12 @@
+    assert not (t/'registry/unrelated').exists()
+    b=t/'registry/registry/lsm6dsr_0';assert b.read_bytes()==a.read_bytes() and b.stat().st_mode&0o777==0o640
+    assert (t/'registry/sns_reg_version').read_bytes()==v.read_bytes()
++   assert (t/'registry').stat().st_mode&0o777==0o750
++   assert (t/'registry/registry').stat().st_mode&0o777==0o770
++   assert (t/'registry/sns_reg_version').stat().st_mode&0o777==0o644
++   assert not any(st.iterdir())
++   for p,q in ((s,t/'registry'),(leaf,t/'registry/registry'),(a,b),(v,t/'registry/sns_reg_version')):
++    assert (p.stat().st_uid,p.stat().st_gid)==(q.stat().st_uid,q.stat().st_gid)
+    b.write_bytes(b'RAM only');assert len(a.read_bytes())==256*75
+    assert subprocess.run([str(binary),s,t,st],capture_output=True).returncode
+    assert b.read_bytes()==b'RAM only'

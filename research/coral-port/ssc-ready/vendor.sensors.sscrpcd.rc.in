@@ -1,0 +1,33 @@
+# Inactive experiment source template only. The surrounding opt-in vendor
+# source build must replace the ONE existing vendor.sensors stanza.
+# The original vendor.lowi /vendor/bin/sscrpcd and all other DSPs stay unchanged.
+service vendor.sensors /vendor/bin/flame_sscrpcd sensorspd
+    class early_hal
+    user system
+    group system wakelock
+    capabilities BLOCK_SUSPEND
+    shutdown critical
+    disabled
+    oneshot
+
+service vendor.flame-ssc-gate /vendor/bin/flame_ssc_gate
+    class late_start
+    user system
+    group system
+    capabilities
+    disabled
+    oneshot
+    timeout_period 35
+
+# The unchanged F15d init action starts all remoteprocs at boot_completed.
+# Our helper waits for real SLPI running and real SSC advertisement; this
+# action can execute before the existing remoteproc start action.
+on property:sys.boot_completed=1 && property:ro.boot.flame_sensor_registry=1 && property:ro.product.vendor.device=flame && property:vendor.flame.sensor.registry_ready=1
+    start vendor.flame-ssc-gate
+
+# Only a successful dedicated helper publishes ssc_ready=1 this boot.
+# The listener independently authenticates/pins the RAM registry root,
+# performs actual sensors PD attach and the default-listener registration.
+on property:vendor.flame.sensor.ssc_ready=1 && property:vendor.flame.sensor.registry_ready=1 && property:sys.boot_completed=1 && property:ro.boot.flame_sensor_registry=1 && property:ro.product.vendor.device=flame
+    start vendor.sensors
+

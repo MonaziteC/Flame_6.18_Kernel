@@ -1,0 +1,11 @@
+// Inactive source recipe; only an explicitly paired vendor product includes it.
+// Do not automatically install the service or a second vendor.sensors stanza.
+cc_binary {
+    name: "flame_ssc_gate",
+    vendor: true,
+    srcs: ["flame_ssc_gate.c"],
+    shared_libs: ["liblog"],
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+    compile_multilib: "64",
+}
+

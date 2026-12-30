@@ -1,0 +1,56 @@
+[
+  {
+    "file": "toolchain/clang-r596125/bin/clang",
+    "git_blob": "f7f58e29c7c1e891d69f7507b9c3502b642867dd",
+    "sha256": "b50deb7c48633d03c02b15b6508d79768027e80422265d7a4a7f2f13d2f01d97",
+    "bytes": 3867006
+  },
+  {
+    "file": "toolchain/clang-r596125/bin/clang-22",
+    "git_blob": "4051dd26320b2255b74021531261e3d27ffae4aa",
+    "sha256": "96473352cecb545fd039e3291771f7ae78f8a7a48d16703cb19d60b5379999b6",
+    "bytes": 159435336
+  },
+  {
+    "file": "toolchain/clang-r596125/bin/lld",
+    "git_blob": "a6cea6743e8f9131e0d0d3bcbc9b6acdf503cbcc",
+    "sha256": "bf4d087bf08a2dee5e891fe570c793a8e9e8f92599f33c1edf95a28b173b55c8",
+    "bytes": 78395944
+  },
+  {
+    "file": "toolchain/clang-r596125/bin/llvm-nm",
+    "git_blob": "92d8b7fe7e53ee90421c21d9dff790be1108848b",
+    "sha256": "8d9f8a6e52d372204e83578fb55e0091cdaa9b2bbe298b4191ddc05a912aadc9",
+    "bytes": 18470632
+  },
+  {
+    "file": "toolchain/clang-r596125/bin/llvm-objcopy",
+    "git_blob": "e97fdf72793217f6114f85fbdeafd30c71e65463",
+    "sha256": "969a5b001021d521b204d5c963d3347fc0dc5032a3870525de86f964caafeabe",
+    "bytes": 5468320
+  },
+  {
+    "file": "toolchain/clang-r596125/lib/libclang.so",
+    "git_blob": "ff2537cd3512732db77626c6de53d17b567099ec",
+    "sha256": "23a57909bf10e42454fc287d9d7bd79479fbd8330de428dc18b9378f2c4e33f4",
+    "bytes": 131665424
+  },
+  {
+    "file": "toolchain/clang-r596125/lib/libLLVM.so",
+    "git_blob": "5715d500b346523952a5b4c62b2dfb8d2e8dd06f",
+    "sha256": "38a88098f1678ccce54b60aff07ed596df571fbe389c4a09f2ded9d87c890691",
+    "bytes": 136855072
+  },
+  {
+    "file": "toolchain/clang-r596125/lib/libxml2.so.16",
+    "git_blob": "b0a3d79a45f8c22aa903fe4a0abe3add0f1f05d8",
+    "sha256": "74ca51cde5299f8ed6b5eead4ebaaa0bf7b81bfbe1ee7c0611bfa0f27b59398f",
+    "bytes": 1478528
+  },
+  {
+    "file": "toolchain/rust-1.91.1.p5/bin/rustc",
+    "git_blob": "11df7edab8b69732f7cc3e6bd37068f74f90b0a5",
+    "sha256": "32c8d3365258eb9d6f044158bcdcf9faa5aa0de3e2360e2a563c04ef1a5d3d00",
+    "bytes": 9168
+  }
+]
