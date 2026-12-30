@@ -1,0 +1,100 @@
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -676,6 +676,78 @@
+ 	}
+ }
+ 
++/*
++ * Flame-only manual SLPI startup for the paired vendor experiment.  Do not
++ * race the asynchronous remoteproc firmware callback with a userspace start.
++ * Keep the descriptor defaults for every other board and for normal boots.
++ */
++static bool flame_slpi_manual_boot;
++module_param(flame_slpi_manual_boot, bool, 0);
++MODULE_PARM_DESC(flame_slpi_manual_boot,
++		 "Opt in to userspace-managed Pixel 4 SLPI startup");
++
++static bool qcom_pas_flame_slpi_manual(const struct device *dev)
++{
++	const char *model;
++	struct resource res;
++
++	if (!flame_slpi_manual_boot ||
++	    !of_machine_is_compatible("google,floral-sm8150") ||
++	    !of_machine_is_compatible("qcom,sm8150") ||
++	    of_property_read_string(of_root, "model", &model) ||
++	    strcmp(model, "Google Pixel 4") ||
++	    !of_device_is_compatible(dev->of_node, "qcom,sm8150-slpi-pas"))
++		return false;
++
++	if (of_address_to_resource(dev->of_node, 0, &res))
++		return false;
++
++	return res.start == 0x05c00000 && resource_size(&res) == 0x4000;
++}
++
++/*
++ * The attribute is added by the driver core only after successful binding.
++ * It reports the effective per-device setting, not just the boot argument.
++ * No file (and therefore no new access contract) appears on other PAS nodes.
++ */
++static bool qcom_pas_flame_slpi_manual_active(struct device *dev)
++{
++	struct qcom_pas *pas = dev_get_drvdata(dev);
++
++	return pas && pas->rproc && pas->pas_id == 12 &&
++	       !pas->rproc->auto_boot && qcom_pas_flame_slpi_manual(dev);
++}
++
++static ssize_t flame_slpi_manual_boot_show(struct device *dev,
++					  struct device_attribute *attr,
++					  char *buf)
++{
++	return sysfs_emit(buf, "%u\n", qcom_pas_flame_slpi_manual_active(dev));
++}
++static DEVICE_ATTR_RO(flame_slpi_manual_boot);
++
++static struct attribute *qcom_pas_attrs[] = {
++	&dev_attr_flame_slpi_manual_boot.attr,
++	NULL,
++};
++
++static umode_t qcom_pas_attr_is_visible(struct kobject *kobj,
++				      struct attribute *attr, int n)
++{
++	return qcom_pas_flame_slpi_manual_active(kobj_to_dev(kobj)) ?
++		attr->mode : 0;
++}
++
++static const struct attribute_group qcom_pas_attr_group = {
++	.attrs = qcom_pas_attrs,
++	.is_visible = qcom_pas_attr_is_visible,
++};
++
++static const struct attribute_group *qcom_pas_dev_groups[] = {
++	&qcom_pas_attr_group,
++	NULL,
++};
++
+ static int qcom_pas_probe(struct platform_device *pdev)
+ {
+ 	const struct qcom_pas_data *desc;
+@@ -717,6 +789,10 @@
+ 	}
+ 
+ 	rproc->auto_boot = desc->auto_boot;
++	if (desc->pas_id == 12 && qcom_pas_flame_slpi_manual(&pdev->dev)) {
++		rproc->auto_boot = false;
++		dev_info(&pdev->dev, "Flame SLPI: manual startup selected\n");
++	}
+ 	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_NONE);
+ 
+ 	pas = rproc->priv;
+@@ -1536,6 +1612,7 @@
+ 	.driver = {
+ 		.name = "qcom_q6v5_pas",
+ 		.of_match_table = qcom_pas_of_match,
++		.dev_groups = qcom_pas_dev_groups,
+ 	},
+ };
+ 

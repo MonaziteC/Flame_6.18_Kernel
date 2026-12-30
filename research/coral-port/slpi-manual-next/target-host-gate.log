@@ -1,0 +1,17 @@
+PASS 01 exact explicit Flame+SLPI+effective manual
+PASS 02 normal boot unchanged
+PASS 03 other SM8150 root
+PASS 04 other SoC
+PASS 05 missing model
+PASS 06 Coral XL excluded
+PASS 07 nonexact model excluded
+PASS 08 ADSP/CDSP/modem/non-SLPI node
+PASS 09 no matching OF node
+PASS 10 failed address translation
+PASS 11 wrong translated physical address
+PASS 12 wrong translated MMIO size
+PASS 13 boot argument alone not effective state
+PASS 14 wrong descriptor PAS ID
+PASS 15 no bound rproc
+PASS 16 no successful probe data
+SLPI guard negatives and attribute visibility PASS: 16
