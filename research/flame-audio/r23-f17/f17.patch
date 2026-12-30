@@ -1,0 +1,291 @@
+--- a/sound/soc/qcom/qdsp6/flame-protected-afe.h
++++ b/sound/soc/qcom/qdsp6/flame-protected-afe.h
+@@ -68,6 +68,13 @@
+  * this optional operation and cannot be claimed as a HW_DELAY ACK.
+  * Neither entry point starts a port or grants speaker protection.
+  */
++struct flame_set_progress {
++	unsigned int stage; /* 0 local, 1 topology, 2 common, 3 postcheck */
++	unsigned int acked;
++	u32 nack;
++	bool sent;
++};
++
+ int q6afe_flame_apply_topology_common_with_hw_delay(struct q6afe_port *port,
+ 					     struct q6core *core,
+ 					     const struct flame_core_global_ack *global,
+@@ -75,7 +82,7 @@
+ 					     const struct flame_afe_inline_owner *owner,
+ 					     const struct flame_afe_inline_snapshot *snapshot,
+ 					     u64 epoch, const void *hw_delay,
+-					     size_t hw_delay_bytes);
++					     size_t hw_delay_bytes, struct flame_set_progress *progress);
+ int q6afe_flame_dai_apply_topology_common_with_hw_delay(struct snd_soc_dai *dai,
+ 						 struct q6core *core,
+ 						 const struct flame_core_global_ack *global,
+@@ -83,5 +90,5 @@
+ 						 const struct flame_afe_inline_owner *owner,
+ 						 const struct flame_afe_inline_snapshot *snapshot,
+ 						 u64 epoch, const void *hw_delay,
+-						 size_t hw_delay_bytes);
++						 size_t hw_delay_bytes, struct flame_set_progress *progress);
+ #endif
+--- a/sound/soc/qcom/qdsp6/q6afe-dai.c
++++ b/sound/soc/qcom/qdsp6/q6afe-dai.c
+@@ -490,7 +490,7 @@
+ 					 const struct flame_cal_desc *topology,
+ 					 const struct flame_afe_inline_owner *owner,
+ 					 const struct flame_afe_inline_snapshot *snapshot,
+-					 u64 epoch, const void *hw_delay, size_t hw_delay_bytes)
++					 u64 epoch, const void *hw_delay, size_t hw_delay_bytes, struct flame_set_progress *progress)
+ {
+ 	struct q6afe_dai_data *data;
+ 	if (!dai || !dai->driver || dai->driver->ops != &q6tdm_ops ||
+@@ -500,7 +500,7 @@
+ 	if (!data || !data->port[dai->id])
+ 		return -ENODEV;
+ 	return q6afe_flame_apply_topology_common_with_hw_delay(data->port[dai->id], core, global, topology,
+-						 owner, snapshot, epoch, hw_delay, hw_delay_bytes);
++						 owner, snapshot, epoch, hw_delay, hw_delay_bytes, progress);
+ }
+ 
+ int q6afe_flame_dai_apply_topology_common(struct snd_soc_dai *dai, struct q6core *core,
+@@ -511,7 +511,7 @@
+ 					 u64 epoch)
+ {
+ 	return q6afe_flame_dai_apply_topology_common_with_hw_delay(dai, core, global,
+-						 topology, owner, snapshot, epoch, NULL, 0);
++						 topology, owner, snapshot, epoch, NULL, 0, NULL);
+ }
+ 
+ static struct q6afe_port *flame_cirrus_dai_port(struct snd_soc_dai *dai, int id)
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -1303,10 +1303,10 @@
+ }
+ EXPORT_SYMBOL_GPL(q6afe_get_port_id);
+ 
+-static int afe_apr_send_pkt_handle_mode_locked(struct q6afe *afe, struct apr_pkt *pkt,
++static int afe_apr_send_tracked_locked(struct q6afe *afe, struct apr_pkt *pkt,
+ 				  struct q6afe_port *port,
+ 				  uint32_t rsp_opcode, u32 *client_handle,
+-				  bool strict)
++				  bool strict, bool *sent, u32 *nack)
+ {
+ 	unsigned long flags, done;
+ 	const bool start = pkt->hdr.opcode == AFE_PORT_CMD_DEVICE_START;
+@@ -1388,6 +1388,8 @@
+ 	afe->reply_pending = true;
+ 	spin_unlock_irqrestore(&afe->reply_lock, flags);
+ 
++	if (sent)
++		*sent = true; /* Even a failed handoff stays uncertain. */
+ 	ret = apr_send_pkt(afe->apr, pkt);
+ 	if (ret < 0 || (strict && ret != pkt->hdr.pkt_size)) {
+ 		dev_err(afe->dev, "packet handoff not confirmed (%d)\n", ret);
+@@ -1424,6 +1426,8 @@
+ 		dev_err(afe->dev, "Invalid AFE response (%d)\n", reply_error);
+ 		ret = reply_error;
+ 	} else if (status) {
++		if (nack && strict)
++			*nack = status;
+ 		dev_err(afe->dev, "DSP returned error[%x]\n", status);
+ 		ret = -EINVAL;
+ 	} else if (client_handle && !handle) {
+@@ -1441,6 +1445,15 @@
+ unlock_reply:
+ 	spin_unlock_irqrestore(&afe->reply_lock, flags);
+ 	goto unlock;
++}
++
++static int afe_apr_send_pkt_handle_mode_locked(struct q6afe *afe, struct apr_pkt *pkt,
++				  struct q6afe_port *port,
++				  uint32_t rsp_opcode, u32 *client_handle,
++				  bool strict)
++{
++	return afe_apr_send_tracked_locked(afe, pkt, port, rsp_opcode,
++					   client_handle, strict, NULL, NULL);
+ }
+ 
+ static int afe_apr_send_pkt_handle_locked(struct q6afe *afe, struct apr_pkt *pkt,
+@@ -2066,13 +2079,48 @@
+  * never reported as complete. This is deliberately uncalled until the
+  * complete actual calibration and protected-output owner is integrated.
+  */
++/* Only a matched terminal transient rejection permits the same SET
++ * to be retried. A timeout, partial handoff, EALREADY or malformed
++ * response cannot grant either retry or acknowledgement. */
++static int flame_send_set_locked(struct q6afe_port *port, struct q6core *core,
++		const struct flame_core_global_ack *global, struct apr_pkt *pkt,
++		bool strict, struct flame_set_progress *p, unsigned int stage)
++{
++	struct q6afe *afe = port->afe;
++	int retry, ret;
++
++	lockdep_assert_held(&afe->lock);
++	p->stage = stage;
++	for (retry = 0; ; retry++) {
++		p->nack = 0;
++		if (!q6afe_port_is_quiescent(port))
++			return -EBUSY;
++		ret = q6core_flame_global_ack_check(core, afe->apr, global);
++		if (ret)
++			return ret;
++		ret = afe_apr_send_tracked_locked(afe, pkt, port, pkt->hdr.opcode,
++						  NULL, strict, &p->sent, &p->nack);
++		if (!ret) {
++			p->acked++;
++			return 0;
++		}
++		if (!strict || retry >= 2 ||
++		    (p->nack != ADSP_EBUSY && p->nack != ADSP_ENOTREADY))
++			return ret;
++		usleep_range(3000 << retry, 4000 << retry);
++	}
++}
++
+ int q6afe_flame_apply_topology_common_with_hw_delay(struct q6afe_port *port, struct q6core *core,
+ 				     const struct flame_core_global_ack *global,
+ 				     const struct flame_cal_desc *topology,
+ 				     const struct flame_afe_inline_owner *owner,
+ 				     const struct flame_afe_inline_snapshot *snapshot,
+-				     u64 epoch, const void *hw_delay, size_t hw_delay_bytes)
+-{
++				     u64 epoch, const void *hw_delay, size_t hw_delay_bytes,
++				     struct flame_set_progress *progress)
++{
++	struct flame_set_progress local = { };
++	struct flame_set_progress *p = progress ?: &local;
+ 	union flame_afe_topology_pkt top_packet, delay_packet;
+ 	struct flame_afe_topology_meta meta;
+ 	struct apr_pkt *common = NULL;
+@@ -2151,16 +2199,13 @@
+ 	ret = q6core_flame_global_ack_check(core, afe->apr, global);
+ 	if (ret)
+ 		goto out;
+-	ret = afe_apr_send_pkt_handle_mode_locked(afe, &top_packet.apr, port,
+-						  top_packet.apr.hdr.opcode, NULL, hal_v3);
+-	if (ret)
+-		goto out;
+-	ret = q6core_flame_global_ack_check(core, afe->apr, global);
+-	if (ret)
+-		goto out;
+-	ret = afe_apr_send_pkt_handle_mode_locked(afe, common, port, common->hdr.opcode, NULL, hal_v3);
++	ret = flame_send_set_locked(port, core, global, &top_packet.apr, hal_v3, p, 1);
+ 	if (!ret)
++		ret = flame_send_set_locked(port, core, global, common, hal_v3, p, 2);
++	if (!ret) {
++		p->stage = 3;
+ 		ret = q6core_flame_global_ack_check(core, afe->apr, global);
++	}
+ 	if (!ret && have_delay) {
+ 		/* Still the same pinned, stopped port and real CORE ticket.
+ 		 * An optional delay request succeeds only on its own genuine ACK.
+@@ -2337,7 +2382,7 @@
+ 				     u64 epoch)
+ {
+ 	return q6afe_flame_apply_topology_common_with_hw_delay(port, core, global,
+-				 topology, owner, snapshot, epoch, NULL, 0);
++				 topology, owner, snapshot, epoch, NULL, 0, NULL);
+ }
+ 
+ #endif /* CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH */
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -1714,8 +1714,24 @@
+ 	return ret ?: r->topology.acdb_id;
+ }
+ 
++/* Preserve the first failing transaction after printk history wraps. */
++static char flame_first_set[192] = "none";
++static DEFINE_SPINLOCK(flame_set_lock);
++static int flame_set_get(char *buf, const struct kernel_param *kp)
++{
++	int n;
++
++	spin_lock(&flame_set_lock);
++	n = scnprintf(buf, PAGE_SIZE, "%s\n", flame_first_set);
++	spin_unlock(&flame_set_lock);
++	return n;
++}
++static const struct kernel_param_ops flame_set_ops = { .get = flame_set_get };
++module_param_cb(first_set_error, &flame_set_ops, NULL, 0400);
++
+ int flame_audio_owner_apply_port_locked(struct flame_audio_owner *o, enum flame_cal_type type)
+ {
++	struct flame_set_progress progress = { };
+ 	struct flame_audio_owner_session *s = o->session;
+ 	struct flame_audio_provider_view v;
+ 	struct flame_core_global_ack ticket;
+@@ -1764,8 +1780,21 @@
+ 	ret = flame_afe_lease_mark_attempted(&s->afe, o, s->session_epoch, s->dsp_epoch, type);
+ 	if (ret)
+ 		return ret;
+-	ret = q6afe_flame_dai_apply_topology_common(dai, v.core, &ticket, &route->topology,
+-						   &o->source, route->snapshot, s->dsp_epoch);
++	ret = q6afe_flame_dai_apply_topology_common_with_hw_delay(dai, v.core, &ticket, &route->topology,
++						   &o->source, route->snapshot, s->dsp_epoch, NULL, 0, &progress);
++	if (ret) {
++		spin_lock(&flame_set_lock);
++		if (flame_first_set[0] == 'n')
++			scnprintf(flame_first_set, sizeof(flame_first_set),
++				  "gen=%llu side=%d acdb=%d stage=%u sent=%d acked=%u nack=%u ret=%d",
++				  s->guard_generation, i, route->common.acdb_id,
++				  progress.stage, progress.sent, progress.acked, progress.nack, ret);
++		spin_unlock(&flame_set_lock);
++		/* No APR handoff at all. Do not retire or synthesize a DSP ACK.
++		 * The shared format retains its own conservative attempted flag. */
++		if (!progress.sent && !progress.acked)
++			s->afe.slot[i].attempted = false;
++	}
+ 	if (!ret) {
+ 		route->topology_common_acked = true;
+ 		ret = flame_cirrus_guard_topology_ack(&s->guard, s->guard_generation,
+@@ -1927,11 +1956,13 @@
+ 		ret = flame_owner_pre_unmute_recover_locked(o, s, card);
+ 		if (ret)
+ 			dev_warn_ratelimited(card->dev,
+-				"Flame normal setup recovery ret=%d gen=%llu machine=%llu fe=%llu retired=%d active=%d bound=%d fault=%d attempted=%d/%d cirrus=%d\n",
++				"Flame normal setup recovery ret=%d gen=%llu machine=%llu fe=%llu retired=%d active=%d bound=%d fault=%d attempted=%d/%d acked=%d/%d cirrus=%d\n",
+ 				ret, s->guard_generation, o->machine->guard_generation,
+ 				s->media_guard_generation, s->media_retired, !!s->media_runtime,
+ 				o->machine->epoch_bound, o->machine->close_error,
+-				s->afe.slot[0].attempted, s->afe.slot[1].attempted, s->cirrus_attempted);
++				s->afe.slot[0].attempted, s->afe.slot[1].attempted,
++				s->route[0].topology_common_acked, s->route[1].topology_common_acked,
++				s->cirrus_attempted);
+ 		return ret;
+ 	}
+ 	/* The previous PCM close callback may have returned before ASoC
+@@ -1987,7 +2018,7 @@
+ 
+ /* Pre-unmute quiescent recovery: only when an earlier setup attempt revoked
+  * before any FE ever claimed playback, no amp/output/close fault occurred,
+- * no AFE port has an un-ACKed attempted send, both TDM DAIs are quiescent/idle,
++ * all attempted AFE pairs have both ACKs, both TDM DAIs are quiescent/idle,
+  * and physical amp readback confirms both speakers are muted.
+  */
+ static int flame_owner_pre_unmute_recover_locked(struct flame_audio_owner *o,
+@@ -2025,7 +2056,9 @@
+ 	for (i = 0; i < FLAME_CIRRUS_PORTS; i++) {
+ 		struct snd_soc_dai *dai = flame_owner_dai_locked(o, i);
+ 
+-		if (s->route[i].topology_common_acked || s->afe.slot[i].attempted ||
++		if (s->route[i].topology_common_acked != s->afe.slot[i].attempted ||
++		    (s->afe.slot[i].attempted && (!s->route[i].snapshot ||
++		     !s->afe.slot[i].in_use || m->guard_generation != s->guard_generation)) ||
+ 		    !q6afe_tdm_dai_matches_apr(dai, view.afe) ||
+ 		    !q6afe_tdm_dai_is_quiescent(dai) ||
+ 		    !q6afe_flame_dai_group_idle(dai))
+@@ -2042,7 +2075,10 @@
+ 	if (ret)
+ 		return ret;
+ 	for (i = 0; i < FLAME_CIRRUS_PORTS; i++) {
+-		ret = flame_owner_abort_cached_locked(s, i);
++		/* The same teardown as normal shutdown, after both groups
++		 * and physical outputs were independently checked closed. */
++		ret = flame_audio_owner_port_quiescent_locked(o,
++				i ? FLAME_AFE_COMMON_TX : FLAME_AFE_COMMON_RX);
+ 		if (ret)
+ 			return ret;
+ 	}

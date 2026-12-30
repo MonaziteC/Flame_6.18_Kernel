@@ -1,0 +1,32 @@
+  OBJCOPY arch/arm64/boot/Image
+.BTF 8890595 5904037
+.BTF_ids 4616 2688
+ffffffc080bf1d34 00000000000000b8 T dpu_flame_rr
+ffffffc081273fa8 00000000000001cc t flame_machine_observe_aborted_locked
+ffffffc081260aa0 0000000000000230 t flame_native_claim
+ffffffc080b9d4bc 00000000000002bc t flame_rr
+ffffffc08123710c 000000000000027c t flame_send_set_locked
+ffffffc08125e478 0000000000000060 t flame_set_get
+ffffffc0830e0240 0000000000001280 D init_task
+ffffffc080c271e8 0000000000000028 T msm_dsi_host_flame_set_vrefresh
+ffffffc080c36228 0000000000000194 t nt37280_apply_refresh_dcs
+[21224874, 2965306, 0, 0, 117481] 24313856
+24313856 04b62b49bc1d9456568ed72cac28fa1604c1f62b 04b62b49bc1d9456568ed72cac28fa1604c1f62b
+b'Linux version 6.18.39-4k-g3dd93d5f1d92-dirty (flame@audio) (Debian clang version 19.1.7 (3+b1), Debian LLD 19.1.7) #15 SMP PREEMPT Wed Dec 30 19:18:23 CST 2026'
+[21226905, 2965306, 0, 0, 117481] 24317952
+24317952 1ff8cb4abe0b220444d6609d437969212921876a 1ff8cb4abe0b220444d6609d437969212921876a
+ca99b61a6a6344437d4bb0c30cd0453fb3266c03a7033ae5201f6f8be65f6f55
+1-loader.img: OK
+2-ram.img: OK
+PASS: fixture PID1, two SuperSpeed disk attachments and two disconnects
+PASS setup recovery, 2 eligible and 20 rejection cases (stubbed provider, hardware and lease operations)
+PASS 100 consecutive simulated RX/TX lease cycles, blocked unknown/busy/stale, 200 unique releases
+PASS local denial, 9 non-retry errors, partial pair, strict transient retries and upper bound
+772da2edc121e130e8261d6d8ad498b3d79199b097fcf97a8ffd27dd060c9ae9  /mnt/data/Flame-R23-F17-RAM.zip
+071e2e0285e51e81236134bb7a5bef79be13fd61671854876dff3e4e373b43a1  01-Boot-F17.cmd
+61aa0559688bb7114c1189adccf353934860b6f3cef7e27f1d43de73ba2d5a55  02-Audio.cmd
+d5b3dd5192dea9e20051636e74bf3c30294aa2eb38156ecdbc32c2f27f77b0ed  README.txt
+0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc  kit/1-loader.img
+ca99b61a6a6344437d4bb0c30cd0453fb3266c03a7033ae5201f6f8be65f6f55  kit/2-ram.img
+1b8e54b29cfc50299ff96a4aeab31c243f6b6ea2c28b966c7fb8af855e79cd1d  kit/Probe.ps1
+cc93896bc912aa52f5203affb8dbdcba31c736aa7f9e2fde3a4cdc23257698cc  kit/SHA256SUMS
