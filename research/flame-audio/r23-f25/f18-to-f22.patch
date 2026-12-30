@@ -1,0 +1,84 @@
+--- a/sound/soc/qcom/qdsp6/flame-protected-afe.h
++++ b/sound/soc/qcom/qdsp6/flame-protected-afe.h
+@@ -72,7 +72,9 @@
+ 	unsigned int stage; /* 0 local, 1 topology, 2 common, 3 postcheck */
+ 	unsigned int acked;
+ 	u32 nack;
++	u16 pkt_size;
+ 	bool sent;
++	bool stage_sent;
+ };
+ 
+ int q6afe_flame_apply_topology_common_with_hw_delay(struct q6afe_port *port,
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -1804,16 +1804,17 @@
+ 		spin_lock(&flame_set_lock);
+ 		if (flame_first_set[0] == 'n')
+ 			scnprintf(flame_first_set, sizeof(flame_first_set),
+-				  "gen=%llu side=%d acdb=%d stage=%u sent=%d acked=%u nack=%u ret=%d",
++				  "gen=%llu side=%d acdb=%d stage=%u pkt=%u sent=%d/%d acked=%u nack=%u ret=%d",
+ 				  s->guard_generation, i, route->common.acdb_id,
+-				  progress.stage, progress.sent, progress.acked, progress.nack, ret);
++				  progress.stage, progress.pkt_size, progress.sent, progress.stage_sent,
++				  progress.acked, progress.nack, ret);
+ 		spin_unlock(&flame_set_lock);
+-		/* Clear the provisional port attempt only when nothing entered GLINK TX
+-		 * or stage-1 topology SET received a matched terminal DSP rejection on
+-		 * a still-quiescent port with zero ACKs. Any stage-2/postcheck failure,
+-		 * timeout, handoff error or malformed response stays quarantined. */
++		/* Clear the provisional port attempt when the failing stage never entered
++		 * GLINK TX (-EBUSY) or stage-1 topology SET received a matched terminal DSP
++		 * rejection on a still-quiescent port. */
+ 		if ((!progress.sent && !progress.acked) ||
+-		    (progress.stage == 1 && !progress.acked && progress.nack &&
++		    (!progress.stage_sent && ret == -EBUSY && q6afe_tdm_dai_is_quiescent(dai)) ||
++		    (progress.nack && (progress.stage == 1 || progress.stage == 2) &&
+ 		     q6afe_tdm_dai_is_quiescent(dai)))
+ 			s->afe.slot[i].attempted = false;
+ 	}
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -1391,14 +1391,19 @@
+ 
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
+ 	{
++		unsigned int need = pkt->hdr.pkt_size <= 572 ? 572 :
++				    pkt->hdr.pkt_size <= 1340 ? 1340 :
++				    pkt->hdr.pkt_size <= 4200 ? 4200 : 0;
+ 		int retries = 0;
+ 
++		if (need)
++			flame_apr_prepare(afe->apr, need);
+ 		for (;;) {
+ 			ret = apr_send_pkt(afe->apr, pkt);
+ 			if (ret != -EBUSY || retries >= 16)
+ 				break;
+-			if (pkt->hdr.pkt_size <= 572)
+-				flame_apr_prepare(afe->apr, 572);
++			if (need)
++				flame_apr_prepare(afe->apr, need);
+ 			retries++;
+ 			usleep_range(500, 1000);
+ 			spin_lock_irqsave(&afe->reply_lock, flags);
+@@ -2121,15 +2126,19 @@
+ 
+ 	lockdep_assert_held(&afe->lock);
+ 	p->stage = stage;
++	p->pkt_size = pkt->hdr.pkt_size;
+ 	for (retry = 0; ; retry++) {
+ 		p->nack = 0;
++		p->stage_sent = false;
+ 		if (!q6afe_port_is_quiescent(port))
+ 			return -EBUSY;
+ 		ret = q6core_flame_global_ack_check(core, afe->apr, global);
+ 		if (ret)
+ 			return ret;
+ 		ret = afe_apr_send_tracked_locked(afe, pkt, port, pkt->hdr.opcode,
+-						  NULL, strict, &p->sent, &p->nack);
++						  NULL, strict, &p->stage_sent, &p->nack);
++		if (p->stage_sent)
++			p->sent = true;
+ 		if (!ret) {
+ 			p->acked++;
+ 			return 0;
