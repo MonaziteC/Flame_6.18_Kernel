@@ -9,6 +9,13 @@ config=${2:?merged .config required}
 base=${3:-$root/dts/sm8150-google-flame.dts}
 out=${4:-$root/out/usb-lab}
 q=$ack/arch/arm64/boot/dts/qcom
+# Do not pair these trees with the legacy mode callback or USB2-only worker.
+for patch in ss-session qmp-dp; do
+    git -C "$ack" apply --reverse --check "$here/$patch.patch" || {
+        echo "Missing $patch changes in $ack" >&2
+        exit 1
+    }
+done
 mkdir -p "$out"
 while read -r setting; do
     grep -qxF "$setting" "$config" || { echo "Need $setting" >&2; exit 1; }

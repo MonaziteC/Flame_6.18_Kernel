@@ -1,0 +1,514 @@
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -13,6 +13,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
++#include <linux/of_graph.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
+ #include <linux/regulator/consumer.h>
+@@ -1862,6 +1863,8 @@
+ 	struct phy_configure_opts_dp dp_opts;
+ 	unsigned int dp_init_count;
+ 	bool dp_powered_on;
++	bool flame_fixed;
++	bool flame_pipe_failed;
+ 
+ 	struct clk_fixed_rate pipe_clk_fixed;
+ 	struct clk_hw dp_link_hw;
+@@ -2677,6 +2680,7 @@
+ {
+ 	const struct phy_configure_opts_dp *dp_opts = &qmp->dp_opts;
+ 	u32 phy_vco_div;
++	int ret;
+ 	unsigned long pixel_freq;
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+ 
+@@ -2703,10 +2707,11 @@
+ 	}
+ 	writel(phy_vco_div, qmp->dp_dp_phy + cfg->regs[QPHY_DP_PHY_VCO_DIV]);
+ 
+-	clk_set_rate(qmp->dp_link_hw.clk, dp_opts->link_rate * 100000);
+-	clk_set_rate(qmp->dp_pixel_hw.clk, pixel_freq);
+-
+-	return 0;
++	ret = clk_set_rate(qmp->dp_link_hw.clk, dp_opts->link_rate * 100000);
++	if (ret)
++		return ret;
++
++	return clk_set_rate(qmp->dp_pixel_hw.clk, pixel_freq);
+ }
+ 
+ static int qmp_v3_configure_dp_phy(struct qmp_combo *qmp)
+@@ -3003,12 +3008,63 @@
+ 	return ret;
+ }
+ 
+-static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
++static void qmp_combo_program_com(struct qmp_combo *qmp)
+ {
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+ 	void __iomem *com = qmp->com;
++	u32 val;
++
++	qphy_setbits(com, QPHY_V3_DP_COM_POWER_DOWN_CTRL, SW_PWRDN);
++
++	/* override hardware control for reset of qmp phy */
++	qphy_setbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
++			SW_DPPHY_RESET_MUX | SW_DPPHY_RESET |
++			SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
++
++	/* Use software based port select and switch on typec orientation */
++	val = SW_PORTSELECT_MUX;
++	if (qmp->orientation == TYPEC_ORIENTATION_REVERSE)
++		val |= SW_PORTSELECT_VAL;
++	writel(val, com + QPHY_V3_DP_COM_TYPEC_CTRL);
++
++	switch (qmp->qmpphy_mode) {
++	case QMPPHY_MODE_USB3DP:
++		writel(USB3_MODE | DP_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
++
++		/* bring both QMP USB and QMP DP PHYs PCS block out of reset */
++		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
++				SW_DPPHY_RESET_MUX | SW_DPPHY_RESET |
++				SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
++		break;
++
++	case QMPPHY_MODE_DP_ONLY:
++		writel(DP_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
++
++		/* bring QMP DP PHY PCS block out of reset */
++		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
++				SW_DPPHY_RESET_MUX | SW_DPPHY_RESET);
++		break;
++
++	case QMPPHY_MODE_USB3_ONLY:
++		writel(USB3_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
++
++		/* bring QMP USB PHY PCS block out of reset */
++		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
++				SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
++		break;
++	}
++
++	qphy_clrbits(com, QPHY_V3_DP_COM_SWI_CTRL, 0x03);
++	qphy_clrbits(com, QPHY_V3_DP_COM_SW_RESET, SW_RESET);
++
++	qphy_setbits(qmp->pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL],
++			SW_PWRDN);
++}
++
++static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
++{
++	const struct qmp_phy_cfg *cfg = qmp->cfg;
+ 	int ret;
+-	u32 val;
+ 
+ 	if (!force && qmp->init_count++)
+ 		return 0;
+@@ -3035,51 +3091,7 @@
+ 	if (ret)
+ 		goto err_assert_reset;
+ 
+-	qphy_setbits(com, QPHY_V3_DP_COM_POWER_DOWN_CTRL, SW_PWRDN);
+-
+-	/* override hardware control for reset of qmp phy */
+-	qphy_setbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
+-			SW_DPPHY_RESET_MUX | SW_DPPHY_RESET |
+-			SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
+-
+-	/* Use software based port select and switch on typec orientation */
+-	val = SW_PORTSELECT_MUX;
+-	if (qmp->orientation == TYPEC_ORIENTATION_REVERSE)
+-		val |= SW_PORTSELECT_VAL;
+-	writel(val, com + QPHY_V3_DP_COM_TYPEC_CTRL);
+-
+-	switch (qmp->qmpphy_mode) {
+-	case QMPPHY_MODE_USB3DP:
+-		writel(USB3_MODE | DP_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
+-
+-		/* bring both QMP USB and QMP DP PHYs PCS block out of reset */
+-		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
+-				SW_DPPHY_RESET_MUX | SW_DPPHY_RESET |
+-				SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
+-		break;
+-
+-	case QMPPHY_MODE_DP_ONLY:
+-		writel(DP_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
+-
+-		/* bring QMP DP PHY PCS block out of reset */
+-		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
+-				SW_DPPHY_RESET_MUX | SW_DPPHY_RESET);
+-		break;
+-
+-	case QMPPHY_MODE_USB3_ONLY:
+-		writel(USB3_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
+-
+-		/* bring QMP USB PHY PCS block out of reset */
+-		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
+-				SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
+-		break;
+-	}
+-
+-	qphy_clrbits(com, QPHY_V3_DP_COM_SWI_CTRL, 0x03);
+-	qphy_clrbits(com, QPHY_V3_DP_COM_SW_RESET, SW_RESET);
+-
+-	qphy_setbits(qmp->pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL],
+-			SW_PWRDN);
++	qmp_combo_program_com(qmp);
+ 
+ 	return 0;
+ 
+@@ -3151,10 +3163,20 @@
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+ 	void __iomem *tx = qmp->dp_tx;
+ 	void __iomem *tx2 = qmp->dp_tx2;
++	int ret;
+ 
+ 	mutex_lock(&qmp->phy_mutex);
+ 
+-	qmp_combo_dp_serdes_init(qmp);
++	if (qmp->flame_fixed &&
++	    (qmp->qmpphy_mode != QMPPHY_MODE_USB3DP ||
++	     (qmp->dp_opts.lanes != 1 && qmp->dp_opts.lanes != 2))) {
++		ret = -EINVAL;
++		goto out;
++	}
++
++	ret = qmp_combo_dp_serdes_init(qmp);
++	if (ret)
++		goto fail;
+ 
+ 	qmp_configure_lane(qmp->dev, tx, cfg->dp_tx_tbl, cfg->dp_tx_tbl_num, 1);
+ 	qmp_configure_lane(qmp->dev, tx2, cfg->dp_tx_tbl, cfg->dp_tx_tbl_num, 2);
+@@ -3163,13 +3185,19 @@
+ 	cfg->configure_dp_tx(qmp);
+ 
+ 	/* Configure link rate, swing, etc. */
+-	cfg->configure_dp_phy(qmp);
++	ret = cfg->configure_dp_phy(qmp);
++	if (ret)
++		goto fail;
+ 
+ 	qmp->dp_powered_on = true;
+-
++	goto out;
++fail:
++	writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
++	qmp->dp_powered_on = false;
++	dev_err(qmp->dev, "DP PHY setup failed: %d\n", ret);
++out:
+ 	mutex_unlock(&qmp->phy_mutex);
+-
+-	return 0;
++	return ret;
+ }
+ 
+ static int qmp_combo_dp_power_off(struct phy *phy)
+@@ -3299,9 +3327,12 @@
+ 	int ret;
+ 
+ 	mutex_lock(&qmp->phy_mutex);
+-	ret = qmp_combo_usb_power_off(phy);
+-	if (ret)
+-		goto out_unlock;
++	if (!qmp->flame_pipe_failed) {
++		ret = qmp_combo_usb_power_off(phy);
++		if (ret)
++			goto out_unlock;
++	}
++	qmp->flame_pipe_failed = false;
+ 
+ 	ret = qmp_combo_com_exit(qmp, false);
+ 	if (ret)
+@@ -3397,6 +3428,10 @@
+ 		dev_vdbg(dev, "PHY not initialized, bailing out\n");
+ 		return 0;
+ 	}
++
++	if (qmp->flame_fixed && (!qmp->usb_init_count || qmp->flame_pipe_failed ||
++				 qmp->dp_init_count))
++		return -EBUSY;
+ 
+ 	qmp_combo_enable_autonomous_mode(qmp);
+ 
+@@ -3777,11 +3812,76 @@
+ }
+ 
+ #if IS_ENABLED(CONFIG_TYPEC)
++/* Flame uses either fixed USB3 or fixed assignment D. The orientation
++ * switch never changes consumer counts, power rails or common clock votes.
++ * Caller holds phy_mutex and a runtime PM reference.
++ */
++static int flame_orient(struct qmp_combo *qmp, enum typec_orientation orientation)
++{
++	enum typec_orientation old = qmp->orientation;
++	int ret;
++
++	if (orientation == TYPEC_ORIENTATION_NONE ||
++	    (old == orientation && !qmp->flame_pipe_failed))
++		return 0;
++	if (qmp->dp_powered_on)
++		return -EBUSY;
++
++	qmp->orientation = orientation;
++	if (!qmp->init_count)
++		return 0;
++
++	if (qmp->usb_init_count && !qmp->flame_pipe_failed)
++		qmp_combo_usb_power_off(qmp->usb_phy);
++
++	qphy_setbits(qmp->com, QPHY_V3_DP_COM_SW_RESET, SW_RESET);
++	qmp_combo_program_com(qmp);
++	if (qmp->usb_init_count) {
++		ret = qmp_combo_usb_power_on(qmp->usb_phy);
++		if (ret) {
++			/* power_on drops PIPE on failure. Try the previous map once. */
++			qmp->orientation = old;
++			qphy_setbits(qmp->com, QPHY_V3_DP_COM_SW_RESET, SW_RESET);
++			qmp_combo_program_com(qmp);
++			qmp->flame_pipe_failed = !!qmp_combo_usb_power_on(qmp->usb_phy);
++			if (qmp->dp_init_count)
++				qmp->cfg->dp_aux_init(qmp);
++			return ret;
++		}
++		qmp->flame_pipe_failed = false;
++	}
++	if (qmp->dp_init_count)
++		qmp->cfg->dp_aux_init(qmp);
++	return 0;
++}
++
++static int flame_mux(struct qmp_combo *qmp, unsigned int svid, unsigned long mode)
++{
++	if (mode == TYPEC_STATE_SAFE || mode == TYPEC_STATE_USB)
++		return 0;
++	if (svid == USB_TYPEC_DP_SID && mode == TYPEC_DP_STATE_D &&
++	    qmp->qmpphy_mode == QMPPHY_MODE_USB3DP)
++		return 0;
++	return -EOPNOTSUPP;
++}
++
+ static int qmp_combo_typec_switch_set(struct typec_switch_dev *sw,
+ 				      enum typec_orientation orientation)
+ {
+ 	struct qmp_combo *qmp = typec_switch_get_drvdata(sw);
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
++
++	if (qmp->flame_fixed) {
++		int ret = pm_runtime_resume_and_get(qmp->dev);
++
++		if (ret < 0)
++			return ret;
++		mutex_lock(&qmp->phy_mutex);
++		ret = flame_orient(qmp, orientation);
++		mutex_unlock(&qmp->phy_mutex);
++		pm_runtime_put(qmp->dev);
++		return ret;
++	}
+ 
+ 	if (orientation == qmp->orientation || orientation == TYPEC_ORIENTATION_NONE)
+ 		return 0;
+@@ -3818,6 +3918,9 @@
+ 		svid = state->alt->svid;
+ 	else
+ 		svid = 0;
++
++	if (qmp->flame_fixed)
++		return flame_mux(qmp, svid, state->mode);
+ 
+ 	if (svid == USB_TYPEC_DP_SID) {
+ 		switch (state->mode) {
+@@ -4167,9 +4270,16 @@
+ 	if (ret)
+ 		goto err_node_put;
+ 
+-	ret = qmp_combo_typec_register(qmp);
+-	if (ret)
+-		goto err_node_put;
++	/* Publish the layout before TCPM can call either switch. */
++	if (of_machine_is_compatible("google,floral-sm8150") &&
++	    of_device_is_compatible(dev->of_node, "qcom,sm8150-qmp-usb3-dp-phy")) {
++		struct device_node *dp;
++
++		dp = of_graph_get_remote_node(dev->of_node, 2, 0);
++		qmp->flame_fixed = true;
++		qmp->qmpphy_mode = dp ? QMPPHY_MODE_USB3DP : QMPPHY_MODE_USB3_ONLY;
++		of_node_put(dp);
++	}
+ 
+ 	ret = drm_aux_bridge_register(dev);
+ 	if (ret)
+@@ -4185,6 +4295,10 @@
+ 	 */
+ 	pm_runtime_forbid(dev);
+ 
++	ret = qmp_combo_typec_register(qmp);
++	if (ret)
++		goto err_node_put;
++
+ 	ret = qmp_combo_register_clocks(qmp, usb_np, dp_np);
+ 	if (ret)
+ 		goto err_node_put;
+@@ -4193,7 +4307,8 @@
+ 	 * The hw default is USB3_ONLY, but USB3+DP mode lets us more easily
+ 	 * check both sub-blocks' init tables for blunders at probe time.
+ 	 */
+-	qmp->qmpphy_mode = QMPPHY_MODE_USB3DP;
++	if (!qmp->flame_fixed)
++		qmp->qmpphy_mode = QMPPHY_MODE_USB3DP;
+ 
+ 	qmp->usb_phy = devm_phy_create(dev, usb_np, &qmp_combo_usb_phy_ops);
+ 	if (IS_ERR(qmp->usb_phy)) {
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.c b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.c
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+@@ -139,6 +139,7 @@
+ 
+ 	bool core_clks_on;
+ 	bool link_clks_on;
++	bool link_phy_on;
+ 	bool stream_clks_on;
+ };
+ 
+@@ -1741,7 +1742,9 @@
+ 	if (!ctrl->core_clks_on) {
+ 		drm_dbg_dp(ctrl->drm_dev, "Enable core clks before link clks\n");
+ 
+-		msm_dp_ctrl_core_clk_enable(msm_dp_ctrl);
++		ret = msm_dp_ctrl_core_clk_enable(msm_dp_ctrl);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	ret = clk_bulk_prepare_enable(ctrl->num_link_clks, ctrl->link_clks);
+@@ -1765,6 +1768,9 @@
+ 
+ 	ctrl = container_of(msm_dp_ctrl, struct msm_dp_ctrl_private, msm_dp_ctrl);
+ 
++	if (!ctrl->link_clks_on)
++		return;
++
+ 	clk_bulk_disable_unprepare(ctrl->num_link_clks, ctrl->link_clks);
+ 
+ 	ctrl->link_clks_on = false;
+@@ -1776,6 +1782,12 @@
+ 		   str_on_off(ctrl->core_clks_on));
+ }
+ 
++static void msm_dp_ctrl_link_phy_off(struct msm_dp_ctrl_private *ctrl)
++{
++	if (ctrl->link_phy_on && !phy_power_off(ctrl->phy))
++		ctrl->link_phy_on = false;
++}
++
+ static int msm_dp_ctrl_enable_mainlink_clocks(struct msm_dp_ctrl_private *ctrl)
+ {
+ 	int ret = 0;
+@@ -1786,13 +1798,28 @@
+ 	ctrl->phy_opts.dp.link_rate = ctrl->link->link_params.rate / 100;
+ 	ctrl->phy_opts.dp.ssc = drm_dp_max_downspread(dpcd);
+ 
+-	phy_configure(phy, &ctrl->phy_opts);
+-	phy_power_on(phy);
+-
+-	dev_pm_opp_set_rate(ctrl->dev, ctrl->link->link_params.rate * 1000);
+-	ret = msm_dp_ctrl_link_clk_enable(&ctrl->msm_dp_ctrl);
++	if (ctrl->link_clks_on)
++		return 0;
++	if (ctrl->link_phy_on)
++		return -EBUSY;
++	ret = phy_configure(phy, &ctrl->phy_opts);
+ 	if (ret)
+-		DRM_ERROR("Unable to start link clocks. ret=%d\n", ret);
++		return ret;
++	ret = phy_power_on(phy);
++	if (ret)
++		return ret;
++	ctrl->link_phy_on = true;
++
++	ret = dev_pm_opp_set_rate(ctrl->dev, ctrl->link->link_params.rate * 1000);
++	if (!ret) {
++		ret = msm_dp_ctrl_link_clk_enable(&ctrl->msm_dp_ctrl);
++		if (ret)
++			dev_pm_opp_set_rate(ctrl->dev, 0);
++	}
++	if (ret) {
++		msm_dp_ctrl_link_phy_off(ctrl);
++		return ret;
++	}
+ 
+ 	drm_dbg_dp(ctrl->drm_dev, "link rate=%d\n", ctrl->link->link_params.rate);
+ 
+@@ -1935,12 +1962,10 @@
+ 
+ static int msm_dp_ctrl_reinitialize_mainlink(struct msm_dp_ctrl_private *ctrl)
+ {
+-	struct phy *phy = ctrl->phy;
+ 	int ret = 0;
+ 
+ 	msm_dp_ctrl_mainlink_disable(ctrl);
+-	ctrl->phy_opts.dp.lanes = ctrl->link->link_params.num_lanes;
+-	phy_configure(phy, &ctrl->phy_opts);
++	/* Apply the new lane count in enable_mainlink_clocks after teardown. */
+ 	/*
+ 	 * Disable and re-enable the mainlink clock since the
+ 	 * link clock might have been adjusted as part of the
+@@ -1950,7 +1975,7 @@
+ 
+ 	msm_dp_ctrl_link_clk_disable(&ctrl->msm_dp_ctrl);
+ 
+-	phy_power_off(phy);
++	msm_dp_ctrl_link_phy_off(ctrl);
+ 	/* hw recommended delay before re-enabling clocks */
+ 	msleep(20);
+ 
+@@ -1976,7 +2001,7 @@
+ 	dev_pm_opp_set_rate(ctrl->dev, 0);
+ 	msm_dp_ctrl_link_clk_disable(&ctrl->msm_dp_ctrl);
+ 
+-	phy_power_off(phy);
++	msm_dp_ctrl_link_phy_off(ctrl);
+ 
+ 	/* aux channel down, reinit phy */
+ 	phy_exit(phy);
+@@ -2277,7 +2302,9 @@
+ 	rate = ctrl->panel->link_info.rate;
+ 	pixel_rate = ctrl->panel->msm_dp_mode.drm_mode.clock;
+ 
+-	msm_dp_ctrl_core_clk_enable(&ctrl->msm_dp_ctrl);
++	rc = msm_dp_ctrl_core_clk_enable(&ctrl->msm_dp_ctrl);
++	if (rc)
++		return rc;
+ 
+ 	if (ctrl->link->sink_request & DP_TEST_LINK_PHY_TEST_PATTERN) {
+ 		drm_dbg_dp(ctrl->drm_dev,
+@@ -2569,7 +2596,7 @@
+ 	dev_pm_opp_set_rate(ctrl->dev, 0);
+ 	msm_dp_ctrl_link_clk_disable(&ctrl->msm_dp_ctrl);
+ 
+-	phy_power_off(phy);
++	msm_dp_ctrl_link_phy_off(ctrl);
+ 
+ 	/* aux channel down, reinit phy */
+ 	phy_exit(phy);
+@@ -2595,7 +2622,7 @@
+ 	DRM_DEBUG_DP("Before, phy=%p init_count=%d power_on=%d\n",
+ 		phy, phy->init_count, phy->power_count);
+ 
+-	phy_power_off(phy);
++	msm_dp_ctrl_link_phy_off(ctrl);
+ 
+ 	DRM_DEBUG_DP("After, phy=%p init_count=%d power_on=%d\n",
+ 		phy, phy->init_count, phy->power_count);
+@@ -2623,7 +2650,7 @@
+ 	dev_pm_opp_set_rate(ctrl->dev, 0);
+ 	msm_dp_ctrl_link_clk_disable(&ctrl->msm_dp_ctrl);
+ 
+-	phy_power_off(phy);
++	msm_dp_ctrl_link_phy_off(ctrl);
+ 	drm_dbg_dp(ctrl->drm_dev, "phy=%p init=%d power_on=%d\n",
+ 			phy, phy->init_count, phy->power_count);
+ }
