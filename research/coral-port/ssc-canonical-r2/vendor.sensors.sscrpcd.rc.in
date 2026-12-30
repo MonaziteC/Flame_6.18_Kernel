@@ -1,0 +1,57 @@
+# Replace the ONE old vendor.sensors stanza, only in the explicitly paired
+# experimental vendor. Leave original sensors.qti, vendor.lowi, MultiHAL,
+# CHRE, camera and all other services completely unchanged.
+# The worker/gate use the paired canonical platform-device soc path from
+# flame_slpi_contract.h; no alternate path or direct sysfs write from init.
+service vendor.sensors /vendor/bin/flame_sscrpcd sensorspd
+    class early_hal
+    user system
+    group system wakelock
+    capabilities BLOCK_SUSPEND
+    shutdown critical
+    disabled
+    oneshot
+
+service vendor.flame-slpi-start /vendor/bin/flame_slpi_start
+    class early_hal
+    user root
+    group root
+    capabilities
+    disabled
+    oneshot
+    timeout_period 18
+
+service vendor.flame-ssc-gate /vendor/bin/flame_ssc_gate
+    class early_hal
+    user system
+    group system
+    capabilities
+    disabled
+    oneshot
+    timeout_period 24
+
+service vendor.flame-ssc-wait /vendor/bin/flame_ssc_gate --wait
+    class early_hal
+    user system
+    group system
+    capabilities
+    disabled
+    oneshot
+    timeout_period 36
+
+# Preserve original late-baseline SLPI only if we have positive proof the
+# early worker definitely skipped, is stopped, and never attempted.
+# Worker itself rechecks every condition and sets attempt before one write.
+# No late listener start, no late sensor enumeration or HAL restart.
+service vendor.flame-slpi-late-baseline /vendor/bin/flame_slpi_start --late-baseline
+    class late_start
+    user root
+    group root
+    capabilities
+    disabled
+    oneshot
+    timeout_period 18
+
+on property:sys.boot_completed=1 && property:ro.boot.flame_sensor_registry=1 && property:ro.product.vendor.device=flame && property:vendor.flame.sensor.slpi_safe_skip=1 && property:vendor.flame.sensor.first_hal_released=1 && property:init.svc.vendor.flame-slpi-start=stopped
+    start vendor.flame-slpi-late-baseline
+

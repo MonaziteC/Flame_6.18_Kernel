@@ -73,7 +73,7 @@ function Gather([string]$Label,[string[]]$Arguments,[int]$Seconds=10,[string]$Fi
     $r=Invoke-ADB $Arguments $Seconds
     Write-Result $r $Filter
 }
-Add-Log 'Flame Camera + SSC read-only diagnostic; no image capture, no sensor registration/subscription, no service/DSP restart.'
+Add-Log 'Flame Camera + SSC read-only diagnostic v2; no image capture, no sensor registration/subscription, no service/DSP restart.'
 Add-Log ('Started: '+ (Get-Date -Format o)); Add-Log ('ADB target: '+$serial); Add-Log ('Root requested: '+$Root.IsPresent)
 $restoreNonRoot=$false
 try {
@@ -88,17 +88,31 @@ try {
         Gather 'Actual ADB UID after root request' @('shell','id -u') 6
     } elseif ($Root -and $identity.Stdout.Trim() -eq '0') { Add-Log 'ADB already root; preserve original root state.' }
     Gather 'Kernel / boot identity / SELinux' @('shell','uname -r; cat /proc/sys/kernel/random/boot_id; cat /proc/uptime; getenforce; id -u') 8
-    $props=@('ro.product.vendor.device','ro.build.version.release','sys.boot_completed','ro.boot.flame_sensor_registry','vendor.flame.sensor.registry_ready','vendor.flame.sensor.slpi_attempted','vendor.flame.sensor.slpi_boot_ok','vendor.flame.sensor.slpi_safe_skip','vendor.flame.sensor.ssc_ready','vendor.flame.sensor.listener_registered','vendor.flame.sensor.first_hal_released','vendor.flame.sensor.finish_stop_service','vendor.flame.sensor.ramdir','vendor.flame.sensor.mountdir')
+    $props=@('ro.product.vendor.device','ro.build.version.release','ro.boot.slot_suffix','ro.boot.slot','sys.boot_completed','ro.boot.flame_sensor_registry','vendor.flame.sensor.registry_ready','vendor.flame.sensor.slpi_attempted','vendor.flame.sensor.slpi_boot_ok','vendor.flame.sensor.slpi_safe_skip','vendor.flame.sensor.ssc_ready','vendor.flame.sensor.listener_registered','vendor.flame.sensor.first_hal_released','vendor.flame.sensor.finish_stop_service','vendor.flame.sensor.ramdir','vendor.flame.sensor.mountdir')
     $services=@('vendor.flame-sensor-guard','vendor.flame-sensor-seed','vendor.flame-slpi-start','vendor.flame-slpi-late-baseline','vendor.flame-ssc-gate','vendor.flame-ssc-wait','vendor.sensors','vendor.sensors.qti','vendor.sensors-hal-2-0-multihal','vendor.camera-provider-2-4','vendor.contexthub-default','vendor.chre','init-sensors-sh','sensorservice','cameraserver')
     $props+=@($services | ForEach-Object { 'init.svc.'+$_ })
     # Exact names only, labels distinguish empty/missing from a verified value.
-    $propertyCommand=($props | ForEach-Object { "echo [$_]; getprop $_" }) -join '; '
+    # Literal printf arguments avoid the Android shell expanding [property] as a glob.
+    $propertyCommand=($props | ForEach-Object { "printf '%s=' '$_'; getprop '$_'" }) -join '; '
+    Add-Log 'Property key= with an empty value means absent/unreadable from this shell, not readiness or zero.'
     Gather 'Boot gate properties / real service states' @('shell',$propertyCommand) 12
-    Gather 'Flame SLPI manual marker' @('shell','cat /sys/devices/platform/soc@0/5c00000.remoteproc/flame_slpi_manual_boot') 5
+    # Follow the public platform-bus symlink, not a guessed /soc or /soc@0 path.
+    Gather 'Flame SLPI canonical platform path / marker / labels' @('shell','d=/sys/bus/platform/devices/5c00000.remoteproc; printf "%s\n" "PLATFORM LINK"; ls -ldZ "$d"; readlink -f "$d"; printf "%s\n" "REMOTE PROC 0 LINK"; readlink -f /sys/class/remoteproc/remoteproc0; printf "%s\n" "MANUAL MARKER"; ls -lZ "$d/flame_slpi_manual_boot"; cat "$d/flame_slpi_manual_boot"; printf "%s\n" "SLPI NAME AND STATE LABELS"; ls -lZ "$d/remoteproc/remoteproc0/name" "$d/remoteproc/remoteproc0/state"') 7
     Gather 'Four remoteproc names / states' @('shell','for i in 0 1 2 3; do echo remoteproc$i; cat /sys/class/remoteproc/remoteproc$i/name /sys/class/remoteproc/remoteproc$i/state; done') 8
     Gather 'SDSP and camera buffer device labels / modes' @('shell','ls -ldZ /dev/fastrpc-sdsp /dev/fastrpc-sdsp-secure /dev/sdsprpc-smd /dev/dma_heap/system') 5
     Gather 'Registry metadata ONLY (no file contents)' @('shell','ls -ldZ /mnt/vendor/flame-persist-ro /mnt/vendor/persist/sensors /mnt/vendor/persist/sensors/registry /mnt/vendor/persist/sensors/registry/registry /mnt/vendor/persist/sensors/registry/sns_reg_version') 5
-    Gather 'Relevant mount identity' @('shell','cat /proc/self/mountinfo') 5 ' /mnt( |/vendor/(flame-persist-ro|persist/sensors)( |/))'
+    $mountRe=' (?:/vendor(?: |/)|/mnt(?: |/vendor/(?:flame-persist-ro|persist/sensors)(?: |/)))'
+    Gather 'Shell vendor and relevant registry mount identity' @('shell','cat /proc/self/mountinfo') 5 $mountRe
+    Gather 'PID 1 vendor and registry mount identity (permissions reported)' @('shell','cat /proc/1/mountinfo') 5 $mountRe
+    Gather 'Actual sensor / camera process argv and domain (matching rows only)' @('shell','ps -A -o LABEL,USER,PID,PPID,ARGS') 8 '(?i)flame_(?:sensor_seed|slpi_start|ssc_gate|sscrpcd)|/vendor/bin/(?:sscrpcd|sensors[.]qti|chre_daemon_msm|hw/android[.]hardware[.](?:sensors|camera|contexthub))|cameraserver|system_server|permission denied|bad -o|unknown option|invalid option' 
+    # Identity only: no contents of calibration, registry, proprietary libraries or camera images.
+    # A new kernel plus an old vendor is not a paired boot. Check unique payload files
+    # as well as exact modified policy/init files in the consumed live /vendor mount.
+    $vendorFiles=@('/vendor/bin/flame_sensor_seed','/vendor/bin/flame_slpi_start','/vendor/bin/flame_ssc_gate','/vendor/bin/flame_sscrpcd','/vendor/lib64/libflame_chre_sdsp.so','/vendor/etc/init/flame-sensor-seed.rc','/vendor/etc/init/vendor.sensors.sscrpcd.rc','/vendor/etc/init/init.flame618.rc','/vendor/etc/ueventd.rc','/vendor/etc/selinux/vendor_file_contexts','/vendor/etc/selinux/vendor_property_contexts','/vendor/etc/selinux/vendor_sepolicy.cil','/vendor/bin/hw/android.hardware.camera.provider@2.4-service_64','/vendor/lib64/hw/camera.msmnile.so','/vendor/etc/init/android.hardware.camera.provider@2.7-service-google.rc','/vendor/etc/vintf/manifest/android.hardware.camera.provider@2.7-service-google.xml','/vendor/lib64/libflame_mapper5.so','/vendor/lib64/libcamera.so','/vendor/lib64/libcamera/ipa/ipa_soft_simple.so','/vendor/lib64/libcamera/ipa/ipa_soft_simple.so.sign')
+    # Per-file result with explicit path, inode metadata and SHA; missing/denied stdout/stderr remain visible.
+    $vendorCommand=('for f in '+($vendorFiles -join ' ')+'; do printf "%s\n" "$f"; ls -ldZ "$f"; ls_rc=$?; sha256sum "$f"; sha_rc=$?; printf "LS_RC=%s SHA_RC=%s\n" "$ls_rc" "$sha_rc"; done')
+    Gather 'Current vendor unique camera / SSC files - identity and SHA256' @('shell',$vendorCommand) 22
+    Gather 'Current vendor policy - only SLPI genfs label rows' @('shell',"grep -E 'genfscon.*(5c00000[.]remoteproc|flame_slpi_manual_boot)' /vendor/etc/selinux/vendor_sepolicy.cil") 5
     Gather 'Camera media devices, no capture' @('shell','ls -ldZ /dev/media* /dev/video* /dev/v4l-subdev*; ls -l /sys/bus/i2c/drivers/imx363') 8
     Gather 'SensorService actual list / active connections / recent events' @('shell','dumpsys -t 10 sensorservice') 14
     Gather 'CameraService actual provider/device status' @('shell','dumpsys -t 10 media.camera') 14
@@ -106,6 +120,7 @@ try {
     Gather 'HIDL service list (relevant rows)' @('shell','lshal') 12 '(?i)sensors?|camera|context.?hub|chre|permission|denied|error|failed'
     Gather 'Binder service list (relevant rows)' @('shell','service list') 8 '(?i)sensors?|camera|context.?hub|chre|permission|denied|error|failed'
     Gather 'Exact boot gate / real listener tags' @('logcat','-b','main','-b','system','-d','-v','threadtime','-s','FlameSlpiStart:V','FlameSscReady:V','FlameSensors:V','FlameSensorListener:V','*:S') 10
+    Gather 'Init parser / service startup evidence (only camera/SSC relevant lines)' @('logcat','-b','main','-b','system','-d','-v','threadtime','-s','init:V','*:S') 10 '(?i)flame[_-](?:sensor|slpi|ssc)|vendor[.]sensors|camera-provider|flame618[.]rc|vendor[.]sensors[.]sscrpcd[.]rc|vendor_flame_(?:sensor|slpi|ssc)'
     $relevant='(?i)flame[-_ ]?sensor|FlameSlpiStart|FlameSscReady|FlameSensorListener|sensor_factory|sensors.*(?:ssc|registry|hal|factory|qmi)|ssc_connection|sns_registry|(?:SensorService|SensorDevice|CameraService|CameraProvider|libcamera|IMX363|camss|CHRE|ContextHub)|avc:.*(?:sensor|camera|fastrpc|qrtr|flame|chre|video_device|dmabuf)|(?:vendor\.sensors|vendor\.flame-ssc|vendor\.flame-slpi|vendor\.flame-sensor)|Permission denied'
     Gather 'Relevant recent Android logs / AVC' @('logcat','-b','all','-d','-t','4000','-v','threadtime') 12 $relevant
     $kernelRe='(?i)remoteproc|\bslpi\b|fastrpc|\bsdsp\b|\bqrtr\b|sensor|flame.sensor|camss|imx363|v4l2|camera|iommu.*fault|smmu.*fault|avc:.*(?:sensor|camera|fastrpc|qrtr|flame|chre|video_device|dmabuf)|panic|watchdog|permission denied'

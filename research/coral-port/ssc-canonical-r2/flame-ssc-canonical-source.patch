@@ -1,0 +1,290 @@
+diff --git a/research/coral-port/ssc-early/README.md b/research/coral-port/ssc-early/README.md
+--- a/research/coral-port/ssc-early/README.md
++++ b/research/coral-port/ssc-early/README.md
+@@ -36,7 +36,7 @@
+ 3dd93d5f... must have effective qcom_q6v5_pas.flame_slpi_manual_boot=1
+ and the matching Flame compatible/model and physical SLPI node, excluding
+ XL and other DSPs. It provides the actual effective read-only attribute
+-/sys/devices/platform/soc@0/5c00000.remoteproc/flame_slpi_manual_boot = 1.
++/sys/devices/platform/soc/5c00000.remoteproc/flame_slpi_manual_boot = 1.
+ This is not just a guessed device-tree identity. The paired RAM boot also
+ must explicitly supply androidboot.flame_sensor_registry=1. Use a separate
+ experimental vendor, not this pairing on an ordinary kernel or baseline
+@@ -173,11 +173,30 @@
+ The gate never writes sysfs or opens the SDSP device, the worker never
+ uses QRTR/DMA/FastRPC or raw persist data, listener uses only the existing
+ sensors identity and narrow ordinary-sensor SDSP permissions. There are
+-only exact new kernel sysfs name/state/marker leaf labels at derived
+-soc@0 path; real captured rproc0/slpi identity is confirmed, but the
+-physical canonical symlink target is still not read on this phone.
+-No broad path/alternate index/device alias. If the actual path differs,
+-stop rather than guessing. New vendor internal exact typed properties
++only exact kernel sysfs name/state/marker leaf labels under the actual
++Flame platform device bus name `soc`. ACK drivers/of/platform.c:132-135
++explicitly sets bus_id="soc" for google,floral-sm8150; compiled platform.o
++and real IMX363 platform symlink corroborate it, and the user's real
++root observation on /sys/bus/platform/devices/5c00000.remoteproc showed
++the paired manual marker = 1. DT node soc@0 is not the Linux device path.
++The first combined test mounted the old vendor (/lp.block, slot _b),
++not the combined candidate, so it did not test this sensor chain.
++The previous candidate's derived soc@0 worker/gate path was nevertheless
++wrong and would have failed closed. Before appending SSC fragments to an
++independently verified current vendor base, run
++`python3 retarget-flame-slpi-genfs.py <vendor-strict-base.cil>` (stdin;
++stdout is candidate source, never edit input). This requires that both
++existing canonical name/state genfscon rows are exactly the stock
++sysfs_ssr labels and the old direct reader and dontaudit contracts match.
++It replaces only their label token; no other genfs entries change.
++The separate marker has exactly one new genfscon in early-gate.cil.
++SSC leaf permissions retain the 17 old SSR readers' precise 8 perms,
++the audio verifier's 3 old read perms, and inherited trusted platform
++permissions; marker never receives these extra explicit reader grants.
++A new actual vendor with a different policy needs new independent AV
++and strict review before packaging. No broad path/alternate index/device
++alias. If the actual path differs, stop rather than guessing.
++New vendor internal exact typed properties
+ have explicit actor setters/minimal readers; no system policy modified.
+ 
+ Removing explicit vendor_init write from old gate policy is necessary,
+diff --git a/research/coral-port/ssc-early/flame_slpi_contract.h b/research/coral-port/ssc-early/flame_slpi_contract.h
+--- a/research/coral-port/ssc-early/flame_slpi_contract.h
++++ b/research/coral-port/ssc-early/flame_slpi_contract.h
+@@ -16,7 +16,9 @@
+ #ifdef __ANDROID__
+ #include <sys/system_properties.h>
+ #endif
+-#define SLPI_BASE "devices/platform/soc@0/5c00000.remoteproc/"
++/* ACK Flame platform.c pins the root SoC bus device name to "soc".
++ * DT node soc@0 is NOT the kernel device path. Never try alternates. */
++#define SLPI_BASE "devices/platform/soc/5c00000.remoteproc/"
+ #define SLPI_RPROC SLPI_BASE "remoteproc/remoteproc0/"
+ #define SLPI_MANUAL SLPI_BASE "flame_slpi_manual_boot"
+ #define SLPI_NAME SLPI_RPROC "name"
+diff --git a/research/coral-port/ssc-early/ssc-gate-early-base.cil b/research/coral-port/ssc-early/ssc-gate-early-base.cil
+--- a/research/coral-port/ssc-early/ssc-gate-early-base.cil
++++ b/research/coral-port/ssc-early/ssc-gate-early-base.cil
+@@ -26,10 +26,21 @@
+ (roletype object_r vendor_flame_slpi_gate_state)
+ (typeattributeset fs_type (vendor_flame_slpi_gate_name vendor_flame_slpi_gate_state))
+ (typeattributeset sysfs_type (vendor_flame_slpi_gate_name vendor_flame_slpi_gate_state))
+-; ACK soc@0 from dt node fullname and remoteproc class glue path. Hardware
+-; logs identify index0/slpi. The old /soc sysfs_ssr entries remain unchanged.
+-(genfscon sysfs "/devices/platform/soc@0/5c00000.remoteproc/remoteproc/remoteproc0/name" (u object_r vendor_flame_slpi_gate_name ((s0) (s0))))
+-(genfscon sysfs "/devices/platform/soc@0/5c00000.remoteproc/remoteproc/remoteproc0/state" (u object_r vendor_flame_slpi_gate_state ((s0) (s0))))
++; Actual Flame SoC bus device is soc, not DT node soc@0. The old F15d
++; vendor already labels these exact two physical leaves sysfs_ssr. The
++; retarget-flame-slpi-genfs.py source-only premerge step REPLACES those
++; two original genfscon rows in-place and refuses any alternate/duplicate.
++; The exact same old reader AV is retained only on those two leaves.
++(typeattribute vendor_flame_slpi_gate_leaves)
++(typeattributeset vendor_flame_slpi_gate_leaves (vendor_flame_slpi_gate_name vendor_flame_slpi_gate_state))
++(typeattribute vendor_flame_existing_ssr_readers)
++(typeattributeset vendor_flame_existing_ssr_readers (cnd hal_gnss_qti hal_imsrtp hal_rcsservice hal_sensors_default ims location netmgrd obdm_app_202604 port-bridge qtidataservices_app sensors ssr_detector_app vendor_per_mgr vendor_ssr_setup vendor_subsystem_ramdump wcnss_service))
++(allow vendor_flame_existing_ssr_readers vendor_flame_slpi_gate_leaves (file (ioctl read getattr lock map open watch watch_reads)))
++(allow vendor_flame_audio_verify vendor_flame_slpi_gate_leaves (file (getattr read open)))
++; Preserve exact old dontaudits only on the two retargeted leaves.
++(dontaudit citadel_provision vendor_flame_slpi_gate_leaves (file (ioctl read getattr lock map open watch watch_reads)))
++(dontaudit hal_camera_default vendor_flame_slpi_gate_leaves (file (ioctl read getattr lock map open watch watch_reads)))
++(dontaudit thermal-engine vendor_flame_slpi_gate_leaves (file (read)))
+ (allow vendor_flame_ssc_gate vendor_flame_slpi_gate_name (file (getattr read open)))
+ (allow vendor_flame_ssc_gate vendor_flame_slpi_gate_state (file (getattr read open)))
+ ; In paired early experiment original boot_completed SLPI row is removed.
+diff --git a/research/coral-port/ssc-early/early-gate.cil b/research/coral-port/ssc-early/early-gate.cil
+--- a/research/coral-port/ssc-early/early-gate.cil
++++ b/research/coral-port/ssc-early/early-gate.cil
+@@ -18,7 +18,7 @@
+ (roletype object_r vendor_flame_slpi_manual_marker)
+ (typeattributeset fs_type (vendor_flame_slpi_manual_marker))
+ (typeattributeset sysfs_type (vendor_flame_slpi_manual_marker))
+-(genfscon sysfs "/devices/platform/soc@0/5c00000.remoteproc/flame_slpi_manual_boot" (u object_r vendor_flame_slpi_manual_marker ((s0) (s0))))
++(genfscon sysfs "/devices/platform/soc/5c00000.remoteproc/flame_slpi_manual_boot" (u object_r vendor_flame_slpi_manual_marker ((s0) (s0))))
+ (allow vendor_flame_ssc_gate vendor_flame_slpi_manual_marker (file (getattr open read)))
+ (allow vendor_flame_slpi_start vendor_flame_slpi_manual_marker (file (getattr open read)))
+ (allow vendor_flame_slpi_start vendor_flame_slpi_gate_name (file (getattr open read)))
+diff --git a/research/coral-port/ssc-early/early-negative.cil b/research/coral-port/ssc-early/early-negative.cil
+--- a/research/coral-port/ssc-early/early-negative.cil
++++ b/research/coral-port/ssc-early/early-negative.cil
+@@ -29,6 +29,13 @@
+ (neverallow vendor_flame_nonrelease vendor_flame_first_hal_prop (property_service (set)))
+ 
+ 
++; Preserve pre-existing read-only SSR and audio verification access to the
++; two retyped physical leaves, but never add a write/append for these readers.
++(neverallow vendor_flame_existing_ssr_readers vendor_flame_slpi_gate_leaves (file (write append setattr create unlink rename)))
++(neverallow vendor_flame_audio_verify vendor_flame_slpi_gate_leaves (file (write append setattr create unlink rename)))
++; The old SSR reader AV is not granted on our new marker.
++(neverallow vendor_flame_existing_ssr_readers vendor_flame_slpi_manual_marker (file (read open write append)))
++(neverallow vendor_flame_audio_verify vendor_flame_slpi_manual_marker (file (read open write append)))
+ ; Platform grants vendor_init and ueventd inherited write to sysfs_type.
+ ; Do not remove sysfs_type or modify platform to disguise this. The paired RC
+ ; has only the single new worker write, and no added explicit vendor_init grant.
+diff --git a/research/coral-port/ssc-early/sensor-seed-early.rc.in b/research/coral-port/ssc-early/sensor-seed-early.rc.in
+--- a/research/coral-port/ssc-early/sensor-seed-early.rc.in
++++ b/research/coral-port/ssc-early/sensor-seed-early.rc.in
+@@ -17,6 +17,8 @@
+ # All early startup commands stay in one action before zygote/HAL/core. At
+ # post-fs-data Android has already run late-fs/normal early_hal and mounted
+ # userdata; seed publication was proven in the earlier post-fs action.
++# Worker/gate verify the fixed canonical /sys/devices/platform/soc/
++# 5c00000.remoteproc leaf contract, never a guessed DT soc@0 path.
+ on post-fs-data && property:ro.boot.flame_sensor_registry=1 && property:ro.product.vendor.device=flame
+     setprop vendor.flame.sensor.first_hal_released 0
+     start vendor.flame-slpi-start
+diff --git a/research/coral-port/ssc-early/vendor.sensors.sscrpcd.rc.in b/research/coral-port/ssc-early/vendor.sensors.sscrpcd.rc.in
+--- a/research/coral-port/ssc-early/vendor.sensors.sscrpcd.rc.in
++++ b/research/coral-port/ssc-early/vendor.sensors.sscrpcd.rc.in
+@@ -1,6 +1,8 @@
+ # Replace the ONE old vendor.sensors stanza, only in the explicitly paired
+ # experimental vendor. Leave original sensors.qti, vendor.lowi, MultiHAL,
+ # CHRE, camera and all other services completely unchanged.
++# The worker/gate use the paired canonical platform-device soc path from
++# flame_slpi_contract.h; no alternate path or direct sysfs write from init.
+ service vendor.sensors /vendor/bin/flame_sscrpcd sensorspd
+     class early_hal
+     user system
+diff --git a/research/coral-port/ssc-early/test_early_rc.py b/research/coral-port/ssc-early/test_early_rc.py
+--- a/research/coral-port/ssc-early/test_early_rc.py
++++ b/research/coral-port/ssc-early/test_early_rc.py
+@@ -18,4 +18,16 @@
+ assert not any(x in rc+seed for x in ('restart vendor.sensors','restart vendor.sensors-hal','stop vendor.sensors-hal','write /sys/class/remoteproc','property:init.svc.ueventd'))
+ assert [l for l in late.splitlines() if l.startswith('-') and not l.startswith('---')]==['-    write /sys/class/remoteproc/remoteproc0/state start']
+ assert worker.count('write(fd,"start\\n",6)')==1 and 'SAFE_SKIP_PROP' in worker
+-print('PASS early exact action order; only single fixed worker write; safe-skip-only late; failure stops only new listener; no HAL restart')
++from importlib.machinery import SourceFileLoader
++spec=SourceFileLoader("retarget",str(p/"retarget-flame-slpi-genfs.py")).load_module()
++h=(p/"flame_slpi_contract.h").read_text()
++assert '#define SLPI_BASE "devices/platform/soc/5c00000.remoteproc/"' in h
++assert '#define SLPI_RPROC SLPI_BASE "remoteproc/remoteproc0/"' in h
++assert 'soc@0/5c00000.remoteproc/' not in h
++for n in ("flame_slpi_start.c","flame_ssc_gate.c"):
++    assert '#include "flame_slpi_contract.h"' in (p/n).read_text()
++for t in ("ssc-gate-early-base.cil","early-gate.cil"):
++    assert '/soc@0/5c00000.remoteproc/' not in (p/t).read_text()
++assert spec.MARKER in (p/"early-gate.cil").read_text()
++assert not any(x in seed+rc for x in ('/soc@0/5c00000.remoteproc/','write /sys/devices/platform/soc/5c00000.remoteproc/'))
++print('PASS early exact action order; canonical platform soc; only single fixed worker write; safe-skip-only late; failure stops only new listener; no HAL restart')
+diff --git a/research/coral-port/ssc-early/verify.sh b/research/coral-port/ssc-early/verify.sh
+--- a/research/coral-port/ssc-early/verify.sh
++++ b/research/coral-port/ssc-early/verify.sh
+@@ -10,6 +10,7 @@
+ cc -std=c11 -Wall -Wextra -Werror -O2 test_early.c -o "$d/early-fixtures"
+ "$d/early-fixtures"
+ python3 test_early_rc.py
++python3 test_retarget_genfs.py
+ for name in flame_slpi_start flame_ssc_gate; do
+  "$NDK_CC" -std=c11 -Wall -Wextra -Werror -O2 -fPIE -pie -Wl,-z,relro,-z,now "$name.c" -llog -o "$d/$name"
+  readelf -h "$d/$name" | grep 'Machine:.*AArch64'
+diff --git a/research/coral-port/ssc-early/retarget-flame-slpi-genfs.py b/research/coral-port/ssc-early/retarget-flame-slpi-genfs.py
+new file mode 100644
+--- /dev/null
++++ b/research/coral-port/ssc-early/retarget-flame-slpi-genfs.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++"""Source-only exact F15d-compatible premerge adjustment, no policy loading.
++Reads a privately audited vendor CIL from stdin, emits derived CIL to stdout.
++Requires independent final strict AV/parity verification against selected vendor.
++"""
++import re
++import sys
++
++BASE='/devices/platform/soc/5c00000.remoteproc/'
++RPROC=BASE+'remoteproc/remoteproc0/'
++MARKER=BASE+'flame_slpi_manual_boot'
++LEAVES={RPROC+'name':'vendor_flame_slpi_gate_name',
++        RPROC+'state':'vendor_flame_slpi_gate_state'}
++LEGACY_READERS=frozenset('cnd hal_gnss_qti hal_imsrtp hal_rcsservice hal_sensors_default ims location netmgrd obdm_app_202604 port-bridge qtidataservices_app sensors ssr_detector_app vendor_per_mgr vendor_ssr_setup vendor_subsystem_ramdump wcnss_service'.split())
++LEGACY_PERMS=frozenset('ioctl read getattr lock map open watch watch_reads'.split())
++OLD_ALLOW={d:LEGACY_PERMS for d in LEGACY_READERS}
++OLD_ALLOW.update(vendor_init_202604=frozenset('getattr open read write'.split()),vendor_flame_audio_verify=frozenset('getattr read open'.split()))
++OLD_DONTAUDIT={'citadel_provision':LEGACY_PERMS,'hal_camera_default':LEGACY_PERMS,'thermal-engine':frozenset(('read',))}
++def line(path,kind):
++    return f'(genfscon sysfs "{path}" (u object_r {kind} ((s0) (s0))))'
++def require(ok,reason):
++    if not ok: raise ValueError(reason)
++def actual_direct(data,verb):
++    ans={}
++    for d,p in re.findall(r'^\('+verb+r' (\S+) sysfs_ssr \(file \(([^()]*)\)\)\)$',data,re.M):
++        require(d not in ans,'duplicate old direct '+verb+' '+d)
++        ans[d]=frozenset(p.split())
++    return ans
++def retarget(data):
++    require(actual_direct(data,'allow')==OLD_ALLOW,'old SSR direct file allow contract changed; review actual vendor first')
++    require(actual_direct(data,'dontaudit')==OLD_DONTAUDIT,'old SSR file dontaudit contract changed; review actual vendor first')
++    # Detect any existing wrong alias or overlapping new marker before append.
++    require('/devices/platform/soc@0/5c00000.remoteproc/remoteproc/remoteproc0/name"' not in data and
++            '/devices/platform/soc@0/5c00000.remoteproc/remoteproc/remoteproc0/state"' not in data and
++            '/devices/platform/soc@0/5c00000.remoteproc/flame_slpi_manual_boot"' not in data,
++            'wrong candidate alias present; select original checked base')
++    require('"' + MARKER + '"' not in data,'unexpected existing marker label')
++    require(not re.search(r'^\(type vendor_flame_slpi_(?:gate_(?:name|state)|manual_marker)\)',data,re.M),
++            'base already has early types; select original checked base')
++    result=data
++    for path,kind in LEAVES.items():
++        old=line(path,'sysfs_ssr')
++        require(data.count(old)==1 and data.count('"'+path+'"')==1,
++                'missing/duplicate/nonstock exact leaf '+path)
++        result=result.replace(old,line(path,kind),1)
++    require(result!=data,'no change')
++    # Reversing the two exact substitutions recovers every original character.
++    rollback=result
++    for path,kind in LEAVES.items():
++        new=line(path,kind)
++        require(rollback.count(new)==1,'bad transformed leaf '+path)
++        rollback=rollback.replace(new,line(path,'sysfs_ssr'),1)
++    require(rollback==data,'unexpected non-leaf change')
++    return result
++if __name__=='__main__':
++    # Keep exact original newline/byte boundaries, not a normalized text read.
++    try:
++        raw=sys.stdin.buffer.read().decode('utf-8')
++        sys.stdout.buffer.write(retarget(raw).encode('utf-8'))
++    except (UnicodeDecodeError,ValueError) as e:
++        print('STOP: '+str(e),file=sys.stderr)
++        sys.exit(1)
+diff --git a/research/coral-port/ssc-early/test_retarget_genfs.py b/research/coral-port/ssc-early/test_retarget_genfs.py
+new file mode 100644
+--- /dev/null
++++ b/research/coral-port/ssc-early/test_retarget_genfs.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++"""Synthetic negative fixtures, no image access or device operation."""
++from importlib.machinery import SourceFileLoader
++from pathlib import Path
++p=Path(__file__).resolve().parent
++r=SourceFileLoader('retarget',str(p/'retarget-flame-slpi-genfs.py')).load_module()
++def test(ok,msg):
++    assert ok,msg
++    print('PASS',msg)
++def rule(d,verb,perms):
++    return '(%s %s sysfs_ssr (file (%s)))' % (verb,d,' '.join(sorted(perms)))
++rows=[r.line(path,'sysfs_ssr') for path in r.LEAVES]
++other=r.line('/devices/platform/soc/8300000.remoteproc/remoteproc','sysfs_ssr')
++unrelated=r.line('/devices/platform/soc@0/gpu-other','sysfs_ssr')
++base='\n'.join(rows+[other,unrelated]+[rule(d,'allow',ps) for d,ps in r.OLD_ALLOW.items()]+[rule(d,'dontaudit',ps) for d,ps in r.OLD_DONTAUDIT.items()])+'\n'
++out=r.retarget(base)
++test(out.count(other)==1 and out.count(unrelated)==1,'unrelated DSP and other SoC paths unchanged')
++test(sum(out.count(r.line(path,label)) for path,label in r.LEAVES.items())==2,'exact canonical genfs label replacement')
++test(len(out.splitlines())==len(base.splitlines()),'no new/removed base rows')
++def reject(data,reason):
++    try:r.retarget(data)
++    except ValueError: test(True,reason);return
++    raise AssertionError(reason+' unexpectedly allowed')
++reject(base.replace(rows[0]+'\n',''), 'missing leaf rejected')
++reject(base+rows[0]+'\n', 'duplicate leaf rejected')
++reject(base.replace(rows[1],rows[1].replace('sysfs_ssr','generic_type')), 'wrong old leaf label rejected')
++reject(base+rows[0].replace('/soc/','/soc@0/')+'\n', 'wrong soc@0 candidate rejected')
++reject(base+r.line(r.MARKER,'sysfs_ssr')+'\n', 'preexisting marker rejected')
++reject(out, 'double application rejected')
++reject(base+'(allow unknown_domain sysfs_ssr (file (read open)))\n', 'changed old reader access requires re-audit')
++reject(base+'(dontaudit unknown_domain sysfs_ssr (file (read)))\n', 'changed old dontaudit requires re-audit')
++reject(base.replace('vendor_flame_audio_verify sysfs_ssr (file (getattr open read))','vendor_flame_audio_verify sysfs_ssr (file (getattr open read write))'), 'unexpected verifier write rejected')
++ssc=(p/'ssc-gate-early-base.cil').read_text()
++gate=(p/'early-gate.cil').read_text()
++neg=(p/'early-negative.cil').read_text()
++test(not any(path in ssc for path in r.LEAVES),'no duplicate leaf declarations in appended fragment')
++test(gate.count(r.line(r.MARKER,'vendor_flame_slpi_manual_marker'))==1,'one canonical independent marker')
++test(''.join((ssc,gate)).count('/devices/platform/soc@0/5c00000.remoteproc/')==0,'no wrong sysfs alias')
++test('(allow vendor_flame_existing_ssr_readers vendor_flame_slpi_gate_leaves (file (ioctl read getattr lock map open watch watch_reads)))' in ssc,'existing reader AV only two real leaves')
++test('(allow vendor_flame_audio_verify vendor_flame_slpi_gate_leaves (file (getattr read open)))' in ssc,'audio verifier preserved exactly')
++test('(neverallow vendor_flame_existing_ssr_readers vendor_flame_slpi_manual_marker' in neg and '(neverallow vendor_flame_audio_verify vendor_flame_slpi_manual_marker' in neg,'marker specialized readers not inherited by copied grants')
++print('Source-only canonical replacement fixtures PASS')

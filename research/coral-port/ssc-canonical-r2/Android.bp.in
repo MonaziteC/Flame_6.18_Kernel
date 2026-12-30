@@ -1,0 +1,19 @@
+// Inactive paired source recipe; no automatic product or service inclusion.
+cc_defaults {
+    name: "flame_ssc_early_defaults",
+    vendor: true,
+    shared_libs: ["liblog"],
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+    compile_multilib: "64",
+}
+cc_binary {
+    name: "flame_slpi_start",
+    defaults: ["flame_ssc_early_defaults"],
+    srcs: ["flame_slpi_start.c"],
+}
+cc_binary {
+    name: "flame_ssc_gate",
+    defaults: ["flame_ssc_early_defaults"],
+    srcs: ["flame_ssc_gate.c"],
+}
+

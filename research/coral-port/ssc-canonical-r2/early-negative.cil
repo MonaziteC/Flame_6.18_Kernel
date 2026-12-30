@@ -1,0 +1,44 @@
+; Strict offline negative assertions.
+(neverallow vendor_flame_slpi_start sysfs_202604 (file (open read write append)))
+(neverallow vendor_flame_slpi_start sysfs_ssr (file (open read write append)))
+(neverallow vendor_flame_slpi_start vendor_flame_slpi_manual_marker (file (write append setattr)))
+(neverallow vendor_flame_slpi_start vendor_flame_slpi_gate_name (file (write append setattr)))
+(neverallow vendor_flame_slpi_start selinuxfs_202604 (file (write append setattr)))
+(neverallow vendor_flame_slpi_start self (qipcrtr_socket (create bind read write ioctl connect)))
+(neverallow vendor_flame_slpi_start vendor_flame_sdsp_rpc_device (chr_file (open read write ioctl map)))
+(neverallow vendor_flame_slpi_start dmabuf_system_heap_device_202604 (chr_file (open read write ioctl map)))
+(neverallow vendor_flame_slpi_start persist_block_device (blk_file (open read write ioctl map)))
+(neverallow vendor_flame_slpi_start vendor_flame_sensor_gate_prop (property_service (set)))
+(neverallow vendor_flame_slpi_start vendor_flame_ssc_ready_prop (property_service (set)))
+(neverallow vendor_flame_slpi_start vendor_flame_listener_reg_prop (property_service (set)))
+(neverallow vendor_flame_ssc_gate vendor_flame_slpi_worker_prop (property_service (set)))
+(neverallow sensors vendor_flame_slpi_worker_prop (property_service (set)))
+(neverallow sensors vendor_flame_ssc_ready_prop (property_service (set)))
+(neverallow sensors vendor_flame_first_hal_prop (property_service (set)))
+(neverallow vendor_flame_ssc_gate vendor_flame_listener_reg_prop (property_service (set)))
+(neverallow vendor_flame_ssc_gate vendor_flame_first_hal_prop (property_service (set)))
+; Assert exact domain-ownership excluding trusted platform init.
+(typeattribute vendor_flame_nonworker)
+(typeattributeset vendor_flame_nonworker (and domain (not (vendor_flame_slpi_start init_202604))))
+(neverallow vendor_flame_nonworker vendor_flame_slpi_worker_prop (property_service (set)))
+(typeattribute vendor_flame_nonlistener)
+(typeattributeset vendor_flame_nonlistener (and domain (not (sensors init_202604))))
+(neverallow vendor_flame_nonlistener vendor_flame_listener_reg_prop (property_service (set)))
+(typeattribute vendor_flame_nonrelease)
+(typeattributeset vendor_flame_nonrelease (and domain (not (vendor_init_202604 init_202604))))
+(neverallow vendor_flame_nonrelease vendor_flame_first_hal_prop (property_service (set)))
+
+
+; Preserve pre-existing read-only SSR and audio verification access to the
+; two retyped physical leaves, but never add a write/append for these readers.
+(neverallow vendor_flame_existing_ssr_readers vendor_flame_slpi_gate_leaves (file (write append setattr create unlink rename)))
+(neverallow vendor_flame_audio_verify vendor_flame_slpi_gate_leaves (file (write append setattr create unlink rename)))
+; The old SSR reader AV is not granted on our new marker.
+(neverallow vendor_flame_existing_ssr_readers vendor_flame_slpi_manual_marker (file (read open write append)))
+(neverallow vendor_flame_audio_verify vendor_flame_slpi_manual_marker (file (read open write append)))
+; Platform grants vendor_init and ueventd inherited write to sysfs_type.
+; Do not remove sysfs_type or modify platform to disguise this. The paired RC
+; has only the single new worker write, and no added explicit vendor_init grant.
+(typeattribute vendor_flame_unrelated_state_writers)
+(typeattributeset vendor_flame_unrelated_state_writers (and domain (not (vendor_flame_slpi_start vendor_init_202604 ueventd_202604))))
+(neverallow vendor_flame_unrelated_state_writers vendor_flame_slpi_gate_state (file (write append)))
