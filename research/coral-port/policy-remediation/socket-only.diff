@@ -1,0 +1,23 @@
+--- graphics-audit-only.cil
++++ graphics-socket-audit-only.cil
+@@ -13207,7 +13207,7 @@
+ (allow qtidataservices_app self (socket (read write create getattr setattr lock append map bind connect getopt setopt shutdown)))
+ (allow rfs_access self (socket (read write create getattr setattr lock append map bind connect getopt setopt shutdown)))
+ (allow rild self (socket (read write create getattr setopt)))
+-(allow rmt_storage self (socket (ioctl read write create getattr setattr lock append map bind connect getopt setopt shutdown)))
++(allow rmt_storage self (socket (read write create getattr setattr lock append map bind connect getopt setopt shutdown)))
+ (allow sensors self (socket (create)))
+ (allow thermal-engine self (socket (ioctl read write create getattr setattr lock append map bind connect getopt setopt shutdown)))
+ (allow time_daemon self (socket (read write create getattr setattr lock append map bind connect getopt setopt shutdown)))
+@@ -13291,8 +13291,10 @@
+ (allow rmt_storage block_device_202604 (lnk_file (read getattr)))
+ 
+ ;; flame-6.18 v23: AIDL Linux HCI_CHANNEL_USER Bluetooth HAL
+-(allow hal_bluetooth_default self (socket (read write create bind ioctl)))
++(allow hal_bluetooth_default self (socket (read write create bind)))
+ (allow hal_bluetooth_default self (bluetooth_socket (ioctl getopt setopt shutdown)))
++; Actual AArch64 HAL’s sole ioctl is HCIDEVDOWN, command 0x400448ca.
++(allowx hal_bluetooth_default self (ioctl bluetooth_socket (0x48ca)))
+ (allow hal_bluetooth_default self (capability (net_admin)))
+ (allow rmt_storage self (capability (net_admin)))
+ (allow vendor_pd_mapper self (capability (net_admin net_bind_service)))

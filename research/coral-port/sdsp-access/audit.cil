@@ -1,0 +1,7 @@
+; Additional independent assertions so a successful policy compile cannot
+; hide open permission granted to all domains by another type attribute.
+(typeattribute vendor_flame_sdsp_all_other_domains)
+(typeattributeset vendor_flame_sdsp_all_other_domains (and (domain) (not (vendor_flame_sdsp_rpc_clients))))
+(neverallow vendor_flame_sdsp_all_other_domains vendor_flame_sdsp_rpc_device (chr_file (read open ioctl map write)))
+(neverallow vendor_flame_sdsp_rpc_clients vendor_flame_sdsp_rpc_device (chr_file (write append create map setattr relabelfrom relabelto)))
+(neverallowx vendor_flame_sdsp_rpc_clients vendor_flame_sdsp_rpc_device (ioctl chr_file (not (0x5203 0x5208 0x520a 0x520b 0x520d))))

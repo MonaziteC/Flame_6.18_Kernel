@@ -1,0 +1,44 @@
+SOURCE HASHES
+cab2196b55487cfc27a1cbf0f83eb420194d280bb44cc6c88a1311ff154844d1  libcamera-v0.5.2.tar.gz
+fa240dbf262be053f3898006d502d514936c818e422afdcf33921c63bed9bf2e  libyaml-0.2.5.tar.gz
+ba4252dc80ae2b0597e87890bd736bf9ea568b12ddbe7c71c22e43350689aa27  0001-libcamera-v0.5.2-imx363-properties.patch
+f79d97f0e41849f0c2d5665d70f27c162baa62fdaeafc921423151551785995b  0002-libcamera-v0.5.2-bionic-thread-affinity.patch
+f6549b81fc8d8e93672bd809d88e31443292c8e00b29b72609f0a65e26987dc8  0003-libcamera-v0.5.2-softisp-nv12-experimental.patch
+ANDROID CORE REBUILD
+ninja: Entering directory `build-android-core'
+[1/10] Generating src/libcamera/version.cpp with a custom command
+[2/9] Compiling C++ object src/libcamera/libcamera.so.p/software_isp_debayer_cpu.cpp.o
+[3/9] Compiling C++ object src/libcamera/libcamera.so.p/pipeline_simple_simple.cpp.o
+[4/9] Linking target src/libcamera/libcamera.so
+[5/9] Generating symbol file src/libcamera/libcamera.so.p/libcamera.so.symbols
+[6/9] Linking target src/libcamera/proxy/worker/soft_ipa_proxy
+[7/9] Linking target src/apps/ipa-verify/ipa_verify
+[8/9] Linking target src/ipa/simple/ipa_soft_simple.so
+[9/9] Generating src/ipa/simple/ipa_soft_simple.so.sign with a custom command
+PRODUCTION HELPER REGRESSION
+PASS actual libcamera IMX363 gain code 0..480, 1..16x, black level, 5 menu mappings; max inverse rounding error 1 (delay constants tested, actual hardware delay not measured)
+BGR-NV12 UNIT
+PASS BT.601 full/limited, channel order, 2x2 chroma, padded rows, rejection without writes
+MINIGBM LAYOUT UNIT
+PASS imported-handle/mapper metadata equality, true padded strides, plane fd/extent, protected/modifier/alias/rejection
+AArch64 build proof
+e12ff4cb3a9b6223f02c26731c050180e5eb2f0aa3e9806c76c62a00469d48d4  build-android-core/src/libcamera/libcamera.so
+  Type:                              DYN (Shared object file)
+  Machine:                           AArch64
+9c8fd2e7f1a09cbd6c763bd889a59f0e96cd508edc2cc13537b2b1fe99eeb86b  build-android-core/src/libcamera/base/libcamera-base.so
+  Type:                              DYN (Shared object file)
+  Machine:                           AArch64
+d8046e027041d6b8c9f27a81253610595809ced30d0f499738e85c1c9432b002  build-android-core/src/ipa/simple/ipa_soft_simple.so
+  Type:                              DYN (Shared object file)
+  Machine:                           AArch64
+4fdfc4d3356b02bb3558e83362a9cbfe66af492fcd9e61330cf2914055727a47  build-android-core/src/libcamera/proxy/worker/soft_ipa_proxy
+  Type:                              DYN (Shared object file)
+  Machine:                           AArch64
+8bbed749cce2e3c26f203330026725d30fbda1f74b24df6a84cb01cacb98fd7a  flame_bgr_nv12.arm64.o
+  Type:                              REL (Relocatable file)
+  Machine:                           AArch64
+e604e7882b42d099f184a26750110f1ede76b04c6af4632d1437b57a94f6db32  flame_cros_layout.arm64.o
+  Type:                              REL (Relocatable file)
+  Machine:                           AArch64
+NOTE no Camera3 module/provider built; no on-device probe. No camera frame claimed.
+EXACT TAG THREE PATCH REPLAY PASS

@@ -19,3 +19,15 @@ cc_prebuilt_library_shared {
     strip: { none: true, },
     check_elf_files: true,
 }
+// Reproducibly built only from the included wrapper and pinned upstream
+// listener stub. Do not list this in a normal production product.
+cc_prebuilt_binary {
+    name: "flame_sscrpcd",
+    vendor: true,
+    compile_multilib: "64",
+    arch: { arm64: { srcs: ["flame_sscrpcd"], }, },
+    shared_libs: ["libflame_chre_sdsp", "liblog"],
+    system_shared_libs: ["libc", "libdl"],
+    strip: { none: true, },
+    check_elf_files: true,
+}

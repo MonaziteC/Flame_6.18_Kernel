@@ -1,0 +1,55 @@
+Subject: [PATCH] libcamera: add IMX363 gain and geometry to v0.5.2
+Based on public proposal by Samuel LEGROS <sam.legros@gmail.com> (2026-09-08, https://patchwork.libcamera.org/patch/28201/)
+Corroborating SM8150 device: Gaurav Suman <gauravsuman007@gmail.com> (2026-11-09, https://patchwork.libcamera.org/patch/28839/ and https://patchwork.libcamera.org/patch/28840/).
+The source values agree with the existing Flame IMX363 kernel driver. Delay is an external-device observation, not an on-Flame measurement.
+
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -584,6 +584,19 @@
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx335", CameraSensorHelperImx335)
+ 
++class CameraSensorHelperImx363 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx363()
++	{
++		/* 64 code at 10 bits (scaled for the 16-bit helper API). */
++		blackLevel_ = 4096;
++		/* Sony 0x0204 gain codes 0..480: 1x..16x. */
++		gain_ = AnalogueGainLinear{ 0, 512, -1, 512 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx363", CameraSensorHelperImx363)
++
+ class CameraSensorHelperImx415 : public CameraSensorHelper
+ {
+ public:
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -229,6 +229,25 @@
+ 			.testPatternModes = {},
+ 			.sensorDelays = { },
+ 		} },
++		{ "imx363", {
++			.unitCellSize = { 1400, 1400 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			/* Two-frame delays reported in the open IMX363 proposals;
++			 * confirm them on Flame before qualifying automatic exposure.
++			 */
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2,
++			},
++		} },
+ 		{ "imx415", {
+ 			.unitCellSize = { 1450, 1450 },
+ 			.testPatternModes = {},

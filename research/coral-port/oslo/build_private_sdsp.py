@@ -68,7 +68,32 @@ def main():
         off = function.index("\n}", function.index("dev = open(secure_dev, O_NONBLOCK)"))
         if function[:off].count(guard) != 1: raise SystemExit("changed device fallback; stop")
         data = before + function[:off].replace(guard, "(errno == ENOENT)") + function[off:]
+        # Qualcomm normalizes legacy id 2 to a discovered logical SDSP id
+        # when a Level-2 session exists. Validate the resolved actual native
+        # device pair (and session zero), not an incorrect numeric-only guard.
+        entry=data.index("int open_device_node(int domain_id)")
+        call="    get_domain_device_names(domain, &secure_dev, &non_secure_dev);"
+        i=data.index(call,entry)+len(call)
+        data=data[:i]+"""
+    if (sess_id != 0 || !secure_dev || !non_secure_dev ||
+        strcmp(secure_dev, "/dev/fastrpc-sdsp-secure") ||
+        strcmp(non_secure_dev, "/dev/fastrpc-sdsp")) {
+      errno = EACCES;
+      return -1;
+    }
+"""+data[i:]
         app.write_text(data.replace(OLD,NEW))
+        discovery=work/"src/fastrpc_domain_discovery_devnode.c"
+        data=discovery.read_text()
+        key='\tif (strncmp(dn, FASTRPC_DEV_PREFIX, strlen(FASTRPC_DEV_PREFIX)) != 0)'
+        if data.count(key)!=1: raise SystemExit("unexpected dynamic-domain discovery")
+        discovery.write_text(data.replace(key,'\tif (strcmp(dn,"fastrpc-sdsp") && strcmp(dn,"fastrpc-sdsp-secure"))\n\t\treturn false;\n'+key))
+        ioctl=work/"src/fastrpc_ioctl.c"
+        data=ioctl.read_text()
+        text="  switch (flags) {"
+        if data.count(text)!=1: raise SystemExit("unexpected UAPI attach dispatch")
+        data=data.replace(text,"  if (flags != FASTRPC_INIT_ATTACH_SENSORS) { errno = EACCES; return -1; }\n"+text)
+        ioctl.write_text(data)
         # F15 already supplies the system DMA heap. A policy denial or missing
         # heap must not turn into a second, more privileged allocation path.
         rp=work/"src/rpcmem_linux.c"
@@ -78,6 +103,27 @@ def main():
         if data[start:end].count("rpcfd = open_device_node(DEFAULT_DOMAIN_ID);")!=1:
             raise SystemExit("changed allocator fallback; stop")
         rp.write_text(data[:start]+'  if (dmafd < 0) {\n    FARF(ERROR, "Flame: system DMA heap unavailable: errno %d", errno);\n  }'+data[end:])
+        source = Path(__file__).resolve().parent
+        for name in ("flame_sensor_paths.h","flame_sensor_paths.c","flame_sscrpcd.c"):
+            (work/"src"/name).write_bytes((source/name).read_bytes())
+        # Scope path translation to the upstream apps_std implementation; do
+        # not globally interpose libc or affect other vendor processes.
+        std=work/"src/apps_std_imp.c"
+        data=std.read_text()
+        functions=("fopen","freopen","opendir","stat","remove","mkdir","rmdir","rename")
+        for fn in functions:
+            # Pinned source only, replace calls (including harmless comments),
+            # not definitions/headers or identifiers such as apps_std_fopen.
+            data,n=re.subn(r"(?<![A-Za-z0-9_])"+fn+r"(?=\s*\()", "flame_"+fn, data)
+            if not n: raise SystemExit("expected apps_std path operation missing: "+fn)
+        data='#include "flame_sensor_paths.h"\n'+data
+        std.write_text(data)
+        reverse=work/"src/listener_android.c"
+        data=reverse.read_text()
+        call="    result = mod_table_invoke(handle, sc, args);"
+        if data.count(call)!=1: raise SystemExit("unexpected reverse callback dispatch")
+        reverse.write_text('#include "flame_sensor_paths.h"\n'+data.replace(call,call+"\n    if (result == 0) flame_reverse_note();"))
+        srcs.append("flame_sensor_paths.c")
         (work/"obj").mkdir()
         def compile_one(filename):
             o=work/"obj"/(filename.replace("/","_")+".o")
@@ -96,7 +142,21 @@ def main():
             if value not in info: raise SystemExit("ELF validation failed: "+value)
         if re.search(r'\((?:RPATH|RUNPATH|TEXTREL)\)',info) or re.search(r'GNU_STACK[^\n]*RWE',info):
             raise SystemExit("unsafe ELF segments or search path")
+        listener=work/"flame_sscrpcd"
+        subprocess.run([cc,*FLAGS,"-I",work/"inc","-I",work/"src",
+                        "-ffile-prefix-map="+str(work)+"=.",
+                        "-fPIE","-pie",work/"src/flame_sscrpcd.c",work/"src/adsp_default_listener_stub.c",
+                        "-Wl,--no-undefined,-z,relro,-z,now,-z,noexecstack,--build-id=sha1",
+                        "-L",work,"-l"+NAME[3:],"-llog","-o",listener],check=True)
+        linfo=subprocess.check_output([tool/"llvm-readelf","-Whd","-l","--dyn-syms",listener],text=True)
+        if not all(s in linfo for s in ("ELF64","AArch64","GNU_RELRO","BIND_NOW",so.name)):
+            raise SystemExit("invalid SSC listener linkage")
+        if re.search(r'\((?:RPATH|RUNPATH|TEXTREL)\)',linfo) or re.search(r'GNU_STACK[^\n]*RWE',linfo):
+            raise SystemExit("unsafe SSC listener search path")
         out.mkdir(parents=True)
+        (out/listener.name).write_bytes(listener.read_bytes())
+        (out/"listener-readelf.txt").write_text(linfo)
+        print("listener sha256="+hashlib.sha256(listener.read_bytes()).hexdigest())
         (out/so.name).write_bytes(so.read_bytes())
         (out/"LICENSE.upstream.txt").write_bytes(lic)
         (out/"readelf.txt").write_text(info)

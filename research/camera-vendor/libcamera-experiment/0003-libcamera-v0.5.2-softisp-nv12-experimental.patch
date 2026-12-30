@@ -1,0 +1,459 @@
+Subject: [PATCH] softISP: real NV12 output with checked 2-plane conversion
+
+Experimental: no direct Android buffers qualify until their actual strides and
+plane lengths are validated by a matched vendor HAL. No camera registration changes.
+
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -53,6 +53,7 @@
+ 	 * \return The output frame size
+ 	 */
+ 	unsigned int frameSize() { return outputConfig_.frameSize; }
++	const std::vector<unsigned int> &planeSizes() { return outputPlaneSizes_; }
+ 
+ private:
+ 	/**
+@@ -152,6 +153,12 @@
+ 	Rectangle window_;
+ 	DebayerInputConfig inputConfig_;
+ 	DebayerOutputConfig outputConfig_;
++	/* NV12 is a true two-plane output; RGB debayer uses a private scratch. */
++	bool nv12_ = false;
++	unsigned int debayerStride_ = 0;
++	size_t minInputBytes_ = 0;
++	std::vector<unsigned int> outputPlaneSizes_;
++	std::vector<uint8_t> rgbScratch_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
+ 	std::vector<uint8_t> lineBuffers_[kMaxLineBuffers];
+ 	unsigned int lineBufferLength_;
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -10,8 +10,12 @@
+  */
+ 
+ #include "debayer_cpu.h"
++#include "flame_bgr_nv12.h"
+ 
+ #include <algorithm>
++#include <limits>
++#include <new>
++#include <set>
+ #include <stdlib.h>
+ #include <sys/ioctl.h>
+ #include <time.h>
+@@ -318,7 +322,7 @@
+ 								  formats::ARGB8888,
+ 								  formats::BGR888,
+ 								  formats::XBGR8888,
+-								  formats::ABGR8888 });
++								  formats::ABGR8888, formats::NV12 });
+ 		return 0;
+ 	}
+ 
+@@ -333,7 +337,7 @@
+ 								  formats::ARGB8888,
+ 								  formats::BGR888,
+ 								  formats::XBGR8888,
+-								  formats::ABGR8888 });
++								  formats::ABGR8888, formats::NV12 });
+ 		return 0;
+ 	}
+ 
+@@ -344,6 +348,11 @@
+ 
+ int DebayerCpu::getOutputConfig(PixelFormat outputFormat, DebayerOutputConfig &config)
+ {
++	if (outputFormat == formats::NV12) {
++		config.bpp = 8;
++		return 0;
++	}
++
+ 	if (outputFormat == formats::RGB888 || outputFormat == formats::BGR888) {
+ 		config.bpp = 24;
+ 		return 0;
+@@ -507,6 +516,11 @@
+ 	}
+ 
+ 	inputConfig_.stride = inputCfg.stride;
++	/* Raw capture provides the configured complete set of rows. */
++	if (!inputCfg.stride || !inputCfg.size.height ||
++	    inputCfg.size.height > std::numeric_limits<size_t>::max() / inputCfg.stride)
++		return -EINVAL;
++	minInputBytes_ = static_cast<size_t>(inputCfg.stride) * inputCfg.size.height;
+ 
+ 	if (outputCfgs.size() != 1) {
+ 		LOG(Debayer, Error)
+@@ -520,7 +534,8 @@
+ 	std::tie(outputConfig_.stride, outputConfig_.frameSize) =
+ 		strideAndFrameSize(outputCfg.pixelFormat, outputCfg.size);
+ 
+-	if (!outSizeRange.contains(outputCfg.size) || outputConfig_.stride != outputCfg.stride) {
++	if (!outputConfig_.stride || !outputConfig_.frameSize ||
++	    !outSizeRange.contains(outputCfg.size) || outputConfig_.stride != outputCfg.stride) {
+ 		LOG(Debayer, Error)
+ 			<< "Invalid output size/stride: "
+ 			<< "\n  " << outputCfg.size << " (" << outSizeRange << ")"
+@@ -528,8 +543,26 @@
+ 		return -EINVAL;
+ 	}
+ 
++	nv12_ = outputCfg.pixelFormat == formats::NV12;
++	debayerStride_ = outputConfig_.stride;
++	outputPlaneSizes_ = { outputConfig_.frameSize };
++	rgbScratch_.clear();
++	if (nv12_) {
++		/* The existing Bayer functions write B,G,R bytes for RGB888. */
++		const auto [rgbStride, rgbBytes] = strideAndFrameSize(formats::RGB888, outputCfg.size);
++		if (!rgbStride || !rgbBytes)
++			return -EINVAL;
++		debayerStride_ = rgbStride;
++		try {
++			rgbScratch_.resize(rgbBytes);
++		} catch (const std::bad_alloc &) {
++			return -ENOMEM;
++		}
++		unsigned int yBytes = outputConfig_.stride * outputCfg.size.height;
++		outputPlaneSizes_ = { yBytes, yBytes / 2 };
++	}
+ 	int ret = setDebayerFunctions(inputCfg.pixelFormat,
+-				      outputCfg.pixelFormat,
++				      nv12_ ? formats::RGB888 : outputCfg.pixelFormat,
+ 				      ccmEnabled);
+ 	if (ret != 0)
+ 		return -EINVAL;
+@@ -592,10 +625,22 @@
+ 	if (getOutputConfig(outputFormat, config) != 0)
+ 		return std::make_tuple(0, 0);
+ 
+-	/* round up to multiple of 8 for 64 bits alignment */
+-	unsigned int stride = (size.width * config.bpp / 8 + 7) & ~7;
+-
+-	return std::make_tuple(stride, stride * size.height);
++	/* NV12 is an even-width/even-height Y plane and an interleaved
++	 * CbCr plane at half height with the same stride. Check arithmetic.
++	 */
++	if (!size.width || !size.height ||
++	    (outputFormat == formats::NV12 && ((size.width | size.height) & 1)))
++		return { 0, 0 };
++	uint64_t stride = (static_cast<uint64_t>(size.width) * config.bpp / 8 + 7) & ~uint64_t(7);
++	if (stride > std::numeric_limits<unsigned int>::max() ||
++	    size.height > std::numeric_limits<unsigned int>::max() / stride)
++		return { 0, 0 };
++	uint64_t frameSize = stride * size.height;
++	if (outputFormat == formats::NV12)
++		frameSize += frameSize / 2;
++	if (frameSize > std::numeric_limits<unsigned int>::max())
++		return { 0, 0 };
++	return { static_cast<unsigned int>(stride), static_cast<unsigned int>(frameSize) };
+ }
+ 
+ void DebayerCpu::setupInputMemcpy(const uint8_t *linePointers[])
+@@ -671,13 +716,13 @@
+ 		stats_->processLine0(y, linePointers);
+ 		(this->*debayer0_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+-		dst += outputConfig_.stride;
++		dst += debayerStride_;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		(this->*debayer1_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+-		dst += outputConfig_.stride;
++		dst += debayerStride_;
+ 	}
+ 
+ 	if (window_.y == 0) {
+@@ -686,14 +731,14 @@
+ 		stats_->processLine0(yEnd, linePointers);
+ 		(this->*debayer0_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+-		dst += outputConfig_.stride;
++		dst += debayerStride_;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		/* next line may point outside of src, use prev. */
+ 		linePointers[2] = linePointers[0];
+ 		(this->*debayer1_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+-		dst += outputConfig_.stride;
++		dst += debayerStride_;
+ 	}
+ }
+ 
+@@ -723,26 +768,26 @@
+ 		stats_->processLine0(y, linePointers);
+ 		(this->*debayer0_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+-		dst += outputConfig_.stride;
++		dst += debayerStride_;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		(this->*debayer1_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+-		dst += outputConfig_.stride;
++		dst += debayerStride_;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		stats_->processLine2(y, linePointers);
+ 		(this->*debayer2_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+-		dst += outputConfig_.stride;
++		dst += debayerStride_;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		(this->*debayer3_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+-		dst += outputConfig_.stride;
++		dst += debayerStride_;
+ 	}
+ }
+ 
+@@ -766,11 +811,17 @@
+ 	}
+ 
+ 	std::vector<DmaSyncer> dmaSyncers;
++	std::set<int> inputFds, outputFds;
+ 	for (const FrameBuffer::Plane &plane : input->planes())
+-		dmaSyncers.emplace_back(plane.fd, DmaSyncer::SyncType::Read);
+-
++		if (inputFds.insert(plane.fd.get()).second)
++			dmaSyncers.emplace_back(plane.fd, DmaSyncer::SyncType::Read);
++
++	/* Exported NV12 planes can share a DMA-BUF descriptor. Bracket each
++	 * descriptor once, not once per plane.
++	 */
+ 	for (const FrameBuffer::Plane &plane : output->planes())
+-		dmaSyncers.emplace_back(plane.fd, DmaSyncer::SyncType::Write);
++		if (outputFds.insert(plane.fd.get()).second)
++			dmaSyncers.emplace_back(plane.fd, DmaSyncer::SyncType::Write);
+ 
+ 	green_ = params.green;
+ 	greenCcm_ = params.greenCcm;
+@@ -799,20 +850,49 @@
+ 
+ 	MappedFrameBuffer in(input, MappedFrameBuffer::MapFlag::Read);
+ 	MappedFrameBuffer out(output, MappedFrameBuffer::MapFlag::Write);
+-	if (!in.isValid() || !out.isValid()) {
+-		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
++	auto fail = [&]() {
+ 		metadata.status = FrameMetadata::FrameError;
++		for (auto &plane : metadata.planes())
++			plane.bytesused = 0;
++		dmaSyncers.clear();
++		outputBufferReady.emit(output);
++		inputBufferReady.emit(input);
++	};
++
++	if (!in.isValid() || !out.isValid() || in.planes().size() != 1 ||
++	    in.planes()[0].size() < minInputBytes_ ||
++	    out.planes().size() != outputPlaneSizes_.size() ||
++	    metadata.planes().size() != outputPlaneSizes_.size()) {
++		LOG(Debayer, Error) << "Invalid input/output buffer layout";
++		fail();
+ 		return;
+ 	}
++	for (unsigned int i = 0; i < outputPlaneSizes_.size(); ++i) {
++		if (out.planes()[i].size() < outputPlaneSizes_[i]) {
++			LOG(Debayer, Error) << "Output plane is too short";
++			fail();
++			return;
++		}
++	}
+ 
+ 	stats_->startFrame();
+ 
++	uint8_t *rgbDst = nv12_ ? rgbScratch_.data() : out.planes()[0].data();
+ 	if (inputConfig_.patternSize.height == 2)
+-		process2(in.planes()[0].data(), out.planes()[0].data());
++		process2(in.planes()[0].data(), rgbDst);
+ 	else
+-		process4(in.planes()[0].data(), out.planes()[0].data());
+-
+-	metadata.planes()[0].bytesused = out.planes()[0].size();
++		process4(in.planes()[0].data(), rgbDst);
++
++	if (nv12_ && !flame_camera::bgr24ToNv12(rgbScratch_.data(), rgbScratch_.size(), debayerStride_,
++			out.planes()[0].data(), out.planes()[0].size(), outputConfig_.stride,
++			out.planes()[1].data(), out.planes()[1].size(), outputConfig_.stride,
++			window_.width, window_.height, flame_camera::Bt601Range::Full)) {
++		LOG(Debayer, Error) << "NV12 conversion rejected buffer layout";
++		fail();
++		return;
++	}
++	for (unsigned int i = 0; i < outputPlaneSizes_.size(); ++i)
++		metadata.planes()[i].bytesused = outputPlaneSizes_[i];
+ 
+ 	dmaSyncers.clear();
+ 
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -282,7 +282,7 @@
+ 	if (stream == nullptr)
+ 		return -EINVAL;
+ 
+-	return dmaHeap_.exportBuffers(count, { debayer_->frameSize() }, buffers);
++	return dmaHeap_.exportBuffers(count, debayer_->planeSizes(), buffers);
+ }
+ 
+ /**
+--- a/src/libcamera/software_isp/meson.build
++++ b/src/libcamera/software_isp/meson.build
+@@ -10,6 +10,7 @@
+ libcamera_internal_sources += files([
+     'debayer.cpp',
+     'debayer_cpu.cpp',
++    'flame_bgr_nv12.cpp',
+     'software_isp.cpp',
+     'swstats_cpu.cpp',
+ ])
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -26,6 +26,7 @@
+ 
+ #include <libcamera/camera.h>
+ #include <libcamera/control_ids.h>
++#include <libcamera/formats.h>
+ #include <libcamera/request.h>
+ #include <libcamera/stream.h>
+ 
+@@ -982,8 +983,15 @@
+ {
+ 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
+ 
+-	/* Complete the buffer and the request. */
++	/* Complete the buffer and the request. If software conversion failed
++	 * before stats, no IPA metadata follows; do not deadlock this request.
++	 */
+ 	Request *request = buffer->request();
++	if (swIsp_ && buffer->metadata().status == FrameMetadata::FrameError) {
++		SimpleFrameInfo *info = frameInfo_.find(request->sequence());
++		if (info)
++			info->metadataRequired = false;
++	}
+ 	if (pipe->completeBuffer(request, buffer))
+ 		tryCompleteRequest(request);
+ }
+@@ -1234,6 +1242,14 @@
+ 		    cfg.size != pipeConfig_->captureSize)
+ 			needConversion_ = true;
+ 
++		/* The added software NV12 conversion uses full-range BT.601
++		 * YCbCr with sRGB transfer; never silently label it Rec709.
++		 */
++		if (needConversion_ && data_->swIsp_ && cfg.pixelFormat == formats::NV12 &&
++		    cfg.colorSpace != ColorSpace::Sycc) {
++			cfg.colorSpace = ColorSpace::Sycc;
++			status = Adjusted;
++		}
+ 		/* Set the stride, frameSize and bufferCount. */
+ 		if (needConversion_) {
+ 			std::tie(cfg.stride, cfg.frameSize) =
+--- /dev/null
++++ b/src/libcamera/software_isp/flame_bgr_nv12.h
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#pragma once
++#include <cstddef>
++#include <cstdint>
++
++namespace flame_camera {
++// Convert actual little-endian libcamera RGB888 bytes (B,G,R order) into
++// NV12. Caller owns valid mapped buffers, waits acquisition fences before
++// access, and brackets DMA-BUF CPU access with real synchronization.
++// This helper does NOT access or open a camera, lock buffers or publish IDs.
++enum class Bt601Range { Limited, Full };
++bool bgr24ToNv12(const uint8_t *src, size_t srcBytes, size_t srcStride,
++                 uint8_t *y, size_t yBytes, size_t yStride,
++                 uint8_t *uv, size_t uvBytes, size_t uvStride,
++                 size_t width, size_t height, Bt601Range range);
++}
+--- /dev/null
++++ b/src/libcamera/software_isp/flame_bgr_nv12.cpp
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#include "flame_bgr_nv12.h"
++#include <algorithm>
++#include <limits>
++
++namespace flame_camera {
++namespace {
++bool extent(size_t stride, size_t row, size_t rows, size_t capacity, size_t &used)
++{
++    if (!rows || !row || stride < row || row > capacity)
++        return false;
++    if ((rows - 1) > (capacity - row) / stride)
++        return false;
++    used = stride * (rows - 1) + row;
++    return true;
++}
++bool overlaps(const void *a, size_t n, const void *b, size_t m)
++{
++    auto x = reinterpret_cast<uintptr_t>(a);
++    auto v = reinterpret_cast<uintptr_t>(b);
++    if (n > std::numeric_limits<uintptr_t>::max() - x ||
++        m > std::numeric_limits<uintptr_t>::max() - v)
++        return true;
++    return x < v + m && v < x + n;
++}
++uint8_t clip(int value) { return static_cast<uint8_t>(std::clamp(value, 0, 255)); }
++struct Coeff {
++    int yR, yG, yB, yOffset;
++    int uR, uG, uB;
++    int vR, vG, vB;
++};
++// Integer BT.601 coefficients, 8-bit fixed point. Offsets are applied
++// before division so signed negative right-shift never enters the math.
++constexpr Coeff limited{66, 129, 25, 16, -38, -74, 112, 112, -94, -18};
++constexpr Coeff full{77, 150, 29, 0, -43, -85, 128, 128, -107, -21};
++uint8_t luma(const uint8_t *p, const Coeff &c)
++{
++    return clip((c.yR*p[2] + c.yG*p[1] + c.yB*p[0] + 128 + c.yOffset*256) / 256);
++}
++}
++
++bool bgr24ToNv12(const uint8_t *src, size_t srcBytes, size_t srcStride,
++                 uint8_t *y, size_t yBytes, size_t yStride,
++                 uint8_t *uv, size_t uvBytes, size_t uvStride,
++                 size_t width, size_t height, Bt601Range range)
++{
++    size_t srcUsed, yUsed, uvUsed;
++    if (!src || !y || !uv || !width || !height || (width & 1) || (height & 1) ||
++        width > std::numeric_limits<size_t>::max() / 3 ||
++        (range != Bt601Range::Full && range != Bt601Range::Limited) ||
++        !extent(srcStride, width * 3, height, srcBytes, srcUsed) ||
++        !extent(yStride, width, height, yBytes, yUsed) ||
++        !extent(uvStride, width, height / 2, uvBytes, uvUsed) ||
++        overlaps(src,srcUsed,y,yUsed) || overlaps(src,srcUsed,uv,uvUsed) ||
++        overlaps(y,yUsed,uv,uvUsed))
++        return false;
++
++    const Coeff &c = range == Bt601Range::Full ? full : limited;
++    for (size_t row = 0; row < height; row += 2) {
++        const uint8_t *s0 = src + row * srcStride;
++        const uint8_t *s1 = s0 + srcStride;
++        uint8_t *y0 = y + row * yStride;
++        uint8_t *y1 = y0 + yStride;
++        uint8_t *outUV = uv + (row / 2) * uvStride;
++        for (size_t col = 0; col < width; col += 2) {
++            const auto *a = s0 + col * 3;
++            const auto *b = a + 3;
++            const auto *d = s1 + col * 3;
++            const auto *e = d + 3;
++            y0[col] = luma(a,c);
++            y0[col+1] = luma(b,c);
++            y1[col] = luma(d,c);
++            y1[col+1] = luma(e,c);
++            // Chroma is the average of a non-overlapping 2x2 luma cell.
++            // Use channel sums before conversion to minimize rounding error.
++            int R=a[2]+b[2]+d[2]+e[2], G=a[1]+b[1]+d[1]+e[1], B=a[0]+b[0]+d[0]+e[0];
++            outUV[col] = clip((c.uR*R + c.uG*G + c.uB*B + 128*1024 + 512) / 1024);
++            outUV[col+1] = clip((c.vR*R + c.vG*G + c.vB*B + 128*1024 + 512) / 1024);
++        }
++    }
++    return true;
++}
++}

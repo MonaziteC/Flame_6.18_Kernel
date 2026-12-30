@@ -1,0 +1,6 @@
+Android NDK r28c arm64 API26 PIE, -Wall -Wextra -Werror; Bionic libc/libdl only.
+PASS 28 cases: capture, mutation unwind, timeout, ERROR/short frame, mismatched board, preexisting link untouched, no-write inspect
+ASan+UBSan: PASS 28 cases: capture, mutation unwind, timeout, ERROR/short frame, mismatched board, preexisting link untouched, no-write inspect
+LeakSanitizer unsupported by environment; explicit mock descriptor/maps counters checked.
+PowerShell parser and mocked ADB success, wrong-hash rejection, timeout and cleanup passed.
+No real camera hardware was accessed.

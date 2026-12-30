@@ -1,0 +1,12 @@
+# Inactive integration template. Replace the SINGLE existing vendor.sensors
+# stanza, never add a second one. Keep normal UID, GIDs and capability.
+# Real registry readiness and device DAC/SELinux gating are being reviewed
+# separately; no automatic start is defined here.
+service vendor.sensors /vendor/bin/flame_sscrpcd sensorspd
+    class early_hal
+    user system
+    group system wakelock
+    capabilities BLOCK_SUSPEND
+    shutdown critical
+    disabled
+    oneshot

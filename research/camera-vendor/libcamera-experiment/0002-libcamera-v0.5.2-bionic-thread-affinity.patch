@@ -1,0 +1,17 @@
+--- a/src/libcamera/base/thread.cpp
++++ b/src/libcamera/base/thread.cpp
+@@ -454,7 +454,14 @@
+ 		return;
+ 
+ 	const cpu_set_t &cpuset = data_->cpuset_.value();
++#ifdef __BIONIC__
++	/* Bionic exposes sched_setaffinity(), not pthread_setaffinity_np(). */
++	const pid_t tid = pthread_gettid_np(thread_.native_handle());
++	if (tid > 0)
++		sched_setaffinity(tid, sizeof(cpuset), &cpuset);
++#else
+ 	pthread_setaffinity_np(thread_.native_handle(), sizeof(cpuset), &cpuset);
++#endif
+ }
+ 
+ /**

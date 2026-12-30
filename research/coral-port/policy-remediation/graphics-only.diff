@@ -1,0 +1,30 @@
+--- exact-f15-vendor.cil
++++ graphics-audit-only.cil
+@@ -12976,13 +12976,13 @@
+ 
+ ;; Flame 6.18 v3: allow Mesa/libdrm drmGetDevices2() sysfs uevent reads
+ (allow surfaceflinger_202604 sysfs_202604 (dir (read open search getattr)))
+-(allow surfaceflinger_202604 sysfs_202604 (file (read open getattr)))
++(allow surfaceflinger_202604 sysfs_gpu_202604 (file (read open getattr)))
+ (allow surfaceflinger_202604 sysfs_202604 (lnk_file (read getattr)))
+ (allow bootanim_202604 sysfs_202604 (dir (read open search getattr)))
+-(allow bootanim_202604 sysfs_202604 (file (read open getattr)))
++(allow bootanim_202604 sysfs_gpu_202604 (file (read open getattr)))
+ (allow bootanim_202604 sysfs_202604 (lnk_file (read getattr)))
+ (allow system_server_202604 sysfs_202604 (dir (read open search getattr)))
+-(allow system_server_202604 sysfs_202604 (file (read open getattr)))
++(allow system_server_202604 sysfs_gpu_202604 (file (read open getattr)))
+ (allow system_server_202604 sysfs_202604 (lnk_file (read getattr)))
+ (allow hal_graphics_allocator_default sysfs_202604 (dir (read open search getattr)))
+ (allow hal_graphics_allocator_default sysfs_202604 (file (read open getattr)))
+@@ -13224,10 +13224,8 @@
+ (genfscon sysfs "/dev/char/226:1" (u object_r sysfs_gpu ((s0) (s0))))
+ (genfscon sysfs "/dev/char/226:128" (u object_r sysfs_gpu ((s0) (s0))))
+ (allow appdomain sysfs_gpu_202604 (dir (ioctl read getattr lock open watch watch_reads search)))
+-(allow appdomain sysfs_gpu_202604 (file (ioctl read getattr lock map open watch watch_reads)))
+ (allow appdomain sysfs_gpu_202604 (lnk_file (ioctl read getattr lock map open watch watch_reads)))
+ (allow appdomain graphics_device_202604 (chr_file (getattr)))
+-(allow appdomain hal_graphics_mapper_service_202604 (service_manager (find)))
+ (allow system_server_202604 sysfs_gpu_202604 (dir (ioctl read getattr lock open watch watch_reads search)))
+ (allow system_server_202604 sysfs_gpu_202604 (file (ioctl read getattr lock map open watch watch_reads)))
+ (allow system_server_202604 sysfs_gpu_202604 (lnk_file (ioctl read getattr lock map open watch watch_reads)))

@@ -1,0 +1,13 @@
+Actual target ARM64 NDK r28c: SDK=0, ACK=0. Both compile-time objects are
+8f37652fc2ba22eb18434e2887dbd2d2d03e1e5cc3989891da838946a28278fa
+No execution/device access.
+F15 complete existing platform/vendor policy strict secilc35 exit 255:
+14 preexisting neverallow/neverallowx assertions fail. The candidate plus its
+negative assertions strict exit 255 with the identical sorted set of 14
+existing failures and no SDSP assertion violations. This is a regression
+comparison, not a successful real policy build or a binary delivery.
+Synthetic strict fixture: valid=0; all four intentionally broadened ACLs
+(nonclient open, client write, root attach ioctl, dynamic/remote heap/direct
+allocation ioctl) rejected by the negative assertions. No device.
+Release is BLOCKED on a clean matched platform policy, actual authorized
+node access, vendor source build, and ordinary sensor/CHRE data acceptance.

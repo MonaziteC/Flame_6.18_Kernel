@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Sensor DSP request paths are translated only in this private library.
+// Never grant file write access by mapping to the physical persist partition.
+#define _GNU_SOURCE
+#include "flame_sensor_paths.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <linux/magic.h>
+#include <linux/openat2.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <sys/vfs.h>
+#include <unistd.h>
+
+#ifndef FLAME_RAM_ROOT
+#define FLAME_RAM_ROOT "/mnt/vendor/persist/sensors/registry"
+#endif
+#ifndef FLAME_CONFIG_ROOT
+#define FLAME_CONFIG_ROOT "/vendor/etc/sensors/config"
+#endif
+#ifndef FLAME_DSP_ROOT
+#define FLAME_DSP_ROOT "/vendor/dsp"
+#endif
+#ifndef FLAME_RFSA_ROOT
+#define FLAME_RFSA_ROOT "/vendor/lib/rfsa/adsp"
+#endif
+#define SOCROOT "/sys/devices/soc0"
+
+struct route { const char *root; const char *rel; bool ram; };
+
+static _Atomic uint32_t callbacks;
+void flame_reverse_note(void) { atomic_fetch_add_explicit(&callbacks,1,memory_order_relaxed); }
+uint32_t flame_reverse_count(void) { return atomic_load_explicit(&callbacks,memory_order_relaxed); }
+
+static int reject(int why) { errno = why; return -1; }
+
+static const char *relative(const char *p, const char *prefix) {
+    size_t n = strlen(prefix);
+    if (strncmp(p, prefix, n)) return NULL;
+    if (!p[n]) return ".";
+    return p[n] == '/' ? p + n + 1 : NULL;
+}
+
+static bool valid_rel(const char *p) {
+    // "." only represents the root for read/stat/opendir.
+    if (!strcmp(p, ".")) return true;
+    if (!*p || *p == '/' || strlen(p) >= PATH_MAX) return false;
+    const char *q = p;
+    while (*q) {
+        const char *e = strchr(q, '/');
+        size_t n = e ? (size_t)(e-q) : strlen(q);
+        if (!n || (n==1 && q[0]=='.') || (n==2 && q[0]=='.' && q[1]=='.'))
+            return false;
+        if (!e) return true;
+        q=e+1;
+        if (!*q) return false;
+    }
+    return false;
+}
+
+static int route(const char *path, bool modify, struct route *r) {
+    if (!path || !*path) return reject(EINVAL);
+    const char *p;
+    // Match config before registry; config always comes from vendor, not a
+    // copied XL tree or stale RAM material.
+    if ((p=relative(path,"/persist/sensors/registry/config")) ||
+        (p=relative(path,"/mnt/vendor/persist/sensors/registry/config")) ||
+        (p=relative(path,"/vendor/etc/sensors/config"))) {
+        *r=(struct route){FLAME_CONFIG_ROOT,p,false};
+    } else if ((p=relative(path,"/persist/sensors/registry")) ||
+               (p=relative(path,"/mnt/vendor/persist/sensors/registry"))) {
+        *r=(struct route){FLAME_RAM_ROOT,p,true};
+    } else if ((p=relative(path,"/vendor/dsp"))) {
+        *r=(struct route){FLAME_DSP_ROOT,p,false};
+    } else if ((p=relative(path,"/vendor/lib/rfsa/adsp"))) {
+        *r=(struct route){FLAME_RFSA_ROOT,p,false};
+    } else if ((p=relative(path,SOCROOT)) &&
+               (!strcmp(p,".") || !strcmp(p,"soc_id") || !strcmp(p,"revision") ||
+                !strcmp(p,"hw_platform") || !strcmp(p,"platform_version") ||
+                !strcmp(p,"platform_subtype") || !strcmp(p,"platform_subtype_id"))) {
+        *r=(struct route){SOCROOT,p,false};
+    } else return reject(EACCES);
+    if (!valid_rel(r->rel)) return reject(EACCES);
+    if (modify && (!r->ram || !strcmp(r->rel,".") || !strcmp(r->rel,"registry"))) return reject(EROFS);
+    // A second spelling of the reserved config path must not enter RAM.
+    if (r->ram && relative(r->rel,"config")) return reject(EROFS);
+    return 0;
+}
+
+static int beneath(int root, const char *path, int flags, mode_t mode) {
+    struct open_how h = {.flags=(unsigned long)(flags|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK),
+                         .mode=mode,
+                         .resolve=RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|RESOLVE_NO_XDEV};
+    return (int)syscall(SYS_openat2,root,path,&h,sizeof h);
+}
+
+static int open_root(const struct route *r) {
+    // The known SOC directory may be a kernel-created symlink (soc0).
+    // All other roots must themselves be regular, named directories.
+    int fd=open(r->root,O_RDONLY|O_DIRECTORY|O_CLOEXEC|
+                (strcmp(r->root,SOCROOT)?O_NOFOLLOW:0));
+    if (fd<0) return -1;
+    struct statfs fs;
+    if (fstatfs(fd,&fs) || (r->ram && fs.f_type != TMPFS_MAGIC) ||
+        (!strcmp(r->root,SOCROOT) && fs.f_type != SYSFS_MAGIC)) {
+        close(fd);
+        return reject(EACCES);
+    }
+    return fd;
+}
+
+int flame_registry_ready(void) {
+    struct route r={FLAME_RAM_ROOT,".",true};
+    int root=open_root(&r);
+    if (root<0) return -1;
+    int leaf=beneath(root,"registry",O_RDONLY|O_DIRECTORY,0);
+    int ver=beneath(root,"sns_reg_version",O_RDONLY,0);
+    struct stat st={0};
+    bool good=leaf>=0 && ver>=0 && !fstat(ver,&st) &&
+             S_ISREG(st.st_mode) && st.st_size>0 && st.st_size<=4096;
+    if (leaf>=0) close(leaf);
+    if (ver>=0) close(ver);
+    close(root);
+    return good?0:reject(EACCES);
+}
+
+static int pathfd(const char *path, bool modify, int flags, mode_t mode) {
+    struct route r;
+    if (route(path,modify,&r)) return -1;
+    if (r.ram && flame_registry_ready()) return -1;
+    int root=open_root(&r);
+    if (root<0) return -1;
+    int fd=beneath(root,r.rel,flags,mode);
+    int e=errno;
+    close(root);
+    errno=e;
+    return fd;
+}
+
+FILE *flame_fopen(const char *path, const char *mode) {
+    if (!mode) { errno=EINVAL; return NULL; }
+    int flags;
+    if (!strcmp(mode,"r") || !strcmp(mode,"rb")) flags=O_RDONLY;
+    else if (!strcmp(mode,"r+") || !strcmp(mode,"r+b") || !strcmp(mode,"rb+")) flags=O_RDWR;
+    else if (!strcmp(mode,"w") || !strcmp(mode,"wb")) flags=O_WRONLY|O_CREAT|O_TRUNC;
+    else if (!strcmp(mode,"w+") || !strcmp(mode,"w+b") || !strcmp(mode,"wb+")) flags=O_RDWR|O_CREAT|O_TRUNC;
+    else if (!strcmp(mode,"a") || !strcmp(mode,"ab")) flags=O_WRONLY|O_CREAT|O_APPEND;
+    else if (!strcmp(mode,"a+") || !strcmp(mode,"a+b") || !strcmp(mode,"ab+")) flags=O_RDWR|O_CREAT|O_APPEND;
+    else { errno=EINVAL; return NULL; }
+    int fd=pathfd(path,(flags&O_ACCMODE)!=O_RDONLY,flags,(flags&O_CREAT)?0660:0);
+    if (fd<0) return NULL;
+    struct stat st;
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); errno=EACCES; return NULL; }
+    FILE *f=fdopen(fd,mode);
+    if (!f) { int e=errno; close(fd); errno=e; }
+    return f;
+}
+
+FILE *flame_freopen(const char *path, const char *mode, FILE *stream) {
+    // No verified sensor firmware request needs stream rebind. Do not
+    // reopen a pathname outside the descriptor-based safety contract.
+    (void)path; (void)mode; (void)stream;
+    errno=ENOTSUP; return NULL;
+}
+
+DIR *flame_opendir(const char *path) {
+    int fd=pathfd(path,false,O_RDONLY|O_DIRECTORY,0);
+    if (fd<0) return NULL;
+    DIR *d=fdopendir(fd);
+    if (!d) { int e=errno; close(fd); errno=e; }
+    return d;
+}
+
+int flame_stat(const char *path, struct stat *st) {
+    int fd=pathfd(path,false,O_PATH,0);
+    if (fd<0) return -1;
+    int ret=fstat(fd,st), e=errno;
+    if (!ret && S_ISLNK(st->st_mode)) { ret=-1; e=EACCES; }
+    close(fd); errno=e; return ret;
+}
+
+static int parentfd(const char *path,char leaf[NAME_MAX+1]) {
+    struct route r;
+    char parent[PATH_MAX];
+    if (route(path,true,&r) || flame_registry_ready()) return -1;
+    const char *end=strrchr(r.rel,'/');
+    const char *base=end?end+1:r.rel;
+    if (strlen(base)>NAME_MAX || !*base) return reject(EINVAL);
+    strcpy(leaf,base);
+    if (!end) strcpy(parent,".");
+    else { size_t n=(size_t)(end-r.rel); memcpy(parent,r.rel,n); parent[n]=0; }
+    int root=open_root(&r);
+    if (root<0) return -1;
+    int fd=beneath(root,parent,O_RDONLY|O_DIRECTORY,0), e=errno;
+    close(root); errno=e; return fd;
+}
+
+int flame_mkdir(const char *path, mode_t mode) {
+    char name[NAME_MAX+1]; int fd=parentfd(path,name);
+    if (fd<0) return -1;
+    int r=mkdirat(fd,name,mode&0770), e=errno;
+    close(fd); errno=e; return r;
+}
+int flame_remove(const char *path) {
+    char name[NAME_MAX+1]; int fd=parentfd(path,name);
+    if (fd<0) return -1;
+    struct stat st;
+    int r=fstatat(fd,name,&st,AT_SYMLINK_NOFOLLOW);
+    if (!r && (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) r=reject(EACCES);
+    if (!r) r=unlinkat(fd,name,S_ISDIR(st.st_mode)?AT_REMOVEDIR:0);
+    int e=errno; close(fd); errno=e; return r;
+}
+int flame_rmdir(const char *path) {
+    char name[NAME_MAX+1]; int fd=parentfd(path,name);
+    if (fd<0) return -1;
+    int r=unlinkat(fd,name,AT_REMOVEDIR), e=errno;
+    close(fd); errno=e; return r;
+}
+int flame_rename(const char *oldpath,const char *newpath) {
+    char a[NAME_MAX+1],b[NAME_MAX+1];
+    int old=parentfd(oldpath,a);
+    if(old<0) return -1;
+    int new=parentfd(newpath,b);
+    if(new<0) { int e=errno; close(old); errno=e; return -1; }
+    struct stat st;
+    int r=fstatat(old,a,&st,AT_SYMLINK_NOFOLLOW);
+    if (!r && !S_ISREG(st.st_mode)) r=reject(EACCES);
+    if (!r) r=renameat(old,a,new,b);
+    int e=errno; close(new); close(old); errno=e; return r;
+}

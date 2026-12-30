@@ -1,0 +1,45 @@
+diff --git a/drivers/soc/qcom/socinfo-flame-ssc.h b/drivers/soc/qcom/socinfo-flame-ssc.h
+index f5f94a2..10f2c1f 100644
+--- a/drivers/soc/qcom/socinfo-flame-ssc.h
++++ b/drivers/soc/qcom/socinfo-flame-ssc.h
+@@ -5,6 +5,27 @@
+  * Use the SMEM item, never the marketing name, DT board-id, or an XL value.
+  */
+ 
++/*
++ * The actual Flame RAM-kit DTB deliberately uses the common Floral
++ * compatible. The exact model distinguishes Flame from Coral. Match
++ * the shipped DTB rather than assuming the name of the DTS is its
++ * compatible string; this gate does not supply any SMEM identity value.
++ */
++static bool flame_ssc_machine_matches(void)
++{
++	struct device_node *root = of_find_node_by_path("/");
++	const char *model;
++	bool match = false;
++
++	if (!root)
++		return false;
++	if (of_device_is_compatible(root, "google,floral-sm8150") &&
++	    !of_property_read_string(root, "model", &model))
++		match = !strcmp(model, "Google Pixel 4");
++	of_node_put(root);
++	return match;
++}
++
+ struct flame_ssc_attr {
+ 	struct device_attribute dev_attr;
+ 	u32 number;
+diff --git a/drivers/soc/qcom/socinfo.c b/drivers/soc/qcom/socinfo.c
+index 8741192..7b9a9f4 100644
+--- a/drivers/soc/qcom/socinfo.c
++++ b/drivers/soc/qcom/socinfo.c
+@@ -905,7 +905,7 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
+ 
+ 	socinfo_hw_platform_init(qs, info, item_size);
+ 
+-	if (of_machine_is_compatible("google,flame"))
++	if (flame_ssc_machine_matches())
+ 		flame_ssc_register_attrs(&pdev->dev, &qs->attr, info, item_size);
+ 
+ 	qs->soc_dev = soc_device_register(&qs->attr);
