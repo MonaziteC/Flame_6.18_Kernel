@@ -1,0 +1,83 @@
+--- a/sound/soc/qcom/flame-vi-machine.c
++++ b/sound/soc/qcom/flame-vi-machine.c
+@@ -423,11 +423,33 @@
+ {
+ 	int ret;
+ 	lockdep_assert_held(m->lock);
+-	/* Actual source has supplied both independently verified normal
+-	 * port descriptors. Each real topology/common command is ACKed
+-	 * before the genuine TX hardware START. RX stream remains denied.
++	/*
++	 * TX already owns its group. Reserve the silent RX group before
++	 * addressing its TDM member, too. CFG/ON are not DEVICE_START.
++	 * Keep the owner's cookie across prepare -> trigger. The existing
++	 * revoke path releases an unstarted group without sending STOP.
+ 	 */
+-	ret = flame_audio_owner_apply_port_locked(m->owner, FLAME_AFE_COMMON_RX);
++	if (!m->tx_open || !m->confirm_muted_locked || !m->guard ||
++	    !m->guard->calibration_valid)
++		return -EAGAIN;
++	if (m->muted_rx_cookie || m->muted_rx_start_attempted ||
++	    m->normal_rx_open || m->normal_rx_substream)
++		return -EBUSY;
++	ret = flame_vi_epoch_check(m, false);
++	if (ret)
++		return ret;
++	ret = m->confirm_muted_locked(m->owner, m->guard_generation);
++	if (ret)
++		return ret;
++	ret = q6afe_flame_dai_muted_rx_group(snd_soc_rtd_to_cpu(m->rx, 0),
++					     m, true, &m->muted_rx_cookie);
++	if (ret)
++		return ret;
++	if (!m->muted_rx_cookie)
++		return -EPROTO;
++	ret = flame_vi_epoch_check(m, false);
++	if (!ret)
++		ret = flame_audio_owner_apply_port_locked(m->owner, FLAME_AFE_COMMON_RX);
+ 	if (!ret)
+ 		ret = flame_audio_owner_apply_port_locked(m->owner, FLAME_AFE_COMMON_TX);
+ 	if (!ret)
+@@ -723,18 +745,18 @@
+ 	int ret;
+ 
+ 	lockdep_assert_held(m->lock);
+-	if (m->muted_rx_cookie || m->muted_rx_start_attempted)
++	/* No late group creation: only consume the prepared owner cookie.
++	 * RX START still requires both SET pairs and live VI feedback.
++	 */
++	if (!m->muted_rx_cookie)
++		return -ESTALE;
++	if (m->muted_rx_start_attempted)
+ 		return -EBUSY;
+ 	ret = flame_audio_owner_muted_rx_ready_locked(m->owner);
+ 	if (!ret)
+ 		ret = m->confirm_muted_locked(m->owner, m->guard_generation);
+ 	if (ret)
+ 		return ret;
+-	ret = q6afe_flame_dai_muted_rx_group(rx, m, true, &m->muted_rx_cookie);
+-	if (ret)
+-		return ret;
+-	if (!m->muted_rx_cookie)
+-		return -EPROTO;
+ 	m->muted_rx_start_attempted = true;
+ 	ret = q6afe_flame_dai_muted_rx_start(rx, m, m->muted_rx_cookie);
+ 	if (!ret && !q6afe_tdm_dai_is_started_ack(rx))
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -2121,6 +2121,15 @@
+ 
+ 	lockdep_assert_held(&afe->lock);
+ 	p->stage = stage;
++	/* Both port SETs run under the AFE lock, with a live group of
++	 * the same wire format. Never infer group ownership from idle.
++	 */
++	if (!port->flame_group_claimed ||
++	    afe->flame_group_state[port->token == TERTIARY_TDM_TX_0] != FLAME_TDM_GROUP_ACKED ||
++	    (strict && !port->flame_group_iid) ||
++	    (port->token == TERTIARY_TDM_RX_0 &&
++	     (!port->flame_rx_cookie || port->flame_rx_borrow_cookie)))
++		return -ESTALE;
+ 	for (retry = 0; ; retry++) {
+ 		p->nack = 0;
+ 		if (!q6afe_port_is_quiescent(port))
