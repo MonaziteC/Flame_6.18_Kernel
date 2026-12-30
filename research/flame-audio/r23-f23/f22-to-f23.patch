@@ -1,0 +1,767 @@
+--- a/sound/soc/qcom/flame-vi-machine.c
++++ b/sound/soc/qcom/flame-vi-machine.c
+@@ -14,6 +14,7 @@
+ #include <sound/cs35l36-flame-gate.h>
+ #include "flame-vi-hostless.h"
+ #include "flame-vi-machine.h"
++#include "qdsp6/flame-audio-diag.h"
+ #include "qdsp6/flame-afe-lease.h"
+ #include "qdsp6/flame-audio-owner.h"
+ #include "qdsp6/flame-cirrus-guard.h"
+@@ -152,6 +153,9 @@
+ 		dev_err_ratelimited(m->card->dev,
+ 				    "Flame VI normal output closure failed: %d\n",
+ 				    m->close_error);
++#ifdef __KERNEL__
++	flame_diag_event(FLAME_DIAG_REVOKE, guard_generation, (u32)rx_error, 0, m->close_error);
++#endif
+ 	return m->close_error;
+ }
+ 
+@@ -306,7 +310,7 @@
+ 		if (!ret)
+ 			m->tx_open = true;
+ 	}
+-	if (ret && m->epoch_bound) {
++	if (ret && (m->epoch_bound || m->muted_rx_cookie)) {
+ 		dev_err_ratelimited(m->card->dev, "Flame normal VI tx_startup ret=%d\n", ret);
+ 		qcom_flame_vi_machine_revoke_locked(m, m->guard_generation);
+ 	}
+@@ -423,11 +427,33 @@
+ {
+ 	int ret;
+ 	lockdep_assert_held(m->lock);
+-	/* Actual source has supplied both independently verified normal
+-	 * port descriptors. Each real topology/common command is ACKed
+-	 * before the genuine TX hardware START. RX stream remains denied.
++	/*
++	 * TX already owns its group. Reserve the silent RX group before
++	 * addressing its TDM member, too. CFG/ON are not DEVICE_START.
++	 * Keep the owner's cookie across prepare -> trigger. The existing
++	 * revoke path releases an unstarted group without sending STOP.
+ 	 */
+-	ret = flame_audio_owner_apply_port_locked(m->owner, FLAME_AFE_COMMON_RX);
++	if (!m->tx_open || !m->confirm_muted_locked || !m->guard ||
++	    !m->guard->calibration_valid)
++		return -EAGAIN;
++	if (m->muted_rx_cookie || m->muted_rx_start_attempted ||
++	    m->normal_rx_open || m->normal_rx_substream)
++		return -EBUSY;
++	ret = flame_vi_epoch_check(m, false);
++	if (ret)
++		return ret;
++	ret = m->confirm_muted_locked(m->owner, m->guard_generation);
++	if (ret)
++		return ret;
++	ret = q6afe_flame_dai_muted_rx_group(snd_soc_rtd_to_cpu(m->rx, 0),
++					     m, true, &m->muted_rx_cookie);
++	if (ret)
++		return ret;
++	if (!m->muted_rx_cookie)
++		return -EPROTO;
++	ret = flame_vi_epoch_check(m, false);
++	if (!ret)
++		ret = flame_audio_owner_apply_port_locked(m->owner, FLAME_AFE_COMMON_RX);
+ 	if (!ret)
+ 		ret = flame_audio_owner_apply_port_locked(m->owner, FLAME_AFE_COMMON_TX);
+ 	if (!ret)
+@@ -723,18 +749,18 @@
+ 	int ret;
+ 
+ 	lockdep_assert_held(m->lock);
+-	if (m->muted_rx_cookie || m->muted_rx_start_attempted)
++	/* No late group creation: only consume the prepared owner cookie.
++	 * RX START still requires both SET pairs and live VI feedback.
++	 */
++	if (!m->muted_rx_cookie)
++		return -ESTALE;
++	if (m->muted_rx_start_attempted)
+ 		return -EBUSY;
+ 	ret = flame_audio_owner_muted_rx_ready_locked(m->owner);
+ 	if (!ret)
+ 		ret = m->confirm_muted_locked(m->owner, m->guard_generation);
+ 	if (ret)
+ 		return ret;
+-	ret = q6afe_flame_dai_muted_rx_group(rx, m, true, &m->muted_rx_cookie);
+-	if (ret)
+-		return ret;
+-	if (!m->muted_rx_cookie)
+-		return -EPROTO;
+ 	m->muted_rx_start_attempted = true;
+ 	ret = q6afe_flame_dai_muted_rx_start(rx, m, m->muted_rx_cookie);
+ 	if (!ret && !q6afe_tdm_dai_is_started_ack(rx))
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -42,6 +42,7 @@
+ #include "flame-fixed-global-lease.h"
+ #include "flame-afe-custom-lease.h"
+ #include "flame-protected-afe.h"
++#include "flame-audio-diag.h"
+ #include "q6afe.h"
+ #include "../flame-vi-machine.h"
+ 
+@@ -185,8 +186,21 @@
+ 	struct flame_core_global_ack media_ticket;
+ 	bool media_retired, clean_standby;
+ 	bool accepting;
++	/* R23-F23: latch permanent DSP parameter NACKs on identical DSP epoch + route
++	 * so ADSP_EBADPARAM cannot trigger an infinite 100ms recovery storm. Cleared
++	 * automatically on new binding_epoch (SSR), new session, or changed route. */
++	bool perm_reject_latched;
++	u64 perm_reject_binding_epoch;
++	int perm_reject_side;
++	s32 perm_reject_acdb_id;
++	s32 perm_reject_topology;
++	u32 perm_reject_stage;
++	u32 perm_reject_nack;
++	u32 perm_reject_suppressed;
+ };
+ 
++static void flame_diag_note_suppressed(void);
++
+ static bool flame_owner_same_hal_locked(struct flame_audio_owner *o,
+ 					const struct flame_audio_owner_session *s)
+ {
+@@ -780,6 +794,9 @@
+ 		s->accepting = true;
+ 		o->session = s;
+ 		*session = s;
++#ifdef __KERNEL__
++		flame_diag_event(FLAME_DIAG_OPEN, s->guard_generation, 0, 0, 0);
++#endif
+ 	}
+ out:
+ 	mutex_unlock(o->lock);
+@@ -1671,10 +1688,26 @@
+ 		ret = -EINVAL;
+ 		goto out;
+ 	}
++	i = r->path;
++#ifdef __KERNEL__
++	if (s->perm_reject_latched) {
++		if (v.binding_epoch != s->perm_reject_binding_epoch ||
++		    i != s->perm_reject_side ||
++		    r->acdb_id != s->perm_reject_acdb_id ||
++		    r->topology != s->perm_reject_topology) {
++			s->perm_reject_latched = false;
++			s->afe.slot[s->perm_reject_side].attempted = false;
++		} else {
++			s->perm_reject_suppressed++;
++			flame_diag_note_suppressed();
++			ret = -EINVAL;
++			goto out;
++		}
++	}
++#endif
+ 	ret = flame_owner_playback_epoch_locked(o, s, card);
+ 	if (ret)
+ 		goto out;
+-	i = r->path;
+ 	if ((s->route[i].have_topology && s->route[i].topology.acdb_id != r->acdb_id) ||
+ 	    (s->route[i].snapshot && s->route[i].common.acdb_id != r->acdb_id)) {
+ 		ret = -EKEYREJECTED;
+@@ -1716,6 +1749,13 @@
+ 	ret = flame_owner_view_locked(o, s, &view);
+ 	if (ret)
+ 		return ret;
++#ifdef __KERNEL__
++	if (s->perm_reject_latched && s->perm_reject_binding_epoch == view.binding_epoch) {
++		s->perm_reject_suppressed++;
++		flame_diag_note_suppressed();
++		return -EINVAL;
++	}
++#endif
+ 	r = &s->route[0];
+ 	if (!r->have_topology || !r->snapshot)
+ 		return -EAGAIN;
+@@ -1747,6 +1787,320 @@
+ static const struct kernel_param_ops flame_set_ops = { .get = flame_set_get };
+ module_param_cb(first_set_error, &flame_set_ops, NULL, 0400);
+ 
++/* =========================================================================
++ * Flame R23-F23 bounded read-only one-shot diagnostic snapshot (audio_diag)
++ * ========================================================================= */
++#define FLAME_DIAG_MAX_EVENTS 24
++
++struct flame_diag_ev {
++	u32 ms;
++	u8 tag;
++	u64 gen;
++	u32 a, b;
++	int ret;
++};
++
++struct flame_diag_gen_rec {
++	u32 start_ms;
++	u16 tx_grp_ok, rx_grp_ok, set_rx_ok, set_tx_ok;
++	int exit_ret;
++	char exit_reason[20];
++};
++
++static struct {
++	spinlock_t lock;
++	u64 cur_gen;
++	struct flame_diag_ev ev[FLAME_DIAG_MAX_EVENTS];
++	u32 ev_count;
++	struct flame_diag_gen_rec g[2];
++	bool core_recorded;
++	int core_ready_ret, core_map_ret, core_reg_ret, core_unmap_ret, core_final_ret, core_step;
++	u32 core_remote_status;
++	u32 grp_ok[2][3];
++	u32 grp_err[2][3];
++	int grp_first_err[2][3];
++	bool first_pkt_captured;
++	u8 first_pkt[64];
++	u16 first_pkt_size;
++	u32 first_rsp_opcode, first_rsp_token, first_rsp_status;
++	int first_reply_error, first_pkt_ret;
++	u32 ioctl56_count;
++	s32 ioctl56_first_type;
++	bool ioctl56_compat;
++	u32 set_rx_ok, set_tx_ok, tx_start_ok, rx_start_ok, cirrus_ok, unmute_ok;
++	u32 perm_latched_count, perm_suppressed_count;
++	int last_revoke_err;
++} flame_diag = {
++	.lock = __SPIN_LOCK_UNLOCKED(flame_diag.lock),
++	.ioctl56_first_type = -1,
++};
++
++static void flame_diag_note_suppressed(void)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&flame_diag.lock, flags);
++	flame_diag.perm_suppressed_count++;
++	spin_unlock_irqrestore(&flame_diag.lock, flags);
++}
++
++static const char *flame_diag_tag_name(u8 tag)
++{
++	switch (tag) {
++	case FLAME_DIAG_OPEN: return "OPEN";
++	case FLAME_DIAG_CORE_READY: return "C_RDY";
++	case FLAME_DIAG_CORE_MAP: return "C_MAP";
++	case FLAME_DIAG_CORE_REG: return "C_REG";
++	case FLAME_DIAG_CORE_UNMAP: return "C_UNM";
++	case FLAME_DIAG_CORE_DONE: return "C_DON";
++	case FLAME_DIAG_SP_LOAD: return "SP_LD";
++	case FLAME_DIAG_TX_GRP_CFG: return "TX_CFG";
++	case FLAME_DIAG_TX_GRP_ON: return "TX_ON";
++	case FLAME_DIAG_TX_GRP_OFF: return "TX_OFF";
++	case FLAME_DIAG_RX_GRP_CFG: return "RX_CFG";
++	case FLAME_DIAG_RX_GRP_ON: return "RX_ON";
++	case FLAME_DIAG_RX_GRP_OFF: return "RX_OFF";
++	case FLAME_DIAG_MUTE_CHK: return "MUTE";
++	case FLAME_DIAG_SET_TOP: return "SET_T";
++	case FLAME_DIAG_SET_COM: return "SET_C";
++	case FLAME_DIAG_TX_START: return "TX_ST";
++	case FLAME_DIAG_RX_START: return "RX_ST";
++	case FLAME_DIAG_CIRRUS_OK: return "CIRR";
++	case FLAME_DIAG_UNMUTE_OK: return "UNMT";
++	case FLAME_DIAG_REVOKE: return "REVK";
++	case FLAME_DIAG_GEN_BUMP: return "GEN+";
++	case FLAME_DIAG_PERM_LATCH: return "PLTCH";
++	default: return "?";
++	}
++}
++
++void flame_diag_event(enum flame_diag_tag tag, u64 gen, u32 a, u32 b, int ret)
++{
++	unsigned long flags;
++	u32 ms = (u32)ktime_to_ms(ktime_get_boottime());
++
++	spin_lock_irqsave(&flame_diag.lock, flags);
++	if (gen)
++		flame_diag.cur_gen = gen;
++	if (tag == FLAME_DIAG_OPEN && !flame_diag.g[0].start_ms)
++		flame_diag.g[0].start_ms = ms;
++	if (tag == FLAME_DIAG_GEN_BUMP && gen == 2 && !flame_diag.g[1].start_ms)
++		flame_diag.g[1].start_ms = ms;
++	if (tag == FLAME_DIAG_REVOKE)
++		flame_diag.last_revoke_err = ret;
++	if (tag == FLAME_DIAG_PERM_LATCH)
++		flame_diag.perm_latched_count++;
++	if (flame_diag.ev_count < FLAME_DIAG_MAX_EVENTS) {
++		struct flame_diag_ev *e = &flame_diag.ev[flame_diag.ev_count++];
++		e->ms = ms;
++		e->tag = (u8)tag;
++		e->gen = gen ?: flame_diag.cur_gen;
++		e->a = a;
++		e->b = b;
++		e->ret = ret;
++	}
++	spin_unlock_irqrestore(&flame_diag.lock, flags);
++}
++
++void flame_diag_core_v3(int ready_ret, int map_ret, int reg_ret, int unmap_ret,
++			int final_ret, u32 remote_status, int step)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&flame_diag.lock, flags);
++	if (!flame_diag.core_recorded) {
++		flame_diag.core_recorded = true;
++		flame_diag.core_ready_ret = ready_ret;
++		flame_diag.core_map_ret = map_ret;
++		flame_diag.core_reg_ret = reg_ret;
++		flame_diag.core_unmap_ret = unmap_ret;
++		flame_diag.core_final_ret = final_ret;
++		flame_diag.core_remote_status = remote_status;
++		flame_diag.core_step = step;
++	}
++	spin_unlock_irqrestore(&flame_diag.lock, flags);
++}
++
++void flame_diag_group(bool tx, unsigned int op, int ret)
++{
++	unsigned long flags;
++	int idx = tx ? 1 : 0;
++	enum flame_diag_tag tag;
++
++	if (op > 2)
++		return;
++	tag = tx ? (op == 0 ? FLAME_DIAG_TX_GRP_CFG : op == 1 ? FLAME_DIAG_TX_GRP_ON : FLAME_DIAG_TX_GRP_OFF)
++		 : (op == 0 ? FLAME_DIAG_RX_GRP_CFG : op == 1 ? FLAME_DIAG_RX_GRP_ON : FLAME_DIAG_RX_GRP_OFF);
++	spin_lock_irqsave(&flame_diag.lock, flags);
++	if (!ret) {
++		flame_diag.grp_ok[idx][op]++;
++		if (flame_diag.cur_gen == 1 || flame_diag.cur_gen == 2) {
++			if (tx && op == 1)
++				flame_diag.g[flame_diag.cur_gen - 1].tx_grp_ok++;
++			if (!tx && op == 1)
++				flame_diag.g[flame_diag.cur_gen - 1].rx_grp_ok++;
++		}
++	} else {
++		flame_diag.grp_err[idx][op]++;
++		if (!flame_diag.grp_first_err[idx][op])
++			flame_diag.grp_first_err[idx][op] = ret;
++	}
++	if (flame_diag.ev_count < FLAME_DIAG_MAX_EVENTS) {
++		struct flame_diag_ev *e = &flame_diag.ev[flame_diag.ev_count++];
++		e->ms = (u32)ktime_to_ms(ktime_get_boottime());
++		e->tag = (u8)tag;
++		e->gen = flame_diag.cur_gen;
++		e->a = idx;
++		e->b = op;
++		e->ret = ret;
++	}
++	spin_unlock_irqrestore(&flame_diag.lock, flags);
++}
++
++void flame_diag_capture_first_pkt(const void *pkt, u16 pkt_size,
++				  u32 rsp_opcode, u32 rsp_token,
++				  u32 rsp_status, int reply_error, int ret)
++{
++	unsigned long flags;
++	size_t copy_len;
++
++	if (!pkt || !pkt_size)
++		return;
++	spin_lock_irqsave(&flame_diag.lock, flags);
++	if (!flame_diag.first_pkt_captured) {
++		flame_diag.first_pkt_captured = true;
++		flame_diag.first_pkt_size = pkt_size;
++		copy_len = min_t(size_t, pkt_size, sizeof(flame_diag.first_pkt));
++		memcpy(flame_diag.first_pkt, pkt, copy_len);
++		flame_diag.first_rsp_opcode = rsp_opcode;
++		flame_diag.first_rsp_token = rsp_token;
++		flame_diag.first_rsp_status = rsp_status;
++		flame_diag.first_reply_error = reply_error;
++		flame_diag.first_pkt_ret = ret;
++	}
++	spin_unlock_irqrestore(&flame_diag.lock, flags);
++}
++
++void flame_diag_ioctl56(s32 type, bool compat)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&flame_diag.lock, flags);
++	if (!flame_diag.ioctl56_count) {
++		flame_diag.ioctl56_first_type = type;
++		flame_diag.ioctl56_compat = compat;
++	}
++	flame_diag.ioctl56_count++;
++	spin_unlock_irqrestore(&flame_diag.lock, flags);
++}
++
++void flame_diag_gen_exit(u64 gen, const char *reason, int ret)
++{
++	unsigned long flags;
++
++	if (gen != 1 && gen != 2)
++		return;
++	spin_lock_irqsave(&flame_diag.lock, flags);
++	if (!flame_diag.g[gen - 1].exit_reason[0]) {
++		strscpy(flame_diag.g[gen - 1].exit_reason, reason ?: "unknown",
++			sizeof(flame_diag.g[gen - 1].exit_reason));
++		flame_diag.g[gen - 1].exit_ret = ret;
++	}
++	spin_unlock_irqrestore(&flame_diag.lock, flags);
++}
++
++void flame_diag_progress_inc(enum flame_diag_tag tag, u64 gen, int ret)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&flame_diag.lock, flags);
++	if (!ret) {
++		switch (tag) {
++		case FLAME_DIAG_TX_START:
++			flame_diag.tx_start_ok++;
++			break;
++		case FLAME_DIAG_RX_START:
++			flame_diag.rx_start_ok++;
++			break;
++		case FLAME_DIAG_CIRRUS_OK:
++			flame_diag.cirrus_ok++;
++			break;
++		case FLAME_DIAG_UNMUTE_OK:
++			flame_diag.unmute_ok++;
++			break;
++		default:
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&flame_diag.lock, flags);
++}
++
++static int flame_diag_get(char *buf, const struct kernel_param *kp)
++{
++	unsigned long flags;
++	int n = 0;
++	u32 i;
++
++	spin_lock_irqsave(&flame_diag.lock, flags);
++	n += scnprintf(buf + n, PAGE_SIZE - n,
++		       "first_set=%s\n"
++		       "core_v3: rec=%d rdy=%d map=%d reg=%d unmap=%d final=%d status=0x%x step=%d\n"
++		       "tx_grp: cfg=%u/%u(%d) on=%u/%u(%d) off=%u/%u(%d)\n"
++		       "rx_grp: cfg=%u/%u(%d) on=%u/%u(%d) off=%u/%u(%d)\n"
++		       "gen1: start=%ums tx_on=%u rx_on=%u set_rx=%u set_tx=%u exit=%s(%d)\n"
++		       "gen2: start=%ums tx_on=%u rx_on=%u set_rx=%u set_tx=%u exit=%s(%d)\n"
++		       "prog: cur_gen=%llu set_rx=%u set_tx=%u tx_st=%u rx_st=%u cirrus=%u unmute=%u revoke_err=%d perm=%u/%u\n"
++		       "ioctl56: cnt=%u first_type=%d compat=%d\n",
++		       flame_first_set,
++		       flame_diag.core_recorded, flame_diag.core_ready_ret,
++		       flame_diag.core_map_ret, flame_diag.core_reg_ret,
++		       flame_diag.core_unmap_ret, flame_diag.core_final_ret,
++		       flame_diag.core_remote_status, flame_diag.core_step,
++		       flame_diag.grp_ok[1][0], flame_diag.grp_err[1][0], flame_diag.grp_first_err[1][0],
++		       flame_diag.grp_ok[1][1], flame_diag.grp_err[1][1], flame_diag.grp_first_err[1][1],
++		       flame_diag.grp_ok[1][2], flame_diag.grp_err[1][2], flame_diag.grp_first_err[1][2],
++		       flame_diag.grp_ok[0][0], flame_diag.grp_err[0][0], flame_diag.grp_first_err[0][0],
++		       flame_diag.grp_ok[0][1], flame_diag.grp_err[0][1], flame_diag.grp_first_err[0][1],
++		       flame_diag.grp_ok[0][2], flame_diag.grp_err[0][2], flame_diag.grp_first_err[0][2],
++		       flame_diag.g[0].start_ms, flame_diag.g[0].tx_grp_ok, flame_diag.g[0].rx_grp_ok,
++		       flame_diag.g[0].set_rx_ok, flame_diag.g[0].set_tx_ok,
++		       flame_diag.g[0].exit_reason[0] ? flame_diag.g[0].exit_reason : "none",
++		       flame_diag.g[0].exit_ret,
++		       flame_diag.g[1].start_ms, flame_diag.g[1].tx_grp_ok, flame_diag.g[1].rx_grp_ok,
++		       flame_diag.g[1].set_rx_ok, flame_diag.g[1].set_tx_ok,
++		       flame_diag.g[1].exit_reason[0] ? flame_diag.g[1].exit_reason : "none",
++		       flame_diag.g[1].exit_ret,
++		       flame_diag.cur_gen, flame_diag.set_rx_ok, flame_diag.set_tx_ok,
++		       flame_diag.tx_start_ok, flame_diag.rx_start_ok,
++		       flame_diag.cirrus_ok, flame_diag.unmute_ok,
++		       flame_diag.last_revoke_err, flame_diag.perm_latched_count,
++		       flame_diag.perm_suppressed_count,
++		       flame_diag.ioctl56_count, flame_diag.ioctl56_first_type,
++		       flame_diag.ioctl56_compat);
++	if (flame_diag.first_pkt_captured && n < PAGE_SIZE - 256) {
++		n += scnprintf(buf + n, PAGE_SIZE - n,
++			       "first_pkt(%uB) rsp: op=0x%x tok=0x%x st=0x%x rerr=%d ret=%d\nhex:",
++			       flame_diag.first_pkt_size, flame_diag.first_rsp_opcode,
++			       flame_diag.first_rsp_token, flame_diag.first_rsp_status,
++			       flame_diag.first_reply_error, flame_diag.first_pkt_ret);
++		for (i = 0; i < min_t(u32, flame_diag.first_pkt_size, 64); i++)
++			n += scnprintf(buf + n, PAGE_SIZE - n, "%s%02x",
++				       (i % 16 == 0) ? " " : "", flame_diag.first_pkt[i]);
++		n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
++	}
++	n += scnprintf(buf + n, PAGE_SIZE - n, "timeline(%u):", flame_diag.ev_count);
++	for (i = 0; i < flame_diag.ev_count && n < PAGE_SIZE - 64; i++) {
++		struct flame_diag_ev *e = &flame_diag.ev[i];
++		n += scnprintf(buf + n, PAGE_SIZE - n, "\n  %ums %s g=%llu a=%u b=%u r=%d",
++			       e->ms, flame_diag_tag_name(e->tag), e->gen, e->a, e->b, e->ret);
++	}
++	n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
++	spin_unlock_irqrestore(&flame_diag.lock, flags);
++	return n;
++}
++static const struct kernel_param_ops flame_diag_ops = { .get = flame_diag_get };
++module_param_cb(audio_diag, &flame_diag_ops, NULL, 0400);
++
+ int flame_audio_owner_apply_port_locked(struct flame_audio_owner *o, enum flame_cal_type type)
+ {
+ 	struct flame_set_progress progress = { };
+@@ -1809,21 +2163,64 @@
+ 				  progress.stage, progress.pkt_size, progress.sent, progress.stage_sent,
+ 				  progress.acked, progress.nack, ret);
+ 		spin_unlock(&flame_set_lock);
+-		/* Clear the provisional port attempt when the failing stage never entered
+-		 * GLINK TX (-EBUSY) or stage-1 topology SET received a matched terminal DSP
+-		 * rejection on a still-quiescent port. */
++		/* R23-F23: Distinguish retryable (-EBUSY unsent, ADSP_EBUSY/ENOTREADY)
++		 * from permanent DSP parameter NACK (ADSP_EBADPARAM/EUNSUPPORTED) and
++		 * unknown transport state (timeout/short-send/malformed). */
++#ifdef __KERNEL__
++		flame_diag_event(progress.stage == 2 ? FLAME_DIAG_SET_COM : FLAME_DIAG_SET_TOP,
++				 s->guard_generation, i, progress.nack, ret);
++		flame_diag_gen_exit(s->guard_generation, "apply_port_err", ret);
++		if ((!progress.sent && !progress.acked) ||
++		    (!progress.stage_sent && ret == -EBUSY && q6afe_tdm_dai_is_quiescent(dai)) ||
++		    ((progress.nack == 10 || progress.nack == 6) &&
++		     (progress.stage == 1 || progress.stage == 2) &&
++		     q6afe_tdm_dai_is_quiescent(dai))) {
++			s->afe.slot[i].attempted = false;
++		} else if (progress.nack && (progress.stage == 1 || progress.stage == 2) &&
++			   q6afe_tdm_dai_is_quiescent(dai)) {
++			s->perm_reject_latched = true;
++			s->perm_reject_binding_epoch = v.binding_epoch;
++			s->perm_reject_side = i;
++			s->perm_reject_acdb_id = route->common.acdb_id;
++			s->perm_reject_topology = route->topology.topology;
++			s->perm_reject_stage = progress.stage;
++			s->perm_reject_nack = progress.nack;
++			flame_diag_event(FLAME_DIAG_PERM_LATCH, s->guard_generation,
++					 route->common.acdb_id, progress.nack, ret);
++		}
++#else
+ 		if ((!progress.sent && !progress.acked) ||
+ 		    (!progress.stage_sent && ret == -EBUSY && q6afe_tdm_dai_is_quiescent(dai)) ||
+ 		    (progress.nack && (progress.stage == 1 || progress.stage == 2) &&
+ 		     q6afe_tdm_dai_is_quiescent(dai)))
+ 			s->afe.slot[i].attempted = false;
++#endif
+ 	}
+ 	if (!ret) {
+ 		route->topology_common_acked = true;
+ 		ret = flame_cirrus_guard_topology_ack(&s->guard, s->guard_generation,
+ 						 i ? FLAME_CIRRUS_TX : FLAME_CIRRUS_RX);
+-		if (!ret)
++		if (!ret) {
+ 			dev_info(o->card->dev, "Flame normal AFE %s topology/common ACK\n", i ? "TX" : "RX");
++#ifdef __KERNEL__
++			{
++				unsigned long dflags;
++				spin_lock_irqsave(&flame_diag.lock, dflags);
++				if (i)
++					flame_diag.set_tx_ok++;
++				else
++					flame_diag.set_rx_ok++;
++				if (s->guard_generation == 1 || s->guard_generation == 2) {
++					if (i)
++						flame_diag.g[s->guard_generation - 1].set_tx_ok++;
++					else
++						flame_diag.g[s->guard_generation - 1].set_rx_ok++;
++				}
++				spin_unlock_irqrestore(&flame_diag.lock, dflags);
++			}
++			flame_diag_event(FLAME_DIAG_SET_COM, s->guard_generation, i, route->common.acdb_id, 0);
++#endif
++		}
+ 	}
+ 	if (ret) {
+ 		/* No attempted resource may be reused; close actual physical
+@@ -2036,6 +2433,10 @@
+ 	o->last_guard_epoch = s->guard_generation;
+ 	dev_info(card->dev, "Flame normal clean standby new generation=%llu\n",
+ 		 s->guard_generation);
++#ifdef __KERNEL__
++	flame_diag_gen_exit(s->guard_generation - 1, "clean_standby", 0);
++	flame_diag_event(FLAME_DIAG_GEN_BUMP, s->guard_generation, 1, 0, 0);
++#endif
+ 	return 0;
+ }
+ 
+@@ -2136,6 +2537,10 @@
+ 	o->last_guard_epoch = s->guard_generation;
+ 	dev_info(card->dev, "Flame normal pre-unmute recovery new generation=%llu\n",
+ 		 s->guard_generation);
++#ifdef __KERNEL__
++	flame_diag_gen_exit(s->guard_generation - 1, "pre_unmute_abort", 0);
++	flame_diag_event(FLAME_DIAG_GEN_BUMP, s->guard_generation, 2, 0, 0);
++#endif
+ 	return 0;
+ }
+ 
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -33,6 +33,7 @@
+ #include "q6afe-instance-id.h"
+ #include "flame-cirrus-real.h"
+ #include "flame-vi-report.h"
++#include "flame-audio-diag.h"
+ #include <linux/soc/qcom/flame-apr-space.h>
+ #include <linux/unaligned.h>
+ #endif
+@@ -1465,6 +1466,13 @@
+ 			*nack = status;
+ 		dev_err(afe->dev, "DSP returned error[%x]\n", status);
+ 		ret = -EINVAL;
++#ifdef __KERNEL__
++		if (pkt->hdr.opcode == FLAME_AFE_SET_PARAM_V3 ||
++		    pkt->hdr.opcode == AFE_PORT_CMD_SET_PARAM_V2)
++			flame_diag_capture_first_pkt(pkt, pkt->hdr.pkt_size,
++						     rsp_opcode, pkt->hdr.token,
++						     status, reply_error, ret);
++#endif
+ 	} else if (client_handle && !handle) {
+ 		ret = -EPROTO;
+ 	} else {
+@@ -1587,7 +1595,13 @@
+ 		put_unaligned_le16(group, p);
+ 		put_unaligned_le16(op == FLAME_GROUP_ON, p + 2);
+ 	}
+-	return afe_apr_send_pkt_handle_mode_locked(port->afe, pkt, port, pkt->hdr.opcode, NULL, true);
++	{
++		int gret = afe_apr_send_pkt_handle_mode_locked(port->afe, pkt, port, pkt->hdr.opcode, NULL, true);
++#ifdef __KERNEL__
++		flame_diag_group(tx, op, gret);
++#endif
++		return gret;
++	}
+ }
+ 
+ static atomic64_t flame_rx_unique = ATOMIC64_INIT(0);
+@@ -2127,6 +2141,15 @@
+ 	lockdep_assert_held(&afe->lock);
+ 	p->stage = stage;
+ 	p->pkt_size = pkt->hdr.pkt_size;
++	/* Both port SETs run under the AFE lock, with a live group of
++	 * the same wire format. Never infer group ownership from idle.
++	 */
++	if (!port->flame_group_claimed ||
++	    afe->flame_group_state[port->token == TERTIARY_TDM_TX_0] != FLAME_TDM_GROUP_ACKED ||
++	    (strict && !port->flame_group_iid) ||
++	    (port->token == TERTIARY_TDM_RX_0 &&
++	     (!port->flame_rx_cookie || port->flame_rx_borrow_cookie)))
++		return -ESTALE;
+ 	for (retry = 0; ; retry++) {
+ 		p->nack = 0;
+ 		p->stage_sent = false;
+--- a/sound/soc/qcom/qdsp6/q6core.c
++++ b/sound/soc/qcom/qdsp6/q6core.c
+@@ -24,6 +24,7 @@
+ #include "flame-provider-pair.h"
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+ #include "flame-avcs-v3-transaction.h"
++#include "flame-audio-diag.h"
+ #include "flame-core-cal-dma.h"
+ #endif
+ #include "q6dsp-errno.h"
+@@ -1241,6 +1242,10 @@
+ 		dev_info(&core->adev->dev, "Flame AVCS R14 local release complete; factory V3 registered; no playback\n");
+ 	else
+ 		dev_info(&core->adev->dev, "Flame AVCS R14 local release complete; genuine HAL type39 V3 registered; no playback\n");
++#ifdef __KERNEL__
++	flame_diag_core_v3(0, 0, 0, 0, 0, 0, *step);
++	flame_diag_event(FLAME_DIAG_CORE_DONE, 0, (u32)*step, 0, 0);
++#endif
+ 	mutex_unlock(&core->lock);
+ 	return 0;
+ map_never_called:
+@@ -1272,6 +1277,11 @@
+ 		 "Flame AVCS STOP diagnosis step=%d matched_reject=%u status=0x%08x\n",
+ 		 *step, (unsigned int)!!remote_status, remote_status);
+ 	dev_warn(&core->adev->dev, "Flame AVCS R14 STOP step=%d ret=%d; no retry or guessed cleanup\n", *step, ret);
++#ifdef __KERNEL__
++	flame_diag_core_v3(0, *step == 50 ? ret : 0, *step == 51 ? ret : 0, *step == 52 ? ret : 0,
++			   ret ?: -EIO, remote_status, *step);
++	flame_diag_event(FLAME_DIAG_CORE_DONE, 0, (u32)*step, remote_status, ret ?: -EIO);
++#endif
+ 	return ret ?: -EIO;
+ release_unsent:
+ 	/* No descriptor handed to APR on this path. Preserve evidence if
+--- a/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-cal-endpoint.c
+@@ -16,6 +16,7 @@
+ #include <linux/user_namespace.h>
+ #include <uapi/linux/lsm.h>
+ #include "flame-audio-cal-endpoint.h"
++#include "flame-audio-diag.h"
+ #include <linux/flame-audio-heap-identity.h>
+ 
+ /* From original public AID_AUDIOSERVER and the actual running service.
+@@ -379,6 +380,15 @@
+ 	if (bytes != 32 && bytes != 36 && bytes != 40 && bytes != 44 &&
+ 	    bytes != 48 && bytes != 52 &&
+ 	    !(op == FLAME_CAL_SET && bytes == FLAME_AFE_HW_DELAY_BYTES)) {
++#ifdef __KERNEL__
++		if (op == FLAME_CAL_SET && bytes == 56) {
++			s32 hdr3[3] = { 0, 0, -1 };
++			if (!copy_from_user(hdr3, arg, sizeof(hdr3)))
++				flame_diag_ioctl56(hdr3[2], compat);
++			else
++				flame_diag_ioctl56(-2, compat);
++		}
++#endif
+ 		pr_info_ratelimited("Flame normal cal ioctl phase=length op=%d bytes=%d compat=%d ret=%d\n",
+ 				    op, bytes, compat, -EINVAL);
+ 		return -EINVAL;
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/flame-audio-diag.h
+@@ -0,0 +1,62 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Flame R23-F23 bounded, read-only, first-root-cause-preserving audio
++ * diagnostic snapshot. Immune to dmesg ring-buffer wrap; zero behavioral
++ * impact on normal audio paths.
++ */
++#ifndef FLAME_AUDIO_DIAG_H
++#define FLAME_AUDIO_DIAG_H
++
++#include <linux/types.h>
++
++enum flame_diag_tag {
++	FLAME_DIAG_OPEN = 1,
++	FLAME_DIAG_CORE_READY,
++	FLAME_DIAG_CORE_MAP,
++	FLAME_DIAG_CORE_REG,
++	FLAME_DIAG_CORE_UNMAP,
++	FLAME_DIAG_CORE_DONE,
++	FLAME_DIAG_SP_LOAD,
++	FLAME_DIAG_TX_GRP_CFG,
++	FLAME_DIAG_TX_GRP_ON,
++	FLAME_DIAG_TX_GRP_OFF,
++	FLAME_DIAG_RX_GRP_CFG,
++	FLAME_DIAG_RX_GRP_ON,
++	FLAME_DIAG_RX_GRP_OFF,
++	FLAME_DIAG_MUTE_CHK,
++	FLAME_DIAG_SET_TOP,
++	FLAME_DIAG_SET_COM,
++	FLAME_DIAG_TX_START,
++	FLAME_DIAG_RX_START,
++	FLAME_DIAG_CIRRUS_OK,
++	FLAME_DIAG_UNMUTE_OK,
++	FLAME_DIAG_REVOKE,
++	FLAME_DIAG_GEN_BUMP,
++	FLAME_DIAG_PERM_LATCH,
++};
++
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++void flame_diag_event(enum flame_diag_tag tag, u64 gen, u32 a, u32 b, int ret);
++void flame_diag_core_v3(int ready_ret, int map_ret, int reg_ret, int unmap_ret,
++			int final_ret, u32 remote_status, int step);
++void flame_diag_group(bool tx, unsigned int op, int ret);
++void flame_diag_capture_first_pkt(const void *pkt, u16 pkt_size,
++				  u32 rsp_opcode, u32 rsp_token,
++				  u32 rsp_status, int reply_error, int ret);
++void flame_diag_ioctl56(s32 type, bool compat);
++void flame_diag_gen_exit(u64 gen, const char *reason, int ret);
++void flame_diag_progress_inc(enum flame_diag_tag tag, u64 gen, int ret);
++#else
++static inline void flame_diag_event(enum flame_diag_tag tag, u64 gen, u32 a, u32 b, int ret) {}
++static inline void flame_diag_core_v3(int ready_ret, int map_ret, int reg_ret, int unmap_ret,
++				      int final_ret, u32 remote_status, int step) {}
++static inline void flame_diag_group(bool tx, unsigned int op, int ret) {}
++static inline void flame_diag_capture_first_pkt(const void *pkt, u16 pkt_size,
++						u32 rsp_opcode, u32 rsp_token,
++						u32 rsp_status, int reply_error, int ret) {}
++static inline void flame_diag_ioctl56(s32 type, bool compat) {}
++static inline void flame_diag_gen_exit(u64 gen, const char *reason, int ret) {}
++static inline void flame_diag_progress_inc(enum flame_diag_tag tag, u64 gen, int ret) {}
++#endif
++
++#endif /* FLAME_AUDIO_DIAG_H */
