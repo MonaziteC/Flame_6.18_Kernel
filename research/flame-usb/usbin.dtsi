@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* Only for a tree without the integrated Flame USBIN provider. */
+&spmi_bus {
+	pmic@2 {
+		flame_usbin_status: usb-in-status@1300 {
+			compatible = "google,flame-pm8150b-usbin-status";
+			reg = <0x1300>;
+		};
+	};
+};
+
+&usb_1 {
+	google,flame-vbus-status = <&flame_usbin_status>;
+};

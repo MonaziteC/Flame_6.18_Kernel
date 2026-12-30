@@ -1,0 +1,74 @@
+--- a/drivers/usb/dwc3/dwc3-qcom-legacy.c
++++ b/drivers/usb/dwc3/dwc3-qcom-legacy.c
+@@ -97,6 +97,7 @@
+ 	struct notifier_block	flame_vbus_nb;
+ 	struct delayed_work	flame_vbus_work;
+ 	struct usb_gadget	*flame_vbus_gadget;
++	bool			flame_vbus_ss;
+ 	bool			flame_vbus_started;
+ 	bool			flame_vbus_valid;
+ 	bool			flame_vbus_present;
+@@ -144,7 +145,7 @@
+ }
+ 
+ #if IS_REACHABLE(CONFIG_POWER_SUPPLY) && IS_REACHABLE(CONFIG_USB_GADGET)
+-/* Flame has a fixed USB2 peripheral and a separate, read-only PMIC USB
++/* Flame has a fixed USB2 or USB3 peripheral and a separate, read-only PMIC USB
+  * input provider. The legacy glue otherwise forces session-valid forever
+  * and never gets a physical detach event. Do not infer connection from
+  * ONLINE (a charging-policy state) or synthesize Android gadget events.
+@@ -160,6 +161,11 @@
+ 	 */
+ 	return (old & ~UTMI_OTG_VBUS_VALID) | SW_SESSVLD_SEL |
+ 		(present ? UTMI_OTG_VBUS_VALID : 0);
++}
++
++static u32 dwc3_qcom_flame_ss_session(u32 old, bool present)
++{
++	return (old & ~LANE0_PWR_PRESENT) | (present ? LANE0_PWR_PRESENT : 0);
+ }
+ 
+ static bool dwc3_qcom_flame_report(bool valid, bool previous,
+@@ -270,6 +276,13 @@
+ 	ret = pm_runtime_resume_and_get(qcom->dev);
+ 	if (ret < 0)
+ 		goto unlock;
++	/* Publish both session bits before notifying the fixed UDC. */
++	if (qcom->flame_vbus_ss) {
++		reg = readl(qcom->qscratch_base + QSCRATCH_SS_PHY_CTRL);
++		writel(dwc3_qcom_flame_ss_session(reg, present),
++		       qcom->qscratch_base + QSCRATCH_SS_PHY_CTRL);
++		readl(qcom->qscratch_base + QSCRATCH_SS_PHY_CTRL);
++	}
+ 	reg = readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
+ 	writel(dwc3_qcom_flame_hs_session(reg, present),
+ 	       qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
+@@ -319,16 +332,19 @@
+ 
+ static void dwc3_qcom_flame_vbus_start(struct dwc3_qcom *qcom)
+ {
++	enum usb_device_speed speed;
+ 	struct device_node *np;
+ 	int ret;
+ 
+ 	if (!of_property_present(qcom->dev->of_node, FLAME_VBUS_PROPERTY))
+ 		return;
+ 	np = of_parse_phandle(qcom->dev->of_node, FLAME_VBUS_PROPERTY, 0);
++	speed = usb_get_maximum_speed(&qcom->dwc3->dev);
+ 	if (!of_machine_is_compatible("google,floral-sm8150") ||
+ 	    !of_device_is_compatible(qcom->dev->of_node, "qcom,sm8150-dwc3") ||
+ 	    qcom->mode != USB_DR_MODE_PERIPHERAL ||
+-	    usb_get_maximum_speed(&qcom->dwc3->dev) != USB_SPEED_HIGH ||
++	    (speed != USB_SPEED_HIGH && speed != USB_SPEED_SUPER) ||
++	    of_property_present(qcom->dwc3->dev.of_node, "usb-role-switch") ||
+ 	    of_property_present(qcom->dev->of_node, "extcon") ||
+ 	    !np || !of_device_is_available(np) ||
+ 	    !of_device_is_compatible(np, "google,flame-pm8150b-usbin-status")) {
+@@ -337,6 +353,7 @@
+ 		return;
+ 	}
+ 	of_node_put(np);
++	qcom->flame_vbus_ss = speed == USB_SPEED_SUPER;
+ 	INIT_DEFERRABLE_WORK(&qcom->flame_vbus_work, dwc3_qcom_flame_vbus_work);
+ 	qcom->flame_vbus_nb.notifier_call = dwc3_qcom_flame_vbus_notify;
+ 	ret = power_supply_reg_notifier(&qcom->flame_vbus_nb);

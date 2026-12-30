@@ -1,0 +1,552 @@
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1087,6 +1087,15 @@
+ 	  adds support for the SMB2 switch mode battery charger found
+ 	  in PMI8998 and related PMICs.
+ 
++config CHARGER_PM8150B_USBIN_STATUS
++	tristate "Read-only PM8150B USB input status on Google Flame"
++	depends on MFD_SPMI_PMIC && OF
++	help
++	  Report the real external USB input presence and selected valid
++	  input power path on Pixel 4. No charging, voltage, current or
++	  protection configuration is performed. Do not enable alongside a
++	  full PM8150B SMB5 charger driver for the same device.
++
+ config FUEL_GAUGE_MM8013
+ 	tristate "Mitsumi MM8013 fuel gauge driver"
+ 	depends on I2C
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -124,4 +124,5 @@
+ obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
+ obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_smbx.o
++obj-$(CONFIG_CHARGER_PM8150B_USBIN_STATUS) += pm8150b_usbin_status.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
+diff --git a/drivers/power/supply/pm8150b_usbin_status.c b/drivers/power/supply/pm8150b_usbin_status.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/power/supply/pm8150b_usbin_status.c
+@@ -0,0 +1,229 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Read-only USB input power-supply reporting for the Pixel 4 PM8150B.
++ *
++ * Source: Google kernel/msm Android12L 82a738b32e3f715728b846f8908083286287cb06
++ * drivers/power/supply/qcom/smb5-reg.h (DCDC_BASE, POWER_PATH_STATUS_REG,
++ * USBIN_BASE, INT_RT_STS_OFFSET, USBIN_PLUGIN_RT_STS_BIT) and
++ * smb5-lib.c smblib_get_prop_usb_present()/smblib_get_prop_usb_online().
++ *
++ * Report the hardware truth, not an estimate from battery current or
++ * USB enumeration. Do not configure charger policy, APSD, AICL, voltage,
++ * current, OTG, Type-C, thermal limits, or any protection register.
++ */
++#include <linux/bits.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/regmap.h>
++#include <linux/workqueue.h>
++
++#define PM8150B_USBIN_RT_STS	0x1310
++#define PM8150B_USBIN_PLUGIN	BIT(4)
++#define PM8150B_POWER_PATH_STS	0x110b
++#define PM8150B_USE_USBIN	BIT(4)
++#define PM8150B_VALID_INPUT	BIT(0)
++#define PM8150B_USB_SUSPENDED	BIT(6)
++
++struct pm8150b_usb_state {
++	bool present;
++	bool online;
++};
++
++struct pm8150b_usbin {
++	struct regmap *regmap;
++	struct power_supply *psy;
++	struct mutex lock;
++	struct delayed_work poll_work;
++	struct pm8150b_usb_state last;
++	bool last_valid;
++};
++
++static int pm8150b_usb_read_present(struct pm8150b_usbin *u, bool *present)
++{
++	unsigned int status;
++	int ret;
++
++	ret = regmap_read(u->regmap, PM8150B_USBIN_RT_STS, &status);
++	if (!ret)
++		*present = !!(status & PM8150B_USBIN_PLUGIN);
++	return ret;
++}
++
++static int pm8150b_usb_read_state(struct pm8150b_usbin *u,
++				 struct pm8150b_usb_state *state)
++{
++	bool after;
++	unsigned int path;
++	int ret;
++
++	ret = pm8150b_usb_read_present(u, &state->present);
++	if (ret)
++		return ret;
++	state->online = false;
++	if (!state->present)
++		return 0;
++	ret = regmap_read(u->regmap, PM8150B_POWER_PATH_STS, &path);
++	if (ret)
++		return ret;
++	ret = pm8150b_usb_read_present(u, &after);
++	if (ret)
++		return ret;
++	/* Never combine samples across a detected unplug edge. */
++	if (after != state->present)
++		return -EAGAIN;
++
++	/* Stock normal path requires both USE_USBIN and valid input. In
++	 * addition refuse suspended input. An OTG/source or DC-only supply
++	 * is not sufficient. PRESENT alone must not imply ONLINE.
++	 */
++	state->online = (path & PM8150B_USE_USBIN) &&
++			(path & PM8150B_VALID_INPUT) &&
++			!(path & PM8150B_USB_SUSPENDED);
++	return 0;
++}
++
++static enum power_supply_property pm8150b_usb_props[] = {
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_ONLINE,
++};
++
++static int pm8150b_usb_get_prop(struct power_supply *psy,
++			      enum power_supply_property prop,
++			      union power_supply_propval *val)
++{
++	struct pm8150b_usbin *u = power_supply_get_drvdata(psy);
++	struct pm8150b_usb_state state;
++	bool present;
++	int ret;
++
++	switch (prop) {
++	case POWER_SUPPLY_PROP_PRESENT:
++		ret = pm8150b_usb_read_present(u, &present);
++		if (!ret)
++			val->intval = present;
++		return ret;
++	case POWER_SUPPLY_PROP_ONLINE:
++		ret = pm8150b_usb_read_state(u, &state);
++		if (!ret)
++			val->intval = state.online;
++		return ret;
++	default:
++		return -EINVAL;
++	}
++}
++
++/* Real hardware status changes only; errors do not manufacture a state. */
++static void pm8150b_usb_notify(struct pm8150b_usbin *u)
++{
++	struct pm8150b_usb_state state;
++	bool changed = false;
++	int ret;
++
++	mutex_lock(&u->lock);
++	ret = pm8150b_usb_read_state(u, &state);
++	if (!ret && (!u->last_valid || state.present != u->last.present ||
++		     state.online != u->last.online)) {
++		u->last = state;
++		u->last_valid = true;
++		changed = true;
++	}
++	mutex_unlock(&u->lock);
++	if (changed)
++		power_supply_changed(u->psy);
++}
++
++/* The selected path may settle after a physical plug event. Deferrable,
++ * freezable work reads only when already awake; no timer wakeup and no
++ * periodic duplicate uevent. Unlike the full SMB5 charger driver, this
++ * status-only device must not configure/acknowledge PMIC charger IRQs.
++ */
++static void pm8150b_usb_poll(struct work_struct *work)
++{
++	struct pm8150b_usbin *u =
++		container_of(to_delayed_work(work), struct pm8150b_usbin, poll_work);
++
++	pm8150b_usb_notify(u);
++	queue_delayed_work(system_freezable_wq, &u->poll_work,
++			   round_jiffies_relative(5 * HZ));
++}
++
++static void pm8150b_usb_cancel(void *data)
++{
++	struct pm8150b_usbin *u = data;
++
++	disable_delayed_work_sync(&u->poll_work);
++}
++
++static const struct power_supply_desc pm8150b_usb_desc = {
++	.name = "usb",
++	.type = POWER_SUPPLY_TYPE_USB,
++	.properties = pm8150b_usb_props,
++	.num_properties = ARRAY_SIZE(pm8150b_usb_props),
++	.get_property = pm8150b_usb_get_prop,
++};
++
++static int pm8150b_usb_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct power_supply_config cfg = {};
++	struct pm8150b_usbin *u;
++	u32 base, sid;
++	int ret;
++
++	if (!of_machine_is_compatible("google,floral-sm8150") ||
++	    !dev->parent || !dev->parent->of_node ||
++	    !of_device_is_compatible(dev->parent->of_node, "qcom,pm8150b") ||
++	    of_property_read_u32_index(dev->parent->of_node, "reg", 0, &sid) ||
++	    sid != 2 || of_property_read_u32(dev->of_node, "reg", &base) ||
++	    base != 0x1300)
++		return -ENODEV;
++	u = devm_kzalloc(dev, sizeof(*u), GFP_KERNEL);
++	if (!u)
++		return -ENOMEM;
++	u->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!u->regmap)
++		return -EPROBE_DEFER;
++	mutex_init(&u->lock);
++	cfg.drv_data = u;
++	cfg.fwnode = dev_fwnode(dev);
++	u->psy = devm_power_supply_register(dev, &pm8150b_usb_desc, &cfg);
++	if (IS_ERR(u->psy))
++		return dev_err_probe(dev, PTR_ERR(u->psy),
++				     "failed to register USB input status\n");
++
++	/* Devres release order: poll -> power supply -> private memory.
++	 * No callback can touch the released power supply.
++	 */
++	INIT_DEFERRABLE_WORK(&u->poll_work, pm8150b_usb_poll);
++	ret = devm_add_action_or_reset(dev, pm8150b_usb_cancel, u);
++	if (ret)
++		return ret;
++	/* Do not change interrupt configuration or contend for charger
++	 * event ownership. Keep initial reads out of the synchronous probe;
++	 * normal power-supply property reads remain direct hardware reads.
++	 */
++	queue_delayed_work(system_freezable_wq, &u->poll_work, 0);
++	dev_info(dev, "read-only PM8150B USB input status registered (poll-only)\n");
++	return 0;
++}
++
++static const struct of_device_id pm8150b_usb_match[] = {
++	{ .compatible = "google,flame-pm8150b-usbin-status" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, pm8150b_usb_match);
++
++static struct platform_driver pm8150b_usb_driver = {
++	.probe = pm8150b_usb_probe,
++	.driver = {
++		.name = "pm8150b-usbin-status",
++		.of_match_table = pm8150b_usb_match,
++	},
++};
++module_platform_driver(pm8150b_usb_driver);
++
++MODULE_DESCRIPTION("Read-only Pixel 4 PM8150B USB input status");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/usb/dwc3/dwc3-qcom-legacy.c b/drivers/usb/dwc3/dwc3-qcom-legacy.c
+--- a/drivers/usb/dwc3/dwc3-qcom-legacy.c
++++ b/drivers/usb/dwc3/dwc3-qcom-legacy.c
+@@ -15,6 +15,8 @@
+ #include <linux/extcon.h>
+ #include <linux/interconnect.h>
+ #include <linux/of_platform.h>
++#include <linux/power_supply.h>
++#include <linux/workqueue.h>
+ #include <linux/platform_device.h>
+ #include <linux/phy/phy.h>
+ #include <linux/usb/of.h>
+@@ -90,6 +92,16 @@
+ 	bool			pm_suspended;
+ 	struct icc_path		*icc_path_ddr;
+ 	struct icc_path		*icc_path_apps;
++#if IS_REACHABLE(CONFIG_POWER_SUPPLY) && IS_REACHABLE(CONFIG_USB_GADGET)
++	struct power_supply	*flame_vbus_psy;
++	struct notifier_block	flame_vbus_nb;
++	struct delayed_work	flame_vbus_work;
++	struct usb_gadget	*flame_vbus_gadget;
++	bool			flame_vbus_started;
++	bool			flame_vbus_valid;
++	bool			flame_vbus_present;
++	bool			flame_vbus_refresh;
++#endif
+ };
+ 
+ static inline void dwc3_qcom_setbits(void __iomem *base, u32 offset, u32 val)
+@@ -130,6 +142,236 @@
+ 				  UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL);
+ 	}
+ }
++
++#if IS_REACHABLE(CONFIG_POWER_SUPPLY) && IS_REACHABLE(CONFIG_USB_GADGET)
++/* Flame has a fixed USB2 peripheral and a separate, read-only PMIC USB
++ * input provider. The legacy glue otherwise forces session-valid forever
++ * and never gets a physical detach event. Do not infer connection from
++ * ONLINE (a charging-policy state) or synthesize Android gadget events.
++ */
++#define FLAME_VBUS_PROPERTY "google,flame-vbus-status"
++#define FLAME_VBUS_RECHECK_MS 1000
++
++static u32 dwc3_qcom_flame_hs_session(u32 old, bool present)
++{
++	/* Keep the known SW session selector in effect and report the actual
++	 * VBUS value. Stock MSM also sets/clears UTMI_OTG_VBUS_VALID on
++	 * data-session attach/detach. Other QSCRATCH bits remain untouched.
++	 */
++	return (old & ~UTMI_OTG_VBUS_VALID) | SW_SESSVLD_SEL |
++		(present ? UTMI_OTG_VBUS_VALID : 0);
++}
++
++static bool dwc3_qcom_flame_report(bool valid, bool previous,
++				  bool new_gadget, bool present)
++{
++	/* A new UDC starts with vbus=true. Don't reset already working early
++	 * CDC/ADB on the first present sample. Seed absent UDCs and report
++	 * all subsequent genuine edges for the same registered gadget.
++	 */
++	if (new_gadget || !valid)
++		return !present;
++	return previous != present;
++}
++
++static struct power_supply *dwc3_qcom_flame_vbus_get(struct dwc3_qcom *qcom)
++{
++	struct device_node *np;
++	struct platform_device *provider;
++	struct power_supply *psy = NULL;
++
++	np = of_parse_phandle(qcom->dev->of_node, FLAME_VBUS_PROPERTY, 0);
++	if (!np)
++		return NULL;
++	provider = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!provider)
++		return NULL;
++
++	/* Don't delay DWC3/early CDC probe for a not-yet-ready battery
++	 * provider. Acquire only the exact, already-bound supplier. A
++	 * managed device link makes later supplier unbind remove this
++	 * consumer first, before the power supply's private data disappears.
++	 */
++	if (!device_trylock(&provider->dev))
++		goto put;
++	if (!device_is_bound(&provider->dev))
++		goto unlock;
++	psy = power_supply_get_by_reference(dev_fwnode(qcom->dev),
++					    FLAME_VBUS_PROPERTY);
++	if (IS_ERR_OR_NULL(psy)) {
++		psy = NULL;
++		goto unlock;
++	}
++	if (psy->dev.parent != &provider->dev ||
++	    psy->desc->type != POWER_SUPPLY_TYPE_USB ||
++	    !device_link_add(qcom->dev, &provider->dev,
++				DL_FLAG_AUTOREMOVE_CONSUMER)) {
++		power_supply_put(psy);
++		psy = NULL;
++	}
++
++unlock:
++	device_unlock(&provider->dev);
++put:
++	put_device(&provider->dev);
++	return psy;
++}
++
++static void dwc3_qcom_flame_vbus_work(struct work_struct *work)
++{
++	struct dwc3_qcom *qcom = container_of(to_delayed_work(work),
++					     struct dwc3_qcom, flame_vbus_work);
++	struct device *child = &qcom->dwc3->dev;
++	struct power_supply *psy = READ_ONCE(qcom->flame_vbus_psy);
++	union power_supply_propval val;
++	struct dwc3 *dwc;
++	struct usb_gadget *gadget;
++	bool present, new_gadget, changed;
++	u32 reg;
++	int ret;
++
++	if (!psy) {
++		psy = dwc3_qcom_flame_vbus_get(qcom);
++		if (!psy)
++			goto again;
++		WRITE_ONCE(qcom->flame_vbus_psy, psy);
++		dev_info(qcom->dev, "Flame: physical USB session provider bound\n");
++	}
++
++	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_PRESENT, &val);
++	if (ret || (val.intval != 0 && val.intval != 1))
++		goto again;
++	present = val.intval;
++
++	/* The child is fixed peripheral, but may still be probing or may
++	 * unbind independently. Never use a stale dwc/gadget pointer.
++	 * trylock also avoids waiting for a child removal that may need us.
++	 */
++	if (!device_trylock(child))
++		goto again;
++	if (!device_is_bound(child))
++		goto unlock;
++	dwc = platform_get_drvdata(qcom->dwc3);
++	if (!dwc || dwc->dr_mode != USB_DR_MODE_PERIPHERAL ||
++	    !dwc->gadget || !dwc->gadget->udc)
++		goto unlock;
++	gadget = dwc->gadget;
++	new_gadget = gadget != qcom->flame_vbus_gadget;
++	changed = new_gadget || !qcom->flame_vbus_valid ||
++		  qcom->flame_vbus_present != present;
++	if (!changed && !qcom->flame_vbus_refresh)
++		goto unlock;
++
++	/* The freezable worker never runs over system-suspend clock gating.
++	 * Take our runtime-PM vote before QSCRATCH access. On error retain
++	 * the old state and retry; no invented disconnect.
++	 */
++	ret = pm_runtime_resume_and_get(qcom->dev);
++	if (ret < 0)
++		goto unlock;
++	reg = readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
++	writel(dwc3_qcom_flame_hs_session(reg, present),
++	       qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
++	readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
++	if (dwc3_qcom_flame_report(qcom->flame_vbus_valid,
++				   qcom->flame_vbus_present, new_gadget, present))
++		usb_udc_vbus_handler(gadget, present);
++	if (new_gadget) {
++		/* A retained device ref prevents address reuse across rebind.
++		 * Only live child-locked objects are passed to the UDC API.
++		 */
++		if (qcom->flame_vbus_gadget)
++			usb_put_gadget(qcom->flame_vbus_gadget);
++		qcom->flame_vbus_gadget = usb_get_gadget(gadget);
++	}
++	if (changed)
++		dev_info(qcom->dev, "Flame: physical USB session present=%d\n",
++			 present);
++	qcom->flame_vbus_present = present;
++	qcom->flame_vbus_valid = true;
++	qcom->flame_vbus_refresh = false;
++	pm_runtime_mark_last_busy(qcom->dev);
++	pm_runtime_put_autosuspend(qcom->dev);
++unlock:
++	device_unlock(child);
++again:
++	/* The provider already emits real power-supply change events, but
++	 * its low-power poll can take 5s. Recheck only its read-only PRESENT
++	 * getter once per awake second; deferrable and freezable means no
++	 * new wakeups or register/IRQ configuration on an idle phone.
++	 */
++	queue_delayed_work(system_freezable_wq, &qcom->flame_vbus_work,
++			   msecs_to_jiffies(FLAME_VBUS_RECHECK_MS));
++}
++
++static int dwc3_qcom_flame_vbus_notify(struct notifier_block *nb,
++				      unsigned long event, void *data)
++{
++	struct dwc3_qcom *qcom = container_of(nb, struct dwc3_qcom,
++					     flame_vbus_nb);
++
++	if (event == PSY_EVENT_PROP_CHANGED &&
++	    data == READ_ONCE(qcom->flame_vbus_psy))
++		mod_delayed_work(system_freezable_wq, &qcom->flame_vbus_work, 0);
++	return NOTIFY_DONE;
++}
++
++static void dwc3_qcom_flame_vbus_start(struct dwc3_qcom *qcom)
++{
++	struct device_node *np;
++	int ret;
++
++	if (!of_property_present(qcom->dev->of_node, FLAME_VBUS_PROPERTY))
++		return;
++	np = of_parse_phandle(qcom->dev->of_node, FLAME_VBUS_PROPERTY, 0);
++	if (!of_machine_is_compatible("google,floral-sm8150") ||
++	    !of_device_is_compatible(qcom->dev->of_node, "qcom,sm8150-dwc3") ||
++	    qcom->mode != USB_DR_MODE_PERIPHERAL ||
++	    usb_get_maximum_speed(&qcom->dwc3->dev) != USB_SPEED_HIGH ||
++	    of_property_present(qcom->dev->of_node, "extcon") ||
++	    !np || !of_device_is_available(np) ||
++	    !of_device_is_compatible(np, "google,flame-pm8150b-usbin-status")) {
++		dev_warn(qcom->dev, "Flame: invalid USB session source; keeping legacy behavior\n");
++		of_node_put(np);
++		return;
++	}
++	of_node_put(np);
++	INIT_DEFERRABLE_WORK(&qcom->flame_vbus_work, dwc3_qcom_flame_vbus_work);
++	qcom->flame_vbus_nb.notifier_call = dwc3_qcom_flame_vbus_notify;
++	ret = power_supply_reg_notifier(&qcom->flame_vbus_nb);
++	if (ret) {
++		dev_warn(qcom->dev, "Flame: USB session notifier failed: %d\n", ret);
++		return;
++	}
++	qcom->flame_vbus_started = true;
++	queue_delayed_work(system_freezable_wq, &qcom->flame_vbus_work, 0);
++}
++
++static void dwc3_qcom_flame_vbus_stop(struct dwc3_qcom *qcom)
++{
++	if (!qcom->flame_vbus_started)
++		return;
++	power_supply_unreg_notifier(&qcom->flame_vbus_nb);
++	disable_delayed_work_sync(&qcom->flame_vbus_work);
++	if (qcom->flame_vbus_gadget)
++		usb_put_gadget(qcom->flame_vbus_gadget);
++	if (qcom->flame_vbus_psy)
++		power_supply_put(qcom->flame_vbus_psy);
++}
++
++static void dwc3_qcom_flame_vbus_resume(struct dwc3_qcom *qcom)
++{
++	if (qcom->flame_vbus_started) {
++		qcom->flame_vbus_refresh = true;
++		mod_delayed_work(system_freezable_wq, &qcom->flame_vbus_work, 0);
++	}
++}
++#else
++static inline void dwc3_qcom_flame_vbus_start(struct dwc3_qcom *qcom) {}
++static inline void dwc3_qcom_flame_vbus_stop(struct dwc3_qcom *qcom) {}
++static inline void dwc3_qcom_flame_vbus_resume(struct dwc3_qcom *qcom) {}
++#endif
+ 
+ static int dwc3_qcom_vbus_notifier(struct notifier_block *nb,
+ 				   unsigned long event, void *ptr)
+@@ -822,6 +1064,7 @@
+ 	pm_runtime_set_active(dev);
+ 	pm_runtime_enable(dev);
+ 	pm_runtime_forbid(dev);
++	dwc3_qcom_flame_vbus_start(qcom);
+ 
+ 	return 0;
+ 
+@@ -847,6 +1090,7 @@
+ 	struct device *dev = &pdev->dev;
+ 	int i;
+ 
++	dwc3_qcom_flame_vbus_stop(qcom);
+ 	of_platform_depopulate(&pdev->dev);
+ 	platform_device_put(qcom->dwc3);
+ 
+@@ -889,6 +1133,7 @@
+ 		return ret;
+ 
+ 	qcom->pm_suspended = false;
++	dwc3_qcom_flame_vbus_resume(qcom);
+ 
+ 	return 0;
+ }
