@@ -1,0 +1,254 @@
+# R23-F14c Kernel Code Record (Modified Sections on top of R23-F12)
+
+=== sound/soc/codecs/cs35l36.c (lines 40-56) ===
+   40: 
+   41: /*
+   42:  * Some fields take zero as a valid value so use a high bit flag that won't
+   43:  * get written to the device to mark those.
+   44:  */
+   45: #define CS35L36_VALID_PDATA 0x80000000
+   46: /* Pixel 4 (flame) stock amp limits: 0.0 dB PCM, 10000 mV boost, 3700 mA peak. */
+   47: #define FLAME_SAFE_GAIN_MASK (0x1fU << 5)
+   48: #define FLAME_OEM_PCM_GAIN (17U << 5) /* OEM raw field, not dB */
+   49: #define CS35L36_SAFE_PCM_REG 0x000
+   50: #define CS35L36_SAFE_BST_VCTL ((((10000 - 2550) / 100) + 1) << 1)
+   51: #define CS35L36_SAFE_BST_IPK ((3700 - 1600) / 50)
+   52: 
+   53: static const char * const cs35l36_supplies[] = {
+   54: 	"VA",
+   55: 	"VP",
+   56: };
+
+=== include/drm/msm_dsi.h (lines 1-80) ===
+    1: /* SPDX-License-Identifier: GPL-2.0-only */
+    2: #ifndef __DRM_MSM_DSI_H__
+    3: #define __DRM_MSM_DSI_H__
+    4: 
+    5: struct mipi_dsi_host;
+    6: 
+    7: /*
+    8:  * Return the refresh rate of the mode last set by the MSM DSI bridge.
+    9:  * Intended for panel prepare, after the host mode_set in a DRM commit;
+   10:  * returns 0 for other hosts or when no mode has been set.
+   11:  */
+   12: unsigned int msm_dsi_host_commit_vrefresh(struct mipi_dsi_host *host);
+   13: void msm_dsi_host_flame_set_vrefresh(struct mipi_dsi_host *host, unsigned int vrefresh);
+   14: 
+   15: #endif
+
+=== include/drm/drm_bridge_connector.h (lines 1-80) ===
+    1: /* SPDX-License-Identifier: GPL-2.0+ */
+    2: /*
+    3:  * Copyright (C) 2019 Laurent Pinchart <laurent.pinchart@ideasonboard.com>
+    4:  */
+    5: 
+    6: #ifndef __DRM_BRIDGE_CONNECTOR_H__
+    7: #define __DRM_BRIDGE_CONNECTOR_H__
+    8: 
+    9: struct drm_connector;
+   10: struct drm_device;
+   11: struct drm_encoder;
+   12: struct drm_atomic_state;
+   13: 
+   14: struct drm_connector *drm_bridge_connector_init(struct drm_device *drm,
+   15: 						struct drm_encoder *encoder);
+   16: 
+   17: void drm_bridge_connector_flame_lp_commit(struct drm_atomic_state *state);
+   18: void drm_bridge_connector_flame_try_seamless_rr(struct drm_atomic_state *state);
+   19: 
+   20: #endif /* __DRM_BRIDGE_CONNECTOR_H__ */
+
+=== drivers/gpu/drm/msm/dsi/dsi_host.c (lines 2605-2650) ===
+ 2605: 				  const struct drm_display_mode *mode)
+ 2606: {
+ 2607: 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 2608: 
+ 2609: 	if (msm_host->mode) {
+ 2610: 		drm_mode_destroy(msm_host->dev, msm_host->mode);
+ 2611: 		msm_host->mode = NULL;
+ 2612: 	}
+ 2613: 
+ 2614: 	WRITE_ONCE(msm_host->commit_vrefresh, 0);
+ 2615: 	msm_host->mode = drm_mode_duplicate(msm_host->dev, mode);
+ 2616: 	if (!msm_host->mode) {
+ 2617: 		pr_err("%s: cannot duplicate mode\n", __func__);
+ 2618: 		return -ENOMEM;
+ 2619: 	}
+ 2620: 
+ 2621: 	WRITE_ONCE(msm_host->commit_vrefresh, drm_mode_vrefresh(mode));
+ 2622: 	return 0;
+ 2623: }
+ 2624: 
+ 2625: /* The panel prepare callback follows the host mode_set in the same commit. */
+ 2626: unsigned int msm_dsi_host_commit_vrefresh(struct mipi_dsi_host *host)
+ 2627: {
+ 2628: 	if (!host || host->ops != &dsi_host_ops)
+ 2629: 		return 0;
+ 2630: 
+ 2631: 	return READ_ONCE(to_msm_dsi_host(host)->commit_vrefresh);
+ 2632: }
+ 2633: EXPORT_SYMBOL_GPL(msm_dsi_host_commit_vrefresh);
+ 2634: 
+ 2635: void msm_dsi_host_flame_set_vrefresh(struct mipi_dsi_host *host, unsigned int vrefresh)
+ 2636: {
+ 2637: 	if (!host || host->ops != &dsi_host_ops)
+ 2638: 		return;
+ 2639: 
+ 2640: 	WRITE_ONCE(to_msm_dsi_host(host)->commit_vrefresh, vrefresh);
+ 2641: }
+ 2642: 
+ 2643: enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,
+ 2644: 					    const struct drm_display_mode *mode)
+ 2645: {
+ 2646: 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 2647: 	struct drm_dsc_config *dsc = msm_host->dsc;
+ 2648: 	int pic_width = mode->hdisplay;
+ 2649: 	int pic_height = mode->vdisplay;
+ 2650: 
+
+=== drivers/gpu/drm/display/drm_bridge_connector.c (lines 495-550) ===
+  495:  * the panel on TEST_ONLY. Atomic swap is already done; separate immutable
+  496:  * applied/errno properties report the actual completion to blocking HWC.
+  497:  */
+  498: void drm_bridge_connector_flame_lp_commit(struct drm_atomic_state *state)
+  499: {
+  500: 	struct drm_connector_state *old, *new;
+  501: 	struct drm_connector *conn;
+  502: 	int i;
+  503: 
+  504: 	if (!IS_ENABLED(CONFIG_DRM_PANEL_LG_NT37280_FLAME_AOD))
+  505: 		return;
+  506: 	for_each_oldnew_connector_in_state(state, conn, old, new, i) {
+  507: 		struct drm_bridge_connector *bc;
+  508: 		struct drm_crtc_state *crtc;
+  509: 		unsigned int old_req, req, applied;
+  510: 		int ret = 0;
+  511: 
+  512: 		if (conn->funcs != &drm_bridge_connector_funcs)
+  513: 			continue;
+  514: 		bc = to_drm_bridge_connector(conn);
+  515: 		if (!bc->flame_lp_request)
+  516: 			continue;
+  517: 		old_req = to_bridge_connector_state(old)->flame_lp;
+  518: 		req = to_bridge_connector_state(new)->flame_lp;
+  519: 		crtc = new->crtc ? drm_atomic_get_new_crtc_state(state, new->crtc) : NULL;
+  520: 		if (crtc && crtc->active &&
+  521: 		    (to_bridge_connector_state(new)->flame_seamless_hz == 60 ||
+  522: 		     to_bridge_connector_state(new)->flame_seamless_hz == 90)) {
+  523: 			unsigned int hz = to_bridge_connector_state(new)->flame_seamless_hz;
+  524: 			int rr_ret = drm_panel_bridge_apply_flame_lp(bc->flame_lp_bridge, hz);
+  525: 			if (rr_ret)
+  526: 				drm_err(conn->dev, "[FLAME-RR] Seamless switch -> %u Hz failed: %d\n", hz, rr_ret);
+  527: 		}
+  528: 		/* Do not serialize ordinary unchanged normal scanout with
+  529: 		 * the panel brightness/DSI lock.  Initial modeset, reset/off
+  530: 		 * and any genuine LP change still observe actual panel phase. */
+  531: 		if (drm_flame_lp_skip_normal_observation(old_req, req,
+  532: 				new->crtc != NULL, crtc != NULL,
+  533: 				crtc && crtc->active,
+  534: 				crtc && drm_atomic_crtc_needs_modeset(crtc),
+  535: 				READ_ONCE(bc->flame_last_applied),
+  536: 				READ_ONCE(bc->flame_last_errno)))
+  537: 			continue;
+  538: 		if (crtc && crtc->active && old_req != req) {
+  539: 			if (!flame_lp_exact_60(&crtc->adjusted_mode) ||
+  540: 			    drm_atomic_crtc_needs_modeset(crtc))
+  541: 				ret = -EINVAL;
+  542: 			else
+  543: 				ret = drm_panel_bridge_apply_flame_lp(bc->flame_lp_bridge, req);
+  544: 		}
+  545: 		applied = drm_panel_bridge_get_flame_lp(bc->flame_lp_bridge);
+  546: 		if (crtc && crtc->active && applied != req && !ret)
+  547: 			ret = -EIO;
+  548: 		if ((!crtc || !crtc->active) && applied != DRM_FLAME_LP_OFF && !ret)
+  549: 			ret = -EIO;
+  550: 		if (ret < 0)
+
+=== drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c (lines 180-265) ===
+  180: static int nt37280_apply_refresh_dcs(struct nt37280_lh568wf3_ed01 *ctx, bool is_60hz)
+  181: {
+  182: 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+  183: 
+  184: 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x2c);
+  185: 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
+  186: 	if (is_60hz) {
+  187: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb4,
+  188: 					     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  189: 					     0x00, 0x00, 0x00, 0x01, 0x56, 0x02, 0xb2,
+  190: 					     0x03, 0x36);
+  191: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5,
+  192: 					     0x03, 0x5a, 0x03, 0x5a, 0x03, 0x5a);
+  193: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb8,
+  194: 					     0x03, 0x5e, 0x03, 0x5e, 0x03, 0x5e, 0x03,
+  195: 					     0x5e, 0x03, 0x5e, 0x02, 0x08, 0x00, 0xac,
+  196: 					     0x00, 0x28);
+  197: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9,
+  198: 					     0x00, 0x04, 0x00, 0x04, 0x00, 0x04);
+  199: 	} else {
+  200: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb4,
+  201: 					     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  202: 					     0x00, 0x00, 0x00, 0x00, 0xe6, 0x01, 0xce,
+  203: 					     0x02, 0x26);
+  204: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5,
+  205: 					     0x02, 0x3a, 0x02, 0x3a, 0x02, 0x3a);
+  206: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb8,
+  207: 					     0x02, 0x40, 0x02, 0x40, 0x02, 0x40, 0x02,
+  208: 					     0x40, 0x02, 0x40, 0x01, 0x5a, 0x00, 0x72,
+  209: 					     0x00, 0x1a);
+  210: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9,
+  211: 					     0x00, 0x06, 0x00, 0x06, 0x00, 0x06);
+  212: 	}
+  213: 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x10);
+  214: 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
+  215: 	if (is_60hz) {
+  216: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbb, 0x10);
+  217: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_GAMMA_CURVE, 0x01);
+  218: 	} else {
+  219: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbb, 0x90);
+  220: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_GAMMA_CURVE, 0x02);
+  221: 	}
+  222: 
+  223: 	return dsi_ctx.accum_err;
+  224: }
+  225: 
+  226: static int nt37280_lp_apply(struct drm_panel *panel, unsigned int request)
+  227: {
+  228: 	struct nt37280_lh568wf3_ed01 *ctx = to_nt37280_lh568wf3_ed01(panel);
+  229: 	enum flame_nt37280_phase want;
+  230: 	enum flame_nt37280_lp_bin bin;
+  231: 	unsigned int normal_brightness;
+  232: 	const struct flame_nt37280_lp_io io = {
+  233: 		.priv = ctx,
+  234: 		.write = nt37280_lp_write,
+  235: 		.wait_ms = nt37280_lp_wait,
+  236: 	};
+  237: 	enum flame_nt37280_phase old;
+  238: 	int ret;
+  239: 
+  240: 	if (request == 60 || request == 90) {
+  241: 		mutex_lock(&ctx->io_lock);
+  242: 		if (!ctx->io_ready || ctx->lp.phase != FLAME_NT37280_NORMAL) {
+  243: 			ret = -EIO;
+  244: 		} else if (ctx->initialized_hz == request) {
+  245: 			ret = 0;
+  246: 		} else {
+  247: 			ret = nt37280_apply_refresh_dcs(ctx, request == 60);
+  248: 			if (!ret) {
+  249: 				ctx->initialized_hz = request;
+  250: 				msm_dsi_host_flame_set_vrefresh(ctx->dsi->host, request);
+  251: 				dev_info(&ctx->dsi->dev, "[FLAME-RR] Seamless switch -> %u Hz\n", request);
+  252: 			}
+  253: 		}
+  254: 		mutex_unlock(&ctx->io_lock);
+  255: 		return ret;
+  256: 	}
+  257: 
+  258: 	if (request > DRM_FLAME_LP1_HIGH)
+  259: 		return -EINVAL;
+  260: 	want = request ? FLAME_NT37280_LP1 : FLAME_NT37280_NORMAL;
+  261: 	bin = request ? request - 1 : FLAME_NT37280_LP_OFF;
+  262: 
+  263: 	mutex_lock(&ctx->io_lock);
+  264: 	old = ctx->lp.phase;
+  265: 	normal_brightness = ctx->normal_requested_brightness;
+

@@ -1,0 +1,52 @@
+# Flame 6.18 DSI OLED backlight permissions for hwc3-service.drm (uid=system)
+# + early persist/audio read-only bind-mount & remoteproc bring-up (R23-F10)
+on post-fs
+    chown system system /sys/class/backlight/ae94000.dsi.0/brightness
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/brightness
+    chown system system /sys/class/backlight/ae94000.dsi.0/bl_power
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/bl_power
+    mkdir /mnt/vendor/flame-persist-ro 0755 root root
+    mount ext4 /dev/block/platform/soc/1d84000.ufshc/by-name/persist /mnt/vendor/flame-persist-ro ro nosuid nodev noexec noatime noload
+    mkdir /mnt/vendor/persist/audio 0770 media audio
+    mount none /mnt/vendor/flame-persist-ro/audio /mnt/vendor/persist/audio bind
+    write /sys/class/remoteproc/remoteproc2/state start
+    write /sys/class/remoteproc/remoteproc1/state start
+    write /sys/class/remoteproc/remoteproc0/state start
+    write /sys/class/remoteproc/remoteproc3/recovery disabled
+    write /sys/class/remoteproc/remoteproc3/state start
+
+on early-boot
+    chown system system /sys/class/backlight/ae94000.dsi.0/brightness
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/brightness
+    chown system system /sys/class/backlight/ae94000.dsi.0/bl_power
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/bl_power
+
+# Idempotent fallback in post-fs-data, boot, and boot_completed
+on post-fs-data
+    mkdir /mnt/vendor/flame-persist-ro 0755 root root
+    mount ext4 /dev/block/platform/soc/1d84000.ufshc/by-name/persist /mnt/vendor/flame-persist-ro ro nosuid nodev noexec noatime noload
+    mkdir /mnt/vendor/persist/audio 0770 media audio
+    mount none /mnt/vendor/flame-persist-ro/audio /mnt/vendor/persist/audio bind
+    write /sys/class/remoteproc/remoteproc2/state start
+    write /sys/class/remoteproc/remoteproc1/state start
+    write /sys/class/remoteproc/remoteproc0/state start
+    write /sys/class/remoteproc/remoteproc3/recovery disabled
+    write /sys/class/remoteproc/remoteproc3/state start
+
+on boot
+    chown system system /sys/class/backlight/ae94000.dsi.0/brightness
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/brightness
+    chown system system /sys/class/backlight/ae94000.dsi.0/bl_power
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/bl_power
+    write /sys/class/remoteproc/remoteproc2/state start
+    write /sys/class/remoteproc/remoteproc1/state start
+    write /sys/class/remoteproc/remoteproc0/state start
+    write /sys/class/remoteproc/remoteproc3/recovery disabled
+    write /sys/class/remoteproc/remoteproc3/state start
+
+on property:sys.boot_completed=1
+    write /sys/class/remoteproc/remoteproc2/state start
+    write /sys/class/remoteproc/remoteproc1/state start
+    write /sys/class/remoteproc/remoteproc0/state start
+    write /sys/class/remoteproc/remoteproc3/recovery disabled
+    write /sys/class/remoteproc/remoteproc3/state start

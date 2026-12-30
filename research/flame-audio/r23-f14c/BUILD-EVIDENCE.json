@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-30",
+  "device": "flame",
+  "branch": "develop",
+  "kernel_release": "R23-F14c",
+  "vendor_release": "R23-F10",
+  "live_verified": {
+    "f14c_boot_to_desktop": true,
+    "adb_online": true,
+    "usb_maximum_speed": "super-speed-plus",
+    "rproc0_to_rproc3": "running",
+    "alsa_card0": "GooglePixel4 (sm8150)",
+    "selinux": "enforcing",
+    "cs35l36_stock_limits": {
+      "pcm_reg": "0x000 (0.0 dB)",
+      "bst_vctl_mv": 10000,
+      "bst_ipk_ma": 3700,
+      "temp_warn_thld": 1,
+      "dual_vi_protection": true
+    }
+  },
+  "sha256": {
+    "Flame-R23-F14c-Fixed-RAM.zip": "06474fd1d95a75270a53ff397de02ddb1808a80df2de28604fea995c1af53847",
+    "kit/2-ram.img": "ea833b071489f41d98b7044ce3505ee5c493df768ac4aa35c4f98bf7e41f010d",
+    "vendor_Flame_R23-F7.img": "2851d1cf1b3cb99afa60f2edc7721486b9d369a1f764f89ca8640196ca604d06",
+    "vendor_Flame_R23-F8.img": "98097bd06858bbc932d97e6ba91897bdd8cb3740c58100be976b35faa3a82246",
+    "vendor_Flame_R23-F9.img": "758089001cbe9af9d799323c4d8e3e16246a4ae3c9d8e60d67ba1730e56d698d",
+    "vendor_Flame_R23-F10.img": "ece2d2ac95a6d48f1e2d7bdf2832f9608f7c8ff4d684303118f5fd323943190b",
+    "Flame-Vendor-F10-Audio-60-90Hz-Delta.zip": "c0bd5b2c86599908c069f34d9ec35991537537972d34e54a427ae33050f2395d"
+  }
+}
