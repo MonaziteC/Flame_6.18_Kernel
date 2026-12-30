@@ -1,0 +1,254 @@
+Subject: [PATCH] softISP: reject truncated RAW frames and failed DMA synchronization
+
+Follow-on to frozen v0.5.2 patch 0003 f6549b81. Never report incomplete/cancelled/unsynchronized data as a successful client buffer.
+
+--- a/include/libcamera/internal/dma_buf_allocator.h
++++ b/include/libcamera/internal/dma_buf_allocator.h
+@@ -66,13 +66,19 @@
+ 
+ 	~DmaSyncer();
+ 
++	/* A CPU consumer must not use the mapping if START fails. Explicitly
++	 * finish before returning a frame so END errors can be propagated. */
++	bool isActive() const { return fd_.isValid() && active_; }
++	bool finish();
++
+ private:
+ 	LIBCAMERA_DISABLE_COPY(DmaSyncer)
+ 
+-	void sync(uint64_t step);
++	bool sync(uint64_t step);
+ 
+ 	SharedFD fd_;
+ 	uint64_t flags_ = 0;
++	bool active_ = false;
+ };
+ 
+ LIBCAMERA_FLAGS_ENABLE_OPERATORS(DmaBufAllocator::DmaBufAllocatorFlag)
+--- a/src/libcamera/dma_buf_allocator.cpp
++++ b/src/libcamera/dma_buf_allocator.cpp
+@@ -308,7 +308,7 @@
+ 		break;
+ 	}
+ 
+-	sync(DMA_BUF_SYNC_START);
++	active_ = sync(DMA_BUF_SYNC_START);
+ }
+ 
+ /**
+@@ -329,20 +329,29 @@
+ 	 * DmaSyncer might be moved and left with an empty SharedFD.
+ 	 * Avoid syncing with an invalid file descriptor in this case.
+ 	 */
+-	if (fd_.isValid())
+-		sync(DMA_BUF_SYNC_END);
++	if (isActive())
++		finish();
+ }
+ 
+-void DmaSyncer::sync(uint64_t step)
++bool DmaSyncer::finish()
++{
++	if (!isActive())
++		return false;
++	active_ = false;
++	return sync(DMA_BUF_SYNC_END);
++}
++
++bool DmaSyncer::sync(uint64_t step)
+ {
+ 	struct dma_buf_sync sync = {
+ 		.flags = flags_ | step
+ 	};
+ 
+ 	int ret;
++	unsigned int retries = 0;
+ 	do {
+ 		ret = ioctl(fd_.get(), DMA_BUF_IOCTL_SYNC, &sync);
+-	} while (ret && (errno == EINTR || errno == EAGAIN));
++	} while (ret && (errno == EINTR || errno == EAGAIN) && ++retries < 8);
+ 
+ 	if (ret) {
+ 		ret = errno;
+@@ -350,7 +359,9 @@
+ 			<< "Unable to sync dma fd: " << fd_.get()
+ 			<< ", err: " << strerror(ret)
+ 			<< ", flags: " << sync.flags;
++		return false;
+ 	}
++	return true;
+ }
+ 
+ } /* namespace libcamera */
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -517,10 +517,17 @@
+ 
+ 	inputConfig_.stride = inputCfg.stride;
+ 	/* Raw capture provides the configured complete set of rows. */
+-	if (!inputCfg.stride || !inputCfg.size.height ||
+-	    inputCfg.size.height > std::numeric_limits<size_t>::max() / inputCfg.stride)
++	const uint64_t rowBits = static_cast<uint64_t>(inputCfg.size.width) * inputConfig_.bpp;
++	if (!inputCfg.stride || !inputCfg.size.width || !inputCfg.size.height ||
++	    inputCfg.size.width % inputConfig_.patternSize.width ||
++	    inputCfg.size.height % inputConfig_.patternSize.height ||
++	    rowBits % 8 || rowBits / 8 > inputCfg.stride ||
++	    inputCfg.stride > std::numeric_limits<int>::max() ||
++	    inputCfg.size.height > std::numeric_limits<unsigned int>::max() / inputCfg.stride)
+ 		return -EINVAL;
+ 	minInputBytes_ = static_cast<size_t>(inputCfg.stride) * inputCfg.size.height;
++	if (inputCfg.frameSize < minInputBytes_)
++		return -EINVAL;
+ 
+ 	if (outputCfgs.size() != 1) {
+ 		LOG(Debayer, Error)
+@@ -810,19 +817,6 @@
+ 		clock_gettime(CLOCK_MONOTONIC_RAW, &frameStartTime);
+ 	}
+ 
+-	std::vector<DmaSyncer> dmaSyncers;
+-	std::set<int> inputFds, outputFds;
+-	for (const FrameBuffer::Plane &plane : input->planes())
+-		if (inputFds.insert(plane.fd.get()).second)
+-			dmaSyncers.emplace_back(plane.fd, DmaSyncer::SyncType::Read);
+-
+-	/* Exported NV12 planes can share a DMA-BUF descriptor. Bracket each
+-	 * descriptor once, not once per plane.
+-	 */
+-	for (const FrameBuffer::Plane &plane : output->planes())
+-		if (outputFds.insert(plane.fd.get()).second)
+-			dmaSyncers.emplace_back(plane.fd, DmaSyncer::SyncType::Write);
+-
+ 	green_ = params.green;
+ 	greenCcm_ = params.greenCcm;
+ 	if (swapRedBlueGains_) {
+@@ -842,23 +836,69 @@
+ 	}
+ 	gammaLut_ = params.gammaLut;
+ 
+-	/* Copy metadata from the input buffer */
++	/* Validate captured data before reading or mapping buffers. A mapped
++	 * capacity is not proof that all RAW rows belong to this frame. */
++	const FrameMetadata &captured = input->metadata();
+ 	FrameMetadata &metadata = output->_d()->metadata();
+-	metadata.status = input->metadata().status;
+-	metadata.sequence = input->metadata().sequence;
+-	metadata.timestamp = input->metadata().timestamp;
++	metadata.status = captured.status;
++	metadata.sequence = captured.sequence;
++	metadata.timestamp = captured.timestamp;
++	std::vector<DmaSyncer> dmaSyncers;
+ 
+-	MappedFrameBuffer in(input, MappedFrameBuffer::MapFlag::Read);
+-	MappedFrameBuffer out(output, MappedFrameBuffer::MapFlag::Write);
+ 	auto fail = [&]() {
+-		metadata.status = FrameMetadata::FrameError;
++		metadata.status = captured.status == FrameMetadata::FrameCancelled
++			? FrameMetadata::FrameCancelled : FrameMetadata::FrameError;
+ 		for (auto &plane : metadata.planes())
+ 			plane.bytesused = 0;
+ 		dmaSyncers.clear();
+ 		outputBufferReady.emit(output);
+ 		inputBufferReady.emit(input);
+ 	};
++	if (captured.status != FrameMetadata::FrameSuccess ||
++	    captured.planes().size() != 1 ||
++	    captured.planes()[0].bytesused < minInputBytes_ ||
++	    input->planes().size() != 1 ||
++	    captured.planes()[0].bytesused > input->planes()[0].length) {
++		LOG(Debayer, Error) << "Incomplete or invalid captured frame";
++		fail();
++		return;
++	}
++	std::set<int> inputFds, outputFds;
++	for (const FrameBuffer::Plane &plane : input->planes())
++		inputFds.insert(plane.fd.get());
++	for (const FrameBuffer::Plane &plane : output->planes())
++		outputFds.insert(plane.fd.get());
++	for (const FrameBuffer::Plane &plane : output->planes()) {
++		if (inputFds.count(plane.fd.get())) {
++			LOG(Debayer, Error) << "Input and output DMA-BUF alias";
++			fail();
++			return;
++		}
++	}
+ 
++	/* Each unique descriptor is bracketed once. A failed START cannot
++	 * be ignored on non-coherent CAMSS input or gralloc output. */
++	for (const FrameBuffer::Plane &plane : input->planes()) {
++		if (!inputFds.erase(plane.fd.get()))
++			continue;
++		dmaSyncers.emplace_back(plane.fd, DmaSyncer::SyncType::Read);
++		if (!dmaSyncers.back().isActive()) {
++			fail();
++			return;
++		}
++	}
++	for (const FrameBuffer::Plane &plane : output->planes()) {
++		if (!outputFds.erase(plane.fd.get()))
++			continue;
++		dmaSyncers.emplace_back(plane.fd, DmaSyncer::SyncType::Write);
++		if (!dmaSyncers.back().isActive()) {
++			fail();
++			return;
++		}
++	}
++
++	MappedFrameBuffer in(input, MappedFrameBuffer::MapFlag::Read);
++	MappedFrameBuffer out(output, MappedFrameBuffer::MapFlag::Write);
+ 	if (!in.isValid() || !out.isValid() || in.planes().size() != 1 ||
+ 	    in.planes()[0].size() < minInputBytes_ ||
+ 	    out.planes().size() != outputPlaneSizes_.size() ||
+@@ -891,6 +931,14 @@
+ 		fail();
+ 		return;
+ 	}
++	/* Complete CPU access before marking buffers usable by a client. */
++	bool syncOk = true;
++	for (auto &syncer : dmaSyncers)
++		syncOk = syncer.finish() && syncOk;
++	if (!syncOk) {
++		fail();
++		return;
++	}
+ 	for (unsigned int i = 0; i < outputPlaneSizes_.size(); ++i)
+ 		metadata.planes()[i].bytesused = outputPlaneSizes_[i];
+ 
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -36,6 +36,7 @@
+ #include "libcamera/internal/converter.h"
+ #include "libcamera/internal/delayed_controls.h"
+ #include "libcamera/internal/device_enumerator.h"
++#include "libcamera/internal/framebuffer.h"
+ #include "libcamera/internal/media_device.h"
+ #include "libcamera/internal/pipeline_handler.h"
+ #include "libcamera/internal/software_isp/software_isp.h"
+@@ -881,8 +882,17 @@
+ 			return;
+ 
+ 		const RequestOutputs &outputs = conversionQueue_.front();
+-		for (auto &[stream, buf] : outputs.outputs)
++		for (auto &[stream, buf] : outputs.outputs) {
++			/* The client-facing buffer did not receive valid pixels. */
++			FrameMetadata &out = buf->_d()->metadata();
++			out.status = buffer->metadata().status == FrameMetadata::FrameCancelled
++				? FrameMetadata::FrameCancelled : FrameMetadata::FrameError;
++			out.sequence = buffer->metadata().sequence;
++			out.timestamp = buffer->metadata().timestamp;
++			for (auto &plane : out.planes())
++				plane.bytesused = 0;
+ 			pipe->completeBuffer(outputs.request, buf);
++		}
+ 		SimpleFrameInfo *info = frameInfo_.find(outputs.request->sequence());
+ 		if (info)
+ 			info->metadataRequired = false;
+@@ -987,7 +997,7 @@
+ 	 * before stats, no IPA metadata follows; do not deadlock this request.
+ 	 */
+ 	Request *request = buffer->request();
+-	if (swIsp_ && buffer->metadata().status == FrameMetadata::FrameError) {
++	if (swIsp_ && buffer->metadata().status != FrameMetadata::FrameSuccess) {
+ 		SimpleFrameInfo *info = frameInfo_.find(request->sequence());
+ 		if (info)
+ 			info->metadataRequired = false;
