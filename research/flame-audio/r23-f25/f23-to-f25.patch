@@ -1,0 +1,137 @@
+--- a/sound/soc/codecs/cs35l36.c
++++ b/sound/soc/codecs/cs35l36.c
+@@ -1875,9 +1875,19 @@
+ 
+ 	lockdep_assert_held(&cs35l36->flame_gate_lock);
+ 	ret = regmap_read_bypassed(cs35l36->regmap, reg, &val);
+-	if (ret)
++	if (ret) {
++		dev_err_ratelimited(cs35l36->dev,
++				    "Flame expect read fail reg=0x%04x ret=%d\n",
++				    reg, ret);
+ 		return ret;
+-	return (val & mask) == expected ? 0 : -EIO;
++	}
++	if ((val & mask) != expected) {
++		dev_err_ratelimited(cs35l36->dev,
++				    "Flame expect mismatch reg=0x%04x val=0x%08x mask=0x%08x exp=0x%08x\n",
++				    reg, val, mask, expected);
++		return -EIO;
++	}
++	return 0;
+ }
+ 
+ static int cs35l36_flame_closed_check_locked(struct cs35l36_private *cs35l36)
+@@ -1887,8 +1897,12 @@
+ 	lockdep_assert_held(&cs35l36->flame_gate_lock);
+ 	if (!cs35l36->flame_component_live)
+ 		return -ENODEV;
+-	if (cs35l36->flame_gate_fault || cs35l36->testkey_lock_fault)
++	if (cs35l36->flame_gate_fault || cs35l36->testkey_lock_fault) {
++		dev_err_ratelimited(cs35l36->dev,
++				    "Flame closed check latched fault gate=%d testkey=%d\n",
++				    cs35l36->flame_gate_fault, cs35l36->testkey_lock_fault);
+ 		return -EIO;
++	}
+ 	ret = cs35l36_flame_expect_locked(cs35l36, CS35L36_ASP_RX1_SEL,
+ 					 CS35L36_PCM_RX_SEL_MASK, CS35L36_PCM_RX_SEL_ZERO);
+ 	if (!ret)
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -2941,7 +2941,14 @@
+ 	if (!ret)
+ 		u->value.integer.value[0] = 1;
+ out:
+-	pr_info_ratelimited("Flame normal native CORE V3 Ready ret=%d\n", ret);
++	{
++		static int last_ready_ret = INT_MIN;
++
++		if (ret != last_ready_ret) {
++			pr_info("Flame normal native CORE V3 Ready ret=%d\n", ret);
++			last_ready_ret = ret;
++		}
++	}
+ 	mutex_unlock(o->lock);
+ 	return ret;
+ }
+@@ -3462,8 +3469,10 @@
+ 		flame_cirrus_guard_error(&s->guard, s->guard_generation, ret);
+ 		flame_owner_close_output_locked(o, s);
+ 	}
+-	if (!ret)
++	if (!ret) {
+ 		dev_info(o->card->dev, "Flame normal Cirrus paired config/usecase ACK\n");
++		flame_diag_progress_inc(FLAME_DIAG_CIRRUS_OK, s->guard_generation, 0);
++	}
+ 	/* A zero is actual logical ACKs only. Physical unmute is controlled
+ 	 * separately by the real feedback/gate owner, never this return. */
+ 	return ret;
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -1855,8 +1855,10 @@
+ 	/* Even a failed config before DEV_START must retain group/format. */
+ 	if (rc)
+ 		afe->flame_group_state[1] = FLAME_TDM_GROUP_UNKNOWN;
+-	else
++	else {
+ 		dev_info(afe->dev, "Flame AFE protected TX START ACK\n");
++		flame_diag_progress_inc(FLAME_DIAG_TX_START, 0, 0);
++	}
+ out:
+ 	mutex_unlock(&afe->lock);
+ 	return rc;
+@@ -1916,8 +1918,11 @@
+ 	/* No ambiguous START/STOP/config may be retried on this incarnation. */
+ 	if (rc)
+ 		afe->flame_group_state[0] = FLAME_TDM_GROUP_UNKNOWN;
+-	else
++	else {
+ 		dev_info(afe->dev, "Flame AFE protected RX %s ACK\n", op == 1 ? "START" : "STOP");
++		if (op == 1)
++			flame_diag_progress_inc(FLAME_DIAG_RX_START, 0, 0);
++	}
+ out:
+ 	mutex_unlock(&afe->lock);
+ 	return rc;
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -24,6 +24,7 @@
+ #define MI2S_BCLK_RATE		1536000
+ #define FLAME_TDM_BCLK		6144000
+ #define FLAME_DIGITAL_MAX	608 /* -26 dB ceiling; DSP speaker protection absent */
++#define FLAME_PROTECTED_PCM_0DB	816 /* 0.0 dB (raw 0x000); matches CS35L36_SAFE_PCM_REG under DSP protection */
+ 
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
+ #include "flame-machine-binder.h"
+@@ -455,10 +456,19 @@
+ 	struct snd_ctl_elem_value *value;
+ 	struct snd_kcontrol *control;
+ 	struct soc_mixer_control *mixer;
++	unsigned int digital_max = FLAME_DIGITAL_MAX;
+ 	int i, ret;
+ 
+ 	if (!sm8250_is_flame(card))
+ 		return 0;
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	{
++		struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);
++
++		if (data && data->flame_binding)
++			digital_max = FLAME_PROTECTED_PCM_0DB;
++	}
++#endif
+ 	flame_stage_set(card, 4, 0);
+ 	value = devm_kzalloc(card->dev, sizeof(*value), GFP_KERNEL);
+ 	if (!value)
+@@ -472,9 +482,9 @@
+ 		if (!mixer)
+ 			return -ENOMEM;
+ 		control->private_value = (unsigned long)mixer;
+-		value->value.integer.value[0] = i < 2 ? FLAME_DIGITAL_MAX : 0;
++		value->value.integer.value[0] = i < 2 ? digital_max : 0;
+ 		if (i < 2)
+-			mixer->platform_max = FLAME_DIGITAL_MAX;
++			mixer->platform_max = digital_max;
+ 		ret = control->put(control, value);
+ 		if (ret < 0)
+ 			return dev_err_probe(card->dev, ret, "Cannot cap %s\n", names[i]);
