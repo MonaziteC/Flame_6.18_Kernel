@@ -1,0 +1,3408 @@
+diff --git a/include/libcamera/internal/device_enumerator_sysfs.h b/include/libcamera/internal/device_enumerator_sysfs.h
+index 4ccc984..6154fbf 100644
+--- a/include/libcamera/internal/device_enumerator_sysfs.h
++++ b/include/libcamera/internal/device_enumerator_sysfs.h
+@@ -10,6 +10,9 @@
+ #include <string>
+ 
+ #include "libcamera/internal/device_enumerator.h"
++#ifdef FLAME_CAMERA_ANDROID
++#include "libcamera/internal/flame_dev_nodes.h"
++#endif
+ 
+ class MediaDevice;
+ 
+@@ -22,6 +25,9 @@ public:
+ 	int enumerate();
+ 
+ private:
++#ifdef FLAME_CAMERA_ANDROID
++	flame::Nodes videoNodes_;
++#endif
+ 	int populateMediaDevice(MediaDevice *media);
+ 	std::string lookupDeviceNode(int major, int minor);
+ };
+diff --git a/include/libcamera/internal/flame_dev_nodes.h b/include/libcamera/internal/flame_dev_nodes.h
+new file mode 100644
+index 0000000..47fe5b7
+--- /dev/null
++++ b/include/libcamera/internal/flame_dev_nodes.h
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#pragma once
++#include <map>
++#include <set>
++#include <string>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++
++namespace libcamera::flame {
++/* No directory enumeration, sysfs, symlinks or assumed /dev minor. */
++struct Nodes {
++	std::map<dev_t,std::string> paths;
++	std::set<dev_t> ambiguous;
++	template<class Stat>
++	void scan(const std::string &prefix, unsigned int count, Stat statNode)
++	{
++		for (unsigned int i=0;i<count;++i) {
++			std::string path=prefix+std::to_string(i);
++			struct stat st{};
++			if (statNode(path.c_str(),&st)<0 || !S_ISCHR(st.st_mode) ||
++			    ambiguous.count(st.st_rdev)) continue;
++			if (!paths.emplace(st.st_rdev,path).second) {
++				paths.erase(st.st_rdev);
++				ambiguous.insert(st.st_rdev);
++			}
++		}
++	}
++	std::string lookup(unsigned int maj,unsigned int min) const
++	{
++		auto id=makedev(maj,min);
++		if (major(id)!=maj||minor(id)!=min) return {};
++		auto i=paths.find(id);
++		return i==paths.end()?std::string{}:i->second;
++	}
++};
++inline bool rearSensorName(const std::string &s)
++{
++	constexpr char prefix[]="imx363 ";
++	constexpr char suffix[]="-0010";
++	size_t n=s.size();
++	if (n < sizeof(prefix)-1+1+sizeof(suffix)-1 ||
++	    n > sizeof(prefix)-1+4+sizeof(suffix)-1 ||
++	    s.compare(0,sizeof(prefix)-1,prefix) ||
++	    s.compare(n-(sizeof(suffix)-1),sizeof(suffix)-1,suffix))
++		return false;
++	for (size_t i=sizeof(prefix)-1;i<n-(sizeof(suffix)-1);++i)
++		if (s[i]<'0'||s[i]>'9') return false;
++	return true;
++}
++inline constexpr char rearId[]="platform:ac65000.camss/rear-imx363@0010/phy3";
++}
+diff --git a/include/libcamera/internal/flame_rear_route.h b/include/libcamera/internal/flame_rear_route.h
+new file mode 100644
+index 0000000..d49a4bb
+--- /dev/null
++++ b/include/libcamera/internal/flame_rear_route.h
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#pragma once
++#include <algorithm>
++#include <array>
++#include <optional>
++#include "libcamera/internal/flame_dev_nodes.h"
++#include "libcamera/internal/media_device.h"
++#include "libcamera/internal/media_object.h"
++
++namespace libcamera::flame {
++struct RearRoute {
++	std::array<MediaEntity *,5> nodes{};
++	std::array<MediaLink *,4> links{};
++};
++/* The actual 4032x3024 optical RAW10 test established this physical route.
++ * Platform bus identity originates in MEDIA_IOC_DEVICE_INFO, not a made-up
++ * OF path. Immutable links prove the rear sensor/PHY binding. No other
++ * sensors, flash/IR entities, or guessed video-node indices. */
++inline std::optional<RearRoute> rearRoute(const MediaDevice *media,bool idle)
++{
++	if (media->driver()!="qcom-camss" ||
++	    media->model()!="Qualcomm Camera Subsystem" ||
++	    media->busInfo()!="platform:ac65000.camss") return {};
++	RearRoute r;
++	static constexpr const char *names[]={nullptr,"msm_csiphy3","msm_csid0",
++		"msm_vfe0_rdi0","msm_vfe0_video0"};
++	for (auto *e:media->entities()) {
++		for (size_t i=0;i<r.nodes.size();++i) {
++			bool match=i?e->name()==names[i]:rearSensorName(e->name());
++			if (!match) continue;
++			if (r.nodes[i] || e->deviceNode().empty() ||
++			    (i==4 ? e->type()!=MediaEntity::Type::V4L2VideoDevice :
++				    e->type()!=MediaEntity::Type::V4L2Subdevice) ||
++			    (i==0 && e->function()!=MEDIA_ENT_F_CAM_SENSOR)) return {};
++			r.nodes[i]=e;
++		}
++		if (idle) {
++			for (auto *pad:e->pads())
++				for (auto *link:pad->links())
++					if ((link->flags()&MEDIA_LNK_FL_ENABLED) &&
++					    !(link->flags()&MEDIA_LNK_FL_IMMUTABLE)) return {};
++		}
++	}
++	for (auto *e:r.nodes) if (!e) return {};
++	for (size_t i=0;i<r.links.size();++i) {
++		auto *source=r.nodes[i]->getPadByIndex(i?1:0);
++		auto *sink=r.nodes[i+1]->getPadByIndex(0);
++		if (!source||!sink||!(source->flags()&MEDIA_PAD_FL_SOURCE)||
++		    !(sink->flags()&MEDIA_PAD_FL_SINK)) return {};
++		for (auto *link:source->links()) {
++			if (link->source()!=source||link->sink()!=sink) continue;
++			if (r.links[i]) return {};
++			r.links[i]=link;
++		}
++		if (!r.links[i]) return {};
++		unsigned flags=r.links[i]->flags();
++		if (i==0||i==3) {
++			if ((flags&(MEDIA_LNK_FL_ENABLED|MEDIA_LNK_FL_IMMUTABLE))!=
++			    (MEDIA_LNK_FL_ENABLED|MEDIA_LNK_FL_IMMUTABLE)) return {};
++		} else if (flags&MEDIA_LNK_FL_IMMUTABLE) return {};
++	}
++	return r;
++}
++}
+diff --git a/include/libcamera/internal/media_device.h b/include/libcamera/internal/media_device.h
+index b3a48b9..12dbe6f 100644
+--- a/include/libcamera/internal/media_device.h
++++ b/include/libcamera/internal/media_device.h
+@@ -18,6 +18,10 @@
+ #include <libcamera/base/unique_fd.h>
+ 
+ #include "libcamera/internal/media_object.h"
++#ifdef FLAME_CAMERA_ANDROID
++#include <sys/types.h>
++#include <optional>
++#endif
+ 
+ namespace libcamera {
+ 
+@@ -40,6 +44,10 @@ public:
+ 	const std::string &driver() const { return driver_; }
+ 	const std::string &deviceNode() const { return deviceNode_; }
+ 	const std::string &model() const { return model_; }
++	const std::string &busInfo() const { return busInfo_; }
++#ifdef FLAME_CAMERA_ANDROID
++	int verifyLiveTopology();
++#endif
+ 	unsigned int version() const { return version_; }
+ 	unsigned int hwRevision() const { return hwRevision_; }
+ 
+@@ -81,6 +89,10 @@ private:
+ 	std::string driver_;
+ 	std::string deviceNode_;
+ 	std::string model_;
++	std::string busInfo_;
++#ifdef FLAME_CAMERA_ANDROID
++	std::optional<dev_t> expectedDevice_;
++#endif
+ 	unsigned int version_;
+ 	unsigned int hwRevision_;
+ 
+diff --git a/include/libcamera/internal/v4l2_device.h b/include/libcamera/internal/v4l2_device.h
+index a647c96..9df4f56 100644
+--- a/include/libcamera/internal/v4l2_device.h
++++ b/include/libcamera/internal/v4l2_device.h
+@@ -18,6 +18,7 @@
+ #include <libcamera/base/log.h>
+ #include <libcamera/base/signal.h>
+ #include <libcamera/base/span.h>
++#include <sys/types.h>
+ #include <libcamera/base/unique_fd.h>
+ 
+ #include <libcamera/color_space.h>
+@@ -55,6 +56,9 @@ protected:
+ 	V4L2Device(const std::string &deviceNode);
+ 	~V4L2Device();
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	void setExpectedDevice(dev_t expected) { expectedDevice_=expected; }
++#endif
+ 	int open(unsigned int flags);
+ 	int setFd(UniqueFD fd);
+ 
+@@ -86,6 +90,9 @@ private:
+ 	ControlIdMap controlIdMap_;
+ 	ControlInfoMap controls_;
+ 	std::string deviceNode_;
++#ifdef FLAME_CAMERA_ANDROID
++	std::optional<dev_t> expectedDevice_;
++#endif
+ 	UniqueFD fd_;
+ 
+ 	EventNotifier *fdEventNotifier_;
+diff --git a/include/libcamera/ipa/soft.mojom b/include/libcamera/ipa/soft.mojom
+index 77328c5..9978826 100644
+--- a/include/libcamera/ipa/soft.mojom
++++ b/include/libcamera/ipa/soft.mojom
+@@ -10,6 +10,7 @@ import "include/libcamera/ipa/core.mojom";
+ 
+ struct IPAConfigInfo {
+ 	libcamera.ControlInfoMap sensorControls;
++	libcamera.IPACameraSensorInfo sensorInfo;
+ };
+ 
+ interface IPASoftInterface {
+diff --git a/meson.build b/meson.build
+index d46b58b..4d4d96d 100644
+--- a/meson.build
++++ b/meson.build
+@@ -73,6 +73,9 @@ meson.add_dist_script('utils/run-dist.sh')
+ cc = meson.get_compiler('c')
+ cxx = meson.get_compiler('cpp')
+ config_h = configuration_data()
++if get_option('android_platform') == 'flame'
++    config_h.set('FLAME_CAMERA_ANDROID', 1)
++endif
+ 
+ if cc.has_header_symbol('unistd.h', 'close_range', prefix : '#define _GNU_SOURCE')
+     config_h.set('HAVE_CLOSE_RANGE', 1)
+diff --git a/meson_options.txt b/meson_options.txt
+index 2104469..e9e4d60 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -7,7 +7,7 @@ option('android',
+ 
+ option('android_platform',
+         type : 'combo',
+-        choices : ['cros', 'generic'],
++        choices : ['cros', 'generic', 'flame'],
+         value : 'generic',
+         description : 'Select the Android platform to compile for')
+ 
+diff --git a/src/android/camera3_hal.cpp b/src/android/camera3_hal.cpp
+index a5ad237..dca19de 100644
+--- a/src/android/camera3_hal.cpp
++++ b/src/android/camera3_hal.cpp
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <hardware/camera_common.h>
++#include <cstring>
+ 
+ #include <libcamera/base/log.h>
+ 
+@@ -60,9 +61,7 @@ static int hal_init()
+ {
+ 	LOG(HAL, Info) << "Initialising Android camera HAL";
+ 
+-	CameraHalManager::instance()->init();
+-
+-	return 0;
++	return CameraHalManager::instance()->init();
+ }
+ 
+ /*------------------------------------------------------------------------------
+@@ -74,7 +73,12 @@ static int hal_dev_open(const hw_module_t *module, const char *name,
+ {
+ 	LOG(HAL, Debug) << "Open camera " << name;
+ 
++	#ifdef FLAME_CAMERA_HAL
++	if (!name || strcmp(name,"0") || !device) return -EINVAL;
++	int id=0;
++#else
+ 	int id = atoi(name);
++#endif
+ 
+ 	auto [camera, ret] = CameraHalManager::instance()->open(id, module);
+ 	if (!camera) {
+@@ -112,5 +116,10 @@ camera_module_t HAL_MODULE_INFO_SYM = {
+ 	.open_legacy = hal_open_legacy,
+ 	.set_torch_mode = hal_set_torch_mode,
+ 	.init = hal_init,
++#ifdef FLAME_CAMERA_HAL
++	.get_physical_camera_info = nullptr,
++	.is_stream_combination_supported = nullptr,
++	.notify_device_state_change = nullptr,
++#endif
+ 	.reserved = {},
+ };
+diff --git a/src/android/camera_buffer.h b/src/android/camera_buffer.h
+index 9666996..d011447 100644
+--- a/src/android/camera_buffer.h
++++ b/src/android/camera_buffer.h
+@@ -21,7 +21,15 @@ class CameraBuffer final : public libcamera::Extensible
+ public:
+ 	CameraBuffer(buffer_handle_t camera3Buffer,
+ 		     libcamera::PixelFormat pixelFormat,
+-		     const libcamera::Size &size, int flags);
++		     const libcamera::Size &size, int flags
++#ifdef FLAME_CAMERA_HAL
++		     , uint64_t maxBlobBytes = 0
++#endif
++		     );
++#ifdef FLAME_CAMERA_HAL
++	unsigned int chromaOrder() const;
++	int finish(int *releaseFence);
++#endif
+ 	~CameraBuffer();
+ 
+ 	bool isValid() const;
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index b161bc6..dd00932 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -484,6 +484,49 @@ CameraCapabilities::initializeRawResolutions(const PixelFormat &pixelFormat)
+  */
+ int CameraCapabilities::initializeStreamConfigurations()
+ {
++#ifdef FLAME_CAMERA_HAL
++	auto config = camera_->generateConfiguration({ StreamRole::StillCapture });
++	if (!config || config->size() != 1) return -EINVAL;
++	auto &cfg = config->at(0);
++	auto range = cfg.formats().range(formats::NV12);
++	const Size full = range.max;
++	if (!full.width || !full.height || ((full.width | full.height) & 1U)) return -EINVAL;
++	cfg.pixelFormat = formats::NV12;
++	cfg.size = full;
++	cfg.colorSpace = ColorSpace::Sycc;
++	if (config->validate() == CameraConfiguration::Invalid ||
++	    cfg.size != full || cfg.pixelFormat != formats::NV12 || cfg.stride < full.width)
++		return -EINVAL;
++	int ret = camera_->configure(config.get());
++	if (ret) return ret;
++	auto timing = camera_->controls().find(&controls::FrameDurationLimits);
++	if (timing == camera_->controls().end()) {
++		LOG(HAL, Error) << "Flame sensor did not provide measured timing limits";
++		return -EINVAL;
++	}
++	int64_t minimum = timing->second.min().get<int64_t>() * 1000;
++	int64_t maximum = timing->second.max().get<int64_t>() * 1000;
++	if (minimum <= 0 || maximum < minimum) return -EINVAL;
++	maxFrameDuration_ = maximum;
++	flameSourceSize_ = full;
++	formatsMap_[HAL_PIXEL_FORMAT_YCbCr_420_888] = formats::NV12;
++	formatsMap_[HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED] = formats::NV12;
++	formatsMap_[HAL_PIXEL_FORMAT_BLOB] = formats::MJPEG;
++	std::set<Size> sizes(camera3Resolutions.begin(),camera3Resolutions.end());
++	sizes.insert(full);
++	for (const Size &size : sizes) {
++		if (!size.width || !size.height || size.width > full.width || size.height > full.height ||
++		    ((size.width | size.height) & 1U)) continue;
++		for (int fmt : {HAL_PIXEL_FORMAT_YCbCr_420_888, HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED,
++				HAL_PIXEL_FORMAT_BLOB})
++			streamConfigurations_.push_back({size,fmt,minimum,maximum});
++	}
++	/* Fixed upper bound instead of assuming worst-case JPEG <= raw NV12. */
++	uint64_t pixels = uint64_t(full.width) * full.height;
++	if (pixels > (INT32_MAX - 65536) / 3) return -EOVERFLOW;
++	maxJpegBufferSize_ = 3 * pixels + 65536;
++	return 0;
++#else
+ 	/*
+ 	 * Get the maximum output resolutions
+ 	 * \todo Get this from the camera properties once defined
+@@ -755,8 +798,17 @@ int CameraCapabilities::initializeStreamConfigurations()
+ 				<< utils::hex(entry.androidFormat) << " }";
+ 
+ 	return 0;
++#endif
+ }
+ 
++#ifdef FLAME_CAMERA_HAL
++bool CameraCapabilities::supportsStream(int format, Size size) const
++{
++	return std::any_of(streamConfigurations_.begin(),streamConfigurations_.end(),
++		[&](const auto &entry) { return entry.androidFormat == format && entry.resolution == size; });
++}
++#endif
++
+ int CameraCapabilities::initializeStaticMetadata()
+ {
+ 	staticMetadata_ = std::make_unique<CameraMetadata>(64, 1024);
+@@ -778,6 +830,15 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		return -ENODEV;
+ 	}
+ 
++#ifdef FLAME_CAMERA_HAL
++	auto &cfg = cameraConfig->at(0);
++	cfg.size = flameSourceSize_;
++	cfg.pixelFormat = formats::NV12;
++	cfg.colorSpace = ColorSpace::Sycc;
++	if (cameraConfig->validate() == CameraConfiguration::Invalid ||
++	    cfg.size != flameSourceSize_ || cfg.pixelFormat != formats::NV12)
++		return -EINVAL;
++#endif
+ 	int ret = camera_->configure(cameraConfig.get());
+ 	if (ret) {
+ 		LOG(HAL, Error) << "Failed to initialize the camera state";
+@@ -936,9 +997,11 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	/* Control static metadata. */
+ 	std::vector<uint8_t> aeAvailableAntiBandingModes = {
+ 		ANDROID_CONTROL_AE_ANTIBANDING_MODE_OFF,
++#ifndef FLAME_CAMERA_HAL
+ 		ANDROID_CONTROL_AE_ANTIBANDING_MODE_50HZ,
+ 		ANDROID_CONTROL_AE_ANTIBANDING_MODE_60HZ,
+ 		ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO,
++#endif
+ 	};
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_AE_AVAILABLE_ANTIBANDING_MODES,
+ 				  aeAvailableAntiBandingModes);
+@@ -1042,6 +1105,10 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		Size thumbnailSize = maxJpegThumbnail
+ 				     .boundedToAspectRatio({ entry.resolution.width,
+ 							     entry.resolution.height });
++#ifdef FLAME_CAMERA_HAL
++		thumbnailSize.width &= ~1U;
++		thumbnailSize.height &= ~1U;
++#endif
+ 		thumbnailSizes.push_back(thumbnailSize);
+ 	}
+ 
+@@ -1084,6 +1151,9 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	{
+ 		const Span<const Rectangle> rects =
+ 			properties.get(properties::PixelArrayActiveAreas).value_or(Span<const Rectangle>{});
++#ifdef FLAME_CAMERA_HAL
++		if (rects.empty()) return -EINVAL;
++#endif
+ 		std::vector<int32_t> data{
+ 			static_cast<int32_t>(rects[0].x),
+ 			static_cast<int32_t>(rects[0].y),
+@@ -1094,11 +1164,16 @@ int CameraCapabilities::initializeStaticMetadata()
+ 					  data);
+ 	}
+ 
++	#ifndef FLAME_CAMERA_HAL
+ 	int32_t sensitivityRange[] = {
+ 		32, 2400,
+ 	};
+ 	staticMetadata_->addEntry(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
+ 				  sensitivityRange);
++#else
++	availableCharacteristicsKeys_.erase(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE);
++	availableResultKeys_.erase(ANDROID_SENSOR_ROLLING_SHUTTER_SKEW);
++#endif
+ 
+ 	/* Report the color filter arrangement if the camera reports it. */
+ 	const auto &filterArr = properties.get(properties::draft::ColorFilterArrangement);
+@@ -1247,7 +1322,11 @@ int CameraCapabilities::initializeStaticMetadata()
+ 
+ 	/* Lens static metadata. */
+ 	std::vector<float> lensApertures = {
++#ifdef FLAME_CAMERA_HAL
++		1.7f, // Google published rear wide f/1.7
++#else
+ 		2.53 / 100,
++#endif
+ 	};
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_APERTURES,
+ 				  lensApertures);
+@@ -1268,7 +1347,11 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	staticMetadata_->addEntry(ANDROID_LENS_FACING, lensFacing);
+ 
+ 	std::vector<float> lensFocalLengths = {
++#ifdef FLAME_CAMERA_HAL
++		4.44f, // nominal diagonal 77 deg FOV, 4032x3024 x 1.4um; not per-unit calibration
++#else
+ 		1,
++#endif
+ 	};
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS,
+ 				  lensFocalLengths);
+@@ -1347,8 +1430,10 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		unsigned int fps =
+ 			static_cast<unsigned int>(floor(1e9 / entry.minFrameDurationNsec));
+ 
++		#ifndef FLAME_CAMERA_HAL
+ 		if (entry.androidFormat != HAL_PIXEL_FORMAT_BLOB && fps < 30)
+ 			continue;
++#endif
+ 
+ 		/*
+ 		 * Collect the FPS of the maximum YUV output size to populate
+@@ -1392,7 +1477,12 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	 * as the camera service expects the camera maximum frame duration to be
+ 	 * smaller than 10^9 / minFps.
+ 	 */
++	#ifdef FLAME_CAMERA_HAL
++	int32_t minFps = maxYUVFps;
++	if (minFps <= 0) return -EINVAL;
++#else
+ 	int32_t minFps = std::ceil(1e9 / maxFrameDuration_);
++#endif
+ 	int32_t availableAeFpsTarget[] = {
+ 		minFps, maxYUVFps, maxYUVFps, maxYUVFps,
+ 	};
+@@ -1452,6 +1542,12 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	LOG(HAL, Info)
+ 		<< "Hardware level: " << hwLevelStrings.find(hwLevel_)->second;
+ 
++	#ifdef FLAME_CAMERA_HAL
++	for (auto it = availableCharacteristicsKeys_.begin(); it != availableCharacteristicsKeys_.end(); ) {
++		if (!staticMetadata_->hasEntry(*it)) it = availableCharacteristicsKeys_.erase(it);
++		else ++it;
++	}
++#endif
+ 	staticMetadata_->addEntry(ANDROID_REQUEST_AVAILABLE_CHARACTERISTICS_KEYS,
+ 				  std::vector<int32_t>(availableCharacteristicsKeys_.begin(),
+ 						       availableCharacteristicsKeys_.end()));
+@@ -1517,7 +1613,11 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	 * CameraMetadata is capable of resizing the container on the fly, if
+ 	 * adding a new entry will exceed its capacity.
+ 	 */
++	#ifdef FLAME_CAMERA_HAL
++	auto requestTemplate = std::make_unique<CameraMetadata>(32, 64);
++#else
+ 	auto requestTemplate = std::make_unique<CameraMetadata>(22, 38);
++#endif
+ 	if (!requestTemplate->isValid()) {
+ 		return nullptr;
+ 	}
+@@ -1547,6 +1647,11 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	ASSERT(found && entry.count >= 4);
+ 	requestTemplate->addEntry(ANDROID_JPEG_THUMBNAIL_SIZE,
+ 				  entry.data.i32 + 2, 2);
++#ifdef FLAME_CAMERA_HAL
++	requestTemplate->addEntry(ANDROID_JPEG_ORIENTATION, int32_t(0));
++	requestTemplate->addEntry(ANDROID_JPEG_QUALITY, uint8_t(95));
++	requestTemplate->addEntry(ANDROID_JPEG_THUMBNAIL_QUALITY, uint8_t(90));
++#endif
+ 
+ 	uint8_t aeMode = ANDROID_CONTROL_AE_MODE_ON;
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AE_MODE, aeMode);
+@@ -1562,7 +1667,11 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	uint8_t aeLock = ANDROID_CONTROL_AE_LOCK_OFF;
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AE_LOCK, aeLock);
+ 
++	#ifdef FLAME_CAMERA_HAL
++	uint8_t aeAntibandingMode = ANDROID_CONTROL_AE_ANTIBANDING_MODE_OFF;
++#else
+ 	uint8_t aeAntibandingMode = ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO;
++#endif
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AE_ANTIBANDING_MODE,
+ 				  aeAntibandingMode);
+ 
+@@ -1596,7 +1705,11 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	uint8_t controlMode = ANDROID_CONTROL_MODE_AUTO;
+ 	requestTemplate->addEntry(ANDROID_CONTROL_MODE, controlMode);
+ 
++	#ifdef FLAME_CAMERA_HAL
++	float lensAperture = 1.7f;
++#else
+ 	float lensAperture = 2.53 / 100;
++#endif
+ 	requestTemplate->addEntry(ANDROID_LENS_APERTURE, lensAperture);
+ 
+ 	uint8_t opticalStabilization = ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
+diff --git a/src/android/camera_capabilities.h b/src/android/camera_capabilities.h
+index 56ac1ef..60c820c 100644
+--- a/src/android/camera_capabilities.h
++++ b/src/android/camera_capabilities.h
+@@ -32,6 +32,10 @@ public:
+ 	libcamera::PixelFormat toPixelFormat(int format) const;
+ 	unsigned int maxJpegBufferSize() const { return maxJpegBufferSize_; }
+ 
++#ifdef FLAME_CAMERA_HAL
++	bool supportsStream(int format, libcamera::Size size) const;
++	libcamera::Size flameSourceSize() const { return flameSourceSize_; }
++#endif
+ 	std::unique_ptr<CameraMetadata> requestTemplateManual() const;
+ 	std::unique_ptr<CameraMetadata> requestTemplatePreview() const;
+ 	std::unique_ptr<CameraMetadata> requestTemplateStill() const;
+@@ -66,6 +70,9 @@ private:
+ 
+ 	int initializeStaticMetadata();
+ 
++#ifdef FLAME_CAMERA_HAL
++	libcamera::Size flameSourceSize_;
++#endif
+ 	std::shared_ptr<libcamera::Camera> camera_;
+ 
+ 	int facing_;
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 80ff248..06a43b7 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -8,6 +8,7 @@
+ #include "camera_device.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <fstream>
+ #include <set>
+ #include <sys/mman.h>
+@@ -63,7 +64,7 @@ struct Camera3StreamConfig {
+  * 2.) The configuration for JPEG request.
+  * 3.) Others. Larger resolutions and different formats are put earlier.
+  */
+-void sortCamera3StreamConfigs(std::vector<Camera3StreamConfig> &unsortedConfigs,
++[[maybe_unused]] void sortCamera3StreamConfigs(std::vector<Camera3StreamConfig> &unsortedConfigs,
+ 			      const camera3_stream_t *jpegStream)
+ {
+ 	const Camera3StreamConfig *jpegConfig = nullptr;
+@@ -164,7 +165,7 @@ void sortCamera3StreamConfigs(std::vector<Camera3StreamConfig> &unsortedConfigs,
+ 	unsortedConfigs = sortedConfigs;
+ }
+ 
+-const char *rotationToString(int rotation)
++[[maybe_unused]] const char *rotationToString(int rotation)
+ {
+ 	switch (rotation) {
+ 	case CAMERA3_STREAM_ROTATION_0:
+@@ -179,7 +180,7 @@ const char *rotationToString(int rotation)
+ 	return "INVALID";
+ }
+ 
+-const char *directionToString(int stream_type)
++[[maybe_unused]] const char *directionToString(int stream_type)
+ {
+ 	switch (stream_type) {
+ 	case CAMERA3_STREAM_OUTPUT:
+@@ -249,12 +250,17 @@ bool validateCropRotate(const camera3_stream_configuration_t &streamList)
+ 
+ CameraDevice::CameraDevice(unsigned int id, std::shared_ptr<Camera> camera)
+ 	: id_(id), state_(State::Stopped), camera_(std::move(camera)),
+-	  facing_(CAMERA_FACING_FRONT), orientation_(0)
++	  callbacks_(nullptr), facing_(CAMERA_FACING_FRONT), orientation_(0)
+ {
+ 	camera_->requestCompleted.connect(this, &CameraDevice::requestComplete);
+ 
++	#ifdef FLAME_CAMERA_HAL
++	maker_ = "Google";
++	model_ = "Pixel 4";
++#else
+ 	maker_ = "libcamera";
+ 	model_ = "cameraModel";
++#endif
+ 
+ 	/* \todo Support getting properties on Android */
+ 	std::ifstream fstream("/var/cache/camera/camera.prop");
+@@ -410,6 +416,9 @@ int CameraDevice::open(const hw_module_t *hardwareModule)
+ 
+ void CameraDevice::close()
+ {
++#ifdef FLAME_CAMERA_HAL
++	MutexLocker lifecycleLock(lifecycleMutex_);
++#endif
+ 	stop();
+ 
+ 	camera_->release();
+@@ -417,6 +426,13 @@ void CameraDevice::close()
+ 
+ void CameraDevice::flush()
+ {
++#ifdef FLAME_CAMERA_HAL
++	MutexLocker lifecycleLock(lifecycleMutex_);
++	flushLocked();
++}
++void CameraDevice::flushLocked()
++{
++#endif
+ 	{
+ 		MutexLocker stateLock(stateMutex_);
+ 		if (state_ != State::Running)
+@@ -426,6 +442,20 @@ void CameraDevice::flush()
+ 	}
+ 
+ 	camera_->stop();
++#ifdef FLAME_CAMERA_HAL
++	for (auto &stream : streams_) stream.flush();
++	{
++		MutexLocker lock(descriptorsMutex_);
++		while (!descriptors_.empty()) {
++			auto *pending = descriptors_.front().get();
++			if (pending->isPending()) {
++				abortRequest(pending);
++				pending->complete_ = true;
++			}
++			sendCaptureResults();
++		}
++	}
++#endif
+ 
+ 	MutexLocker stateLock(stateMutex_);
+ 	state_ = State::Stopped;
+@@ -433,6 +463,14 @@ void CameraDevice::flush()
+ 
+ void CameraDevice::stop()
+ {
++#ifdef FLAME_CAMERA_HAL
++	flushLocked();
++	MutexLocker stateLock(stateMutex_);
++	streams_.clear();
++	config_.reset();
++	lastSettings_ = {};
++	state_ = State::Stopped;
++#else
+ 	MutexLocker stateLock(stateMutex_);
+ 
+ 	camera_->stop();
+@@ -445,6 +483,7 @@ void CameraDevice::stop()
+ 	streams_.clear();
+ 
+ 	state_ = State::Stopped;
++#endif
+ }
+ 
+ unsigned int CameraDevice::maxJpegBufferSize() const
+@@ -524,6 +563,60 @@ const camera_metadata_t *CameraDevice::constructDefaultRequestSettings(int type)
+  */
+ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ {
++#ifdef FLAME_CAMERA_HAL
++	MutexLocker lifecycleLock(lifecycleMutex_);
++	stop();
++	if (!stream_list || !stream_list->streams || !stream_list->num_streams ||
++	    stream_list->num_streams > 3 ||
++	    stream_list->operation_mode != CAMERA3_STREAM_CONFIGURATION_NORMAL_MODE)
++		return -EINVAL;
++	std::set<camera3_stream_t *> unique;
++	unsigned int yuv = 0, jpeg = 0;
++	for (unsigned int i = 0; i < stream_list->num_streams; i++) {
++		auto *s = stream_list->streams[i];
++		if (!s || !unique.insert(s).second || s->stream_type != CAMERA3_STREAM_OUTPUT ||
++		    s->rotation != CAMERA3_STREAM_ROTATION_0 || !s->width || !s->height ||
++		    (s->data_space != HAL_DATASPACE_UNKNOWN &&
++		     s->data_space != HAL_DATASPACE_JFIF &&
++		     s->data_space != HAL_DATASPACE_V0_JFIF) ||
++		    (s->width | s->height) & 1U || s->usage & GRALLOC_USAGE_PROTECTED ||
++		    !capabilities_.supportsStream(s->format, Size(s->width, s->height)))
++			return -EINVAL;
++		if (s->format == HAL_PIXEL_FORMAT_BLOB) jpeg++;
++		else yuv++;
++	}
++	if (jpeg > 1 || yuv > 2) return -EINVAL;
++	auto config = camera_->generateConfiguration({ StreamRole::StillCapture });
++	if (!config || config->size() != 1) return -EINVAL;
++	auto &cfg = config->at(0);
++	cfg.pixelFormat = formats::NV12;
++	cfg.size = capabilities_.flameSourceSize();
++	cfg.colorSpace = ColorSpace::Sycc;
++	const Size expected = cfg.size;
++	if (config->validate() == CameraConfiguration::Invalid ||
++	    cfg.pixelFormat != formats::NV12 || cfg.size != expected ||
++	    cfg.stride < cfg.size.width)
++		return -EINVAL;
++	int ret = camera_->configure(config.get());
++	if (ret) return ret;
++	config_ = std::move(config);
++	streams_.reserve(stream_list->num_streams);
++	for (unsigned int i = 0; i < stream_list->num_streams; i++) {
++		auto *s = stream_list->streams[i];
++		s->usage |= GRALLOC_USAGE_HW_CAMERA_WRITE | GRALLOC_USAGE_SW_WRITE_OFTEN;
++		streams_.emplace_back(this, config_.get(),
++			i ? CameraStream::Type::Mapped : CameraStream::Type::Internal,
++			s, i ? &streams_.front() : nullptr, 0);
++		ret = streams_.back().configure();
++		if (ret) {
++			streams_.clear();
++			config_.reset();
++			return ret;
++		}
++	}
++	for (auto &stream : streams_) stream.camera3Stream()->priv = &stream;
++	return 0;
++#else
+ 	/* Before any configuration attempt, stop the camera. */
+ 	stop();
+ 
+@@ -769,6 +862,7 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 
+ 	config_ = std::move(config);
+ 	return 0;
++#endif
+ }
+ 
+ std::unique_ptr<HALFrameBuffer>
+@@ -803,6 +897,29 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 	if (!settings.isValid())
+ 		return 0;
+ 
++#ifdef FLAME_CAMERA_HAL
++	camera_metadata_ro_entry_t check{};
++	auto validTag=[&](uint32_t tag,uint8_t type,size_t count) {
++		return !settings.getEntry(tag,&check) || (check.type==type && check.count==count);
++	};
++	if (!validTag(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, TYPE_INT32, 2) ||
++	    !validTag(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, TYPE_BYTE, 1) ||
++	    !validTag(ANDROID_CONTROL_CAPTURE_INTENT, TYPE_BYTE, 1) ||
++	    !validTag(ANDROID_LENS_APERTURE, TYPE_FLOAT, 1))
++		return -EINVAL;
++	if (settings.getEntry(ANDROID_FLASH_MODE, &check) &&
++	    (check.type != TYPE_BYTE || check.count != 1 || check.data.u8[0] != ANDROID_FLASH_MODE_OFF))
++		return -EINVAL;
++	if (settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &check) &&
++	    (check.type != TYPE_BYTE || check.count != 1 || check.data.u8[0] != ANDROID_STATISTICS_FACE_DETECT_MODE_OFF))
++		return -EINVAL;
++	if (settings.getEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, &check) &&
++	    (check.type != TYPE_INT32 || check.count != 1 || check.data.i32[0] != ANDROID_SENSOR_TEST_PATTERN_MODE_OFF))
++		return -EINVAL;
++	if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &check) &&
++	    (check.type != TYPE_INT32 || check.count != 4 || check.data.i32[2] <= 0 || check.data.i32[3] <= 0))
++		return -EINVAL;
++#endif
+ 	/* Translate the Android request settings to libcamera controls. */
+ 	ControlList &controls = descriptor->request_->controls();
+ 	camera_metadata_ro_entry_t entry;
+@@ -925,7 +1042,11 @@ bool CameraDevice::isValidRequest(camera3_capture_request_t *camera3Request) con
+ 					  [cameraStream](const CameraStream &stream) {
+ 						  return &stream == cameraStream;
+ 					  });
+-		if (found == streams_.end()) {
++		if (found == streams_.end()
++#ifdef FLAME_CAMERA_HAL
++		    || found->camera3Stream() != camera3Stream
++#endif
++		    ) {
+ 			LOG(HAL, Error)
+ 				<< "No corresponding configured stream found";
+ 			return false;
+@@ -937,6 +1058,96 @@ bool CameraDevice::isValidRequest(camera3_capture_request_t *camera3Request) con
+ 
+ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Request)
+ {
++#ifdef FLAME_CAMERA_HAL
++	MutexLocker lifecycleLock(lifecycleMutex_);
++	MutexLocker stateLock(stateMutex_);
++	if (!camera3Request || !camera3Request->num_output_buffers ||
++	    camera3Request->num_output_buffers > 3 ||
++	    camera3Request->num_output_buffers > streams_.size() ||
++	    !isValidRequest(camera3Request) || !callbacks_ ||
++	    (camera3Request->settings &&
++	     validate_camera_metadata_structure(camera3Request->settings,nullptr) != 0) ||
++	    state_ == State::Flushing || camera3Request->input_buffer)
++		return -EINVAL;
++	Camera3RequestDescriptor *accepted=nullptr;
++	Request *request=nullptr;
++	int ret;
++	try {
++		std::set<camera3_stream_t *> uniqueStreams;
++		std::set<int> uniqueFences;
++		for (unsigned int i=0;i<camera3Request->num_output_buffers;++i) {
++			const auto &b=camera3Request->output_buffers[i];
++			if (!uniqueStreams.insert(b.stream).second || b.acquire_fence < -1 ||
++			    b.release_fence != -1 || b.status != CAMERA3_BUFFER_STATUS_OK ||
++			    (b.acquire_fence>=0 && !uniqueFences.insert(b.acquire_fence).second))
++				return -EINVAL;
++		}
++		auto descriptor=std::make_unique<Camera3RequestDescriptor>(camera_.get(),camera3Request);
++		if (!descriptor->request_) return -ENOMEM;
++		for (auto &b:descriptor->buffers_) if (!b.fenceValid) return -EMFILE;
++		if (!camera3Request->settings) descriptor->settings_=lastSettings_;
++		if (!descriptor->settings_.isValid()) return -EINVAL;
++
++		descriptor->internalOwner_=&streams_.front();
++		descriptor->internalFrame_=streams_.front().getBuffer();
++		if (!descriptor->internalFrame_) return -ENOMEM;
++		ret=descriptor->request_->addBuffer(streams_.front().stream(),descriptor->internalFrame_);
++		if (ret) return ret;
++		{
++			MutexLocker lock(descriptor->streamsProcessMutex_);
++			for (auto &b:descriptor->buffers_)
++				descriptor->pendingStreamsToProcess_.emplace(b.stream,&b);
++		}
++		ret=processControls(descriptor.get());
++		if (ret) return ret;
++		request=descriptor->request_.get();
++		auto *raw=descriptor.get();
++		{
++			MutexLocker lock(descriptorsMutex_);
++			/* May allocate. Do not own any original FDs until push succeeds. */
++			descriptors_.push(std::move(descriptor));
++		}
++		accepted=raw;
++		for (int fd:uniqueFences) ::close(fd);
++		lastSettings_=accepted->settings_;
++	} catch (const std::bad_alloc &) {
++		/* Only allocating preaccept operations above can throw. No original
++		 * acquire FDs are closed unless the descriptor entered the queue. */
++		if (!accepted) return -ENOMEM;
++		/* Cache copying uses the C allocation API (does not throw); defensive
++		 * completion for any unexpected post-accept exception. */
++		stateLock.unlock();
++		abortRequest(accepted);
++		completeDescriptor(accepted);
++		return 0;
++	} catch (...) {
++		if (!accepted) return -EIO;
++		stateLock.unlock();
++		abortRequest(accepted);
++		completeDescriptor(accepted);
++		return 0;
++	}
++
++	/* The framework now owns an accepted request and must receive a result,
++	 * including when the initial physical stream start fails. */
++	if (state_==State::Stopped) {
++		ret=camera_->start();
++		if (ret) {
++			stateLock.unlock();
++			abortRequest(accepted);
++			completeDescriptor(accepted);
++			return 0;
++		}
++		state_=State::Running;
++	}
++	ret=camera_->queueRequest(request);
++	if (ret) {
++		stateLock.unlock();
++		abortRequest(accepted);
++		completeDescriptor(accepted);
++	}
++	return 0;
++#else
+ 	if (!isValidRequest(camera3Request))
+ 		return -EINVAL;
+ 
+@@ -1133,6 +1344,7 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
+ 	camera_->queueRequest(request);
+ 
+ 	return 0;
++#endif
+ }
+ 
+ void CameraDevice::requestComplete(Request *request)
+@@ -1170,7 +1382,12 @@ void CameraDevice::requestComplete(Request *request)
+ 	 * If the Request has failed, abort the request by notifying the error
+ 	 * and complete the request with all buffers in error state.
+ 	 */
+-	if (request->status() != Request::RequestComplete) {
++	if (request->status() != Request::RequestComplete
++#ifdef FLAME_CAMERA_HAL
++	    || !descriptor->internalFrame_ ||
++	    descriptor->internalFrame_->metadata().status != FrameMetadata::FrameSuccess
++#endif
++	    ) {
+ 		LOG(HAL, Error) << "Request " << request->cookie()
+ 				<< " not successfully completed: "
+ 				<< request->status();
+@@ -1190,6 +1407,13 @@ void CameraDevice::requestComplete(Request *request)
+ 	uint64_t sensorTimestamp = static_cast<uint64_t>(request->metadata()
+ 								 .get(controls::SensorTimestamp)
+ 								 .value_or(0));
++#ifdef FLAME_CAMERA_HAL
++	if (!sensorTimestamp) {
++		abortRequest(descriptor);
++		completeDescriptor(descriptor);
++		return;
++	}
++#endif
+ 	notifyShutter(descriptor->frameNumber_, sensorTimestamp);
+ 
+ 	LOG(HAL, Debug) << "Request " << request->cookie() << " completed with "
+@@ -1201,8 +1425,20 @@ void CameraDevice::requestComplete(Request *request)
+ 	 * Notify if the metadata generation has failed, but continue processing
+ 	 * buffers and return an empty metadata pack.
+ 	 */
++#ifdef FLAME_CAMERA_HAL
++	try {
++		descriptor->resultMetadata_ = getResultMetadata(*descriptor);
++	} catch (...) {
++		descriptor->resultMetadata_.reset();
++	}
++#else
+ 	descriptor->resultMetadata_ = getResultMetadata(*descriptor);
+-	if (!descriptor->resultMetadata_) {
++#endif
++	if (!descriptor->resultMetadata_
++#ifdef FLAME_CAMERA_HAL
++	    || !descriptor->resultMetadata_->isValid()
++#endif
++	    ) {
+ 		notifyError(descriptor->frameNumber_, nullptr, CAMERA3_MSG_ERROR_RESULT);
+ 
+ 		/*
+@@ -1211,7 +1447,16 @@ void CameraDevice::requestComplete(Request *request)
+ 		 * \todo Check that the post-processor code handles this situation
+ 		 * correctly.
+ 		 */
++#ifdef FLAME_CAMERA_HAL
++		descriptor->resultMetadata_.reset();
++		for (auto &buffer : descriptor->buffers_)
++			setBufferStatus(buffer, Camera3RequestDescriptor::Status::Error);
++		descriptor->status_ = Camera3RequestDescriptor::Status::Error;
++		completeDescriptor(descriptor);
++		return;
++#else
+ 		descriptor->resultMetadata_ = std::make_unique<CameraMetadata>(0, 0);
++#endif
+ 	}
+ 
+ 	/* Handle post-processing. */
+@@ -1305,8 +1550,13 @@ void CameraDevice::sendCaptureResults()
+ 			captureResult.result =
+ 				descriptor->resultMetadata_->getMetadata();
+ 
++#ifdef FLAME_CAMERA_HAL
++		std::array<camera3_stream_buffer_t,3> resultBuffers{};
++		size_t count=0;
++#else
+ 		std::vector<camera3_stream_buffer_t> resultBuffers;
+ 		resultBuffers.reserve(descriptor->buffers_.size());
++#endif
+ 
+ 		for (auto &buffer : descriptor->buffers_) {
+ 			camera3_buffer_status status = CAMERA3_BUFFER_STATUS_ERROR;
+@@ -1320,16 +1570,31 @@ void CameraDevice::sendCaptureResults()
+ 			 * on the acquire fence in case we haven't done so
+ 			 * ourselves for any reason.
+ 			 */
++#ifdef FLAME_CAMERA_HAL
++			ASSERT(count<resultBuffers.size());
++			resultBuffers[count++]={buffer.stream->camera3Stream(),
++						&buffer.camera3Buffer,status,-1,buffer.fence.release()};
++#else
+ 			resultBuffers.push_back({ buffer.stream->camera3Stream(),
+ 						  buffer.camera3Buffer, status,
+ 						  -1, buffer.fence.release() });
++#endif
+ 		}
+ 
++#ifdef FLAME_CAMERA_HAL
++		captureResult.num_output_buffers = count;
++#else
+ 		captureResult.num_output_buffers = resultBuffers.size();
++#endif
+ 		captureResult.output_buffers = resultBuffers.data();
+ 
++		#ifdef FLAME_CAMERA_HAL
++		if (captureResult.result)
++			captureResult.partial_result = 1;
++#else
+ 		if (descriptor->status_ == Camera3RequestDescriptor::Status::Success)
+ 			captureResult.partial_result = 1;
++#endif
+ 
+ 		callbacks_->process_capture_result(callbacks_, &captureResult);
+ 	}
+@@ -1366,6 +1631,16 @@ void CameraDevice::setBufferStatus(Camera3RequestDescriptor::StreamBuffer &strea
+ void CameraDevice::streamProcessingComplete(Camera3RequestDescriptor::StreamBuffer *streamBuffer,
+ 					    Camera3RequestDescriptor::Status status)
+ {
++#ifdef FLAME_CAMERA_HAL
++	auto *request = streamBuffer->request;
++	{
++		MutexLocker locker(request->streamsProcessMutex_);
++		setBufferStatus(*streamBuffer, status);
++		request->pendingStreamsToProcess_.erase(streamBuffer->stream);
++		if (!request->pendingStreamsToProcess_.empty()) return;
++	}
++	completeDescriptor(request);
++#else
+ 	setBufferStatus(*streamBuffer, status);
+ 
+ 	/*
+@@ -1386,6 +1661,7 @@ void CameraDevice::streamProcessingComplete(Camera3RequestDescriptor::StreamBuff
+ 	}
+ 
+ 	completeDescriptor(streamBuffer->request);
++#endif
+ }
+ 
+ std::string CameraDevice::logPrefix() const
+@@ -1488,7 +1764,13 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 			(uint8_t)ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, value);
+ 
++#ifdef FLAME_CAMERA_HAL
++	value = metadata.get(controls::AeState).value_or(controls::AeStateSearching) ==
++		controls::AeStateConverged ? ANDROID_CONTROL_AE_STATE_CONVERGED :
++		ANDROID_CONTROL_AE_STATE_SEARCHING;
++#else
+ 	value = ANDROID_CONTROL_AE_STATE_CONVERGED;
++#endif
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_STATE, value);
+ 
+ 	value = ANDROID_CONTROL_AF_MODE_OFF;
+@@ -1506,10 +1788,21 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	value = ANDROID_CONTROL_AWB_LOCK_OFF;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AWB_LOCK, value);
+ 
++#ifdef FLAME_CAMERA_HAL
++	value = metadata.get(controls::draft::AwbState).value_or(controls::draft::AwbStateSearching) ==
++		controls::draft::AwbConverged ? ANDROID_CONTROL_AWB_STATE_CONVERGED :
++		ANDROID_CONTROL_AWB_STATE_SEARCHING;
++#else
+ 	value = ANDROID_CONTROL_AWB_STATE_CONVERGED;
++#endif
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AWB_STATE, value);
+ 
+ 	value = ANDROID_CONTROL_CAPTURE_INTENT_PREVIEW;
++#ifdef FLAME_CAMERA_HAL
++	if (settings.getEntry(ANDROID_CONTROL_CAPTURE_INTENT,&entry) &&
++	    entry.type == TYPE_BYTE && entry.count == 1)
++		value = entry.data.u8[0];
++#endif
+ 	resultMetadata->addEntry(ANDROID_CONTROL_CAPTURE_INTENT, value);
+ 
+ 	value = ANDROID_CONTROL_EFFECT_MODE_OFF;
+@@ -1533,7 +1826,11 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	if (settings.getEntry(ANDROID_LENS_APERTURE, &entry))
+ 		resultMetadata->addEntry(ANDROID_LENS_APERTURE, entry.data.f, 1);
+ 
++#ifdef FLAME_CAMERA_HAL
++	float focal_length = 4.44f; // nominal static characteristic, not calibrated
++#else
+ 	float focal_length = 1.0;
++#endif
+ 	resultMetadata->addEntry(ANDROID_LENS_FOCAL_LENGTH, focal_length);
+ 
+ 	value = ANDROID_LENS_STATE_STATIONARY;
+@@ -1564,9 +1861,11 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	resultMetadata->addEntry(ANDROID_NOISE_REDUCTION_MODE, value);
+ 
+ 	/* 33.3 msec */
++	#ifndef FLAME_CAMERA_HAL
+ 	const int64_t rolling_shutter_skew = 33300000;
+ 	resultMetadata->addEntry(ANDROID_SENSOR_ROLLING_SHUTTER_SKEW,
+ 				 rolling_shutter_skew);
++#endif
+ 
+ 	/* Add metadata tags reported by libcamera. */
+ 	const int64_t timestamp = metadata.get(controls::SensorTimestamp).value_or(0);
+@@ -1582,9 +1881,15 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 		resultMetadata->addEntry(ANDROID_SENSOR_EXPOSURE_TIME,
+ 					 *exposureTime * 1000ULL);
+ 
++	#ifdef FLAME_CAMERA_HAL
++	const auto &timing = camera_->controls().find(&controls::FrameDurationLimits);
++	if (timing != camera_->controls().end())
++		resultMetadata->setEntry(ANDROID_SENSOR_FRAME_DURATION,
++					 timing->second.min().get<int64_t>() * 1000);
++#endif
+ 	const auto &frameDuration = metadata.get(controls::FrameDuration);
+ 	if (frameDuration)
+-		resultMetadata->addEntry(ANDROID_SENSOR_FRAME_DURATION,
++		resultMetadata->setEntry(ANDROID_SENSOR_FRAME_DURATION,
+ 					 *frameDuration * 1000);
+ 
+ 	const auto &faceDetectRectangles =
+diff --git a/src/android/camera_device.h b/src/android/camera_device.h
+index 194ca30..a93f146 100644
+--- a/src/android/camera_device.h
++++ b/src/android/camera_device.h
+@@ -82,7 +82,13 @@ private:
+ 		Running,
+ 	};
+ 
++	#ifdef FLAME_CAMERA_HAL
++	void flushLocked() LIBCAMERA_TSA_REQUIRES(lifecycleMutex_);
++	libcamera::Mutex lifecycleMutex_;
++	void stop() LIBCAMERA_TSA_EXCLUDES(stateMutex_) LIBCAMERA_TSA_REQUIRES(lifecycleMutex_);
++#else
+ 	void stop() LIBCAMERA_TSA_EXCLUDES(stateMutex_);
++#endif
+ 
+ 	std::unique_ptr<HALFrameBuffer>
+ 	createFrameBuffer(const buffer_handle_t camera3buffer,
+diff --git a/src/android/camera_hal_manager.cpp b/src/android/camera_hal_manager.cpp
+index 7500c74..5411eb1 100644
+--- a/src/android/camera_hal_manager.cpp
++++ b/src/android/camera_hal_manager.cpp
+@@ -13,6 +13,9 @@
+ #include <libcamera/property_ids.h>
+ 
+ #include "camera_device.h"
++#ifdef FLAME_CAMERA_HAL
++#include "libcamera/internal/flame_dev_nodes.h"
++#endif
+ 
+ using namespace libcamera;
+ 
+@@ -99,6 +102,20 @@ CameraHalManager::open(unsigned int id, const hw_module_t *hardwareModule)
+ 
+ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
+ {
++#ifdef FLAME_CAMERA_HAL
++	const auto &props = cam->properties();
++	const auto model = props.get(properties::Model);
++	const auto location = props.get(properties::Location);
++	const auto rotation = props.get(properties::Rotation);
++	const std::string &path = cam->id();
++	const std::string expected = flame::rearId;
++	if (!model || *model != "imx363" || !location ||
++	    *location != properties::CameraLocationBack || !rotation || *rotation != 90 ||
++	    path != expected) {
++		LOG(HAL, Warning) << "Not exposing unverified camera " << path;
++		return;
++	}
++#endif
+ 	unsigned int id;
+ 	bool isCameraExternal = false;
+ 	bool isCameraNew = false;
+@@ -138,6 +155,7 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
+ 	 * entry for internal cameras. External cameras can be initialized
+ 	 * without configuration file.
+ 	 */
++	#ifndef FLAME_CAMERA_HAL
+ 	if (!isCameraExternal && !halConfig_.exists()) {
+ 		LOG(HAL, Error)
+ 			<< "HAL configuration file is mandatory for internal cameras."
+@@ -145,6 +163,7 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
+ 		return;
+ 	}
+ 
++	#endif
+ 	const CameraConfigData *cameraConfigData = halConfig_.cameraConfigData(cam->id());
+ 
+ 	/*
+@@ -163,6 +182,7 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
+ 		}
+ 	}
+ 
++	#ifndef FLAME_CAMERA_HAL
+ 	if (!isCameraExternal && !cameraConfigData) {
+ 		LOG(HAL, Error)
+ 			<< "HAL configuration entry for internal camera "
+@@ -170,6 +190,7 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
+ 		return;
+ 	}
+ 
++	#endif
+ 	/* Create a CameraDevice instance to wrap the libcamera Camera. */
+ 	std::unique_ptr<CameraDevice> camera = CameraDevice::create(id, cam);
+ 
+diff --git a/src/android/camera_ops.cpp b/src/android/camera_ops.cpp
+index ecaac5a..80d89df 100644
+--- a/src/android/camera_ops.cpp
++++ b/src/android/camera_ops.cpp
+@@ -21,7 +21,7 @@ using namespace libcamera;
+ static int hal_dev_initialize(const struct camera3_device *dev,
+ 			      const camera3_callback_ops_t *callback_ops)
+ {
+-	if (!dev)
++	if (!dev || !callback_ops || !callback_ops->notify || !callback_ops->process_capture_result)
+ 		return -EINVAL;
+ 
+ 	CameraDevice *camera = reinterpret_cast<CameraDevice *>(dev->priv);
+@@ -99,5 +99,9 @@ camera3_device_ops hal_dev_ops = {
+ 	.get_metadata_vendor_tag_ops = nullptr,
+ 	.dump = hal_dev_dump,
+ 	.flush = hal_dev_flush,
++#ifdef FLAME_CAMERA_HAL
++	.signal_stream_flush = nullptr,
++	.is_reconfiguration_required = nullptr,
++#endif
+ 	.reserved = { nullptr },
+ };
+diff --git a/src/android/camera_request.cpp b/src/android/camera_request.cpp
+index 0d45960..e22c087 100644
+--- a/src/android/camera_request.cpp
++++ b/src/android/camera_request.cpp
+@@ -10,6 +10,10 @@
+ #include <libcamera/base/span.h>
+ 
+ #include "camera_buffer.h"
++#ifdef FLAME_CAMERA_HAL
++#include <fcntl.h>
++#include "camera_stream.h"
++#endif
+ 
+ using namespace libcamera;
+ 
+@@ -138,7 +142,16 @@ Camera3RequestDescriptor::Camera3RequestDescriptor(
+ 	request_ = camera->createRequest(reinterpret_cast<uint64_t>(this));
+ }
+ 
++#ifdef FLAME_CAMERA_HAL
++Camera3RequestDescriptor::~Camera3RequestDescriptor()
++{
++	request_.reset();
++	if (internalOwner_ && internalFrame_)
++		internalOwner_->putBuffer(internalFrame_);
++}
++#else
+ Camera3RequestDescriptor::~Camera3RequestDescriptor() = default;
++#endif
+ 
+ /**
+  * \struct Camera3RequestDescriptor::StreamBuffer
+@@ -181,10 +194,20 @@ Camera3RequestDescriptor::~Camera3RequestDescriptor() = default;
+ Camera3RequestDescriptor::StreamBuffer::StreamBuffer(
+ 	CameraStream *cameraStream, const camera3_stream_buffer_t &buffer,
+ 	Camera3RequestDescriptor *requestDescriptor)
++	#ifdef FLAME_CAMERA_HAL
++	: stream(cameraStream), camera3Buffer(*buffer.buffer), request(requestDescriptor)
++{
++	if (buffer.acquire_fence >= 0) {
++		fence.reset(fcntl(buffer.acquire_fence, F_DUPFD_CLOEXEC, 0));
++		fenceValid = fence.isValid();
++	}
++}
++#else
+ 	: stream(cameraStream), camera3Buffer(buffer.buffer),
+ 	  fence(buffer.acquire_fence), request(requestDescriptor)
+ {
+ }
++#endif
+ 
+ Camera3RequestDescriptor::StreamBuffer::~StreamBuffer() = default;
+ 
+diff --git a/src/android/camera_request.h b/src/android/camera_request.h
+index 5b47918..78852ae 100644
+--- a/src/android/camera_request.h
++++ b/src/android/camera_request.h
+@@ -44,7 +44,12 @@ public:
+ 		StreamBuffer &operator=(StreamBuffer &&);
+ 
+ 		CameraStream *stream;
++#ifdef FLAME_CAMERA_HAL
++		buffer_handle_t camera3Buffer;
++		bool fenceValid = true;
++#else
+ 		buffer_handle_t *camera3Buffer;
++#endif
+ 		std::unique_ptr<HALFrameBuffer> frameBuffer;
+ 		libcamera::UniqueFD fence;
+ 		Status status = Status::Success;
+@@ -68,6 +73,12 @@ public:
+ 
+ 	bool isPending() const { return !complete_; }
+ 
++#ifdef FLAME_CAMERA_HAL
++	libcamera::Mutex processingMutex_;
++	CameraStream *internalOwner_ = nullptr;
++	libcamera::FrameBuffer *internalFrame_ = nullptr;
++#endif
++
+ 	uint32_t frameNumber_ = 0;
+ 
+ 	std::vector<StreamBuffer> buffers_;
+diff --git a/src/android/camera_stream.cpp b/src/android/camera_stream.cpp
+index 1d68540..dc80d65 100644
+--- a/src/android/camera_stream.cpp
++++ b/src/android/camera_stream.cpp
+@@ -22,7 +22,12 @@
+ #include "camera_capabilities.h"
+ #include "camera_device.h"
+ #include "camera_metadata.h"
++#ifdef FLAME_CAMERA_HAL
++#include "flame_post_processor.h"
++#include <algorithm>
++#else
+ #include "frame_buffer_allocator.h"
++#endif
+ #include "post_processor.h"
+ 
+ using namespace libcamera;
+@@ -68,6 +73,9 @@ CameraStream::~CameraStream()
+ 	 * Manually delete buffers and then the allocator to make sure buffers
+ 	 * are released while the allocator is still valid.
+ 	 */
++#ifdef FLAME_CAMERA_HAL
++	worker_.reset();
++#endif
+ 	allocatedBuffers_.clear();
+ 	allocator_.reset();
+ }
+@@ -92,6 +100,9 @@ int CameraStream::configure()
+ 		output.size.width = camera3Stream_->width;
+ 		output.size.height = camera3Stream_->height;
+ 
++#ifdef FLAME_CAMERA_HAL
++		postProcessor_ = std::make_unique<FlamePostProcessor>(cameraDevice_);
++#else
+ 		switch (outFormat) {
+ 		case formats::NV12:
+ 			postProcessor_ = std::make_unique<PostProcessorYuv>();
+@@ -106,6 +117,7 @@ int CameraStream::configure()
+ 			return -EINVAL;
+ 		}
+ 
++#endif
+ 		int ret = postProcessor_->configure(configuration(), output);
+ 		if (ret)
+ 			return ret;
+@@ -116,6 +128,16 @@ int CameraStream::configure()
+ 				  PostProcessor::Status status) {
+ 				Camera3RequestDescriptor::Status bufferStatus;
+ 
++#ifdef FLAME_CAMERA_HAL
++				if (streamBuffer->dstBuffer) {
++					int releaseFence = -1;
++					int ret = streamBuffer->dstBuffer->finish(&releaseFence);
++					if (releaseFence >= 0)
++						streamBuffer->fence.reset(releaseFence);
++					if (ret)
++						status = PostProcessor::Status::Error;
++				}
++#endif
+ 				if (status == PostProcessor::Status::Success)
+ 					bufferStatus = Camera3RequestDescriptor::Status::Success;
+ 				else
+@@ -128,8 +150,23 @@ int CameraStream::configure()
+ 		worker_->start();
+ 	}
+ 
+-	allocator_ = std::make_unique<PlatformFrameBufferAllocator>(cameraDevice_);
+ 	mutex_ = std::make_unique<Mutex>();
++#ifdef FLAME_CAMERA_HAL
++	if (type_ == Type::Internal) {
++		poolCv_ = std::make_unique<ConditionVariable>();
++		allocator_ = std::make_unique<FrameBufferAllocator>(cameraDevice_->camera());
++		int ret = allocator_->allocate(stream());
++		if (ret < 0)
++			return ret;
++		MutexLocker lock(*mutex_);
++		for (const auto &b : allocator_->buffers(stream()))
++			buffers_.push_back(b.get());
++		if (buffers_.empty())
++			return -ENOMEM;
++	}
++#else
++	allocator_ = std::make_unique<PlatformFrameBufferAllocator>(cameraDevice_);
++#endif
+ 
+ 	camera3Stream_->max_buffers = configuration().bufferCount;
+ 
+@@ -167,6 +204,9 @@ int CameraStream::waitFence(int fence)
+ 
+ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
+ {
++#ifdef FLAME_CAMERA_HAL
++	return worker_->queueRequest(streamBuffer);
++#else
+ 	ASSERT(type_ != Type::Direct);
+ 
+ 	/* Handle waiting on fences on the destination buffer. */
+@@ -191,9 +231,8 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
+ 		return -EINVAL;
+ 	}
+ 
+-	worker_->queueRequest(streamBuffer);
+-
+-	return 0;
++	return worker_->queueRequest(streamBuffer);
++#endif
+ }
+ 
+ void CameraStream::flush()
+@@ -202,6 +241,10 @@ void CameraStream::flush()
+ 		return;
+ 
+ 	worker_->flush();
++#ifdef FLAME_CAMERA_HAL
++	worker_->wait();
++	worker_->start();
++#endif
+ }
+ 
+ FrameBuffer *CameraStream::getBuffer()
+@@ -211,6 +254,12 @@ FrameBuffer *CameraStream::getBuffer()
+ 
+ 	MutexLocker locker(*mutex_);
+ 
++#ifdef FLAME_CAMERA_HAL
++	if (!poolCv_->wait_for(locker, std::chrono::milliseconds(750),
++			      [&]() LIBCAMERA_TSA_REQUIRES(mutex_) {
++				      return !buffers_.empty();
++			      })) return nullptr;
++#else
+ 	if (buffers_.empty()) {
+ 		/*
+ 		 * Use HAL_PIXEL_FORMAT_YCBCR_420_888 unconditionally.
+@@ -228,6 +277,7 @@ FrameBuffer *CameraStream::getBuffer()
+ 		buffers_.emplace_back(allocatedBuffers_.back().get());
+ 	}
+ 
++#endif
+ 	FrameBuffer *buffer = buffers_.back();
+ 	buffers_.pop_back();
+ 
+@@ -240,8 +290,18 @@ void CameraStream::putBuffer(FrameBuffer *buffer)
+ 		return;
+ 
+ 	MutexLocker locker(*mutex_);
+-
++#ifdef FLAME_CAMERA_HAL
++	const auto &owned = allocator_->buffers(stream());
++	if (std::none_of(owned.begin(), owned.end(), [buffer](const auto &b) { return b.get() == buffer; }) ||
++	    std::find(buffers_.begin(), buffers_.end(), buffer) != buffers_.end()) {
++		LOG(HAL, Error) << "Rejected unknown or duplicate source buffer";
++		return;
++	}
++#endif
+ 	buffers_.push_back(buffer);
++#ifdef FLAME_CAMERA_HAL
++	poolCv_->notify_one();
++#endif
+ }
+ 
+ /**
+@@ -283,15 +343,19 @@ void CameraStream::PostProcessorWorker::start()
+ 	Thread::start();
+ }
+ 
+-void CameraStream::PostProcessorWorker::queueRequest(Camera3RequestDescriptor::StreamBuffer *dest)
++int CameraStream::PostProcessorWorker::queueRequest(Camera3RequestDescriptor::StreamBuffer *dest)
+ {
+ 	{
+ 		MutexLocker lock(mutex_);
+-		ASSERT(state_ == State::Running);
+-		requests_.push(dest);
++		if (state_ != State::Running) return -EPIPE;
++		try {
++			requests_.push(dest);
++		} catch (const std::bad_alloc &) {
++			return -ENOMEM;
++		}
+ 	}
+-
+ 	cv_.notify_one();
++	return 0;
+ }
+ 
+ void CameraStream::PostProcessorWorker::run()
+diff --git a/src/android/camera_stream.h b/src/android/camera_stream.h
+index 395552d..96b1b6d 100644
+--- a/src/android/camera_stream.h
++++ b/src/android/camera_stream.h
+@@ -18,6 +18,9 @@
+ 
+ #include <libcamera/camera.h>
+ #include <libcamera/framebuffer.h>
++#ifdef FLAME_CAMERA_HAL
++#include <libcamera/framebuffer_allocator.h>
++#endif
+ #include <libcamera/geometry.h>
+ #include <libcamera/pixel_format.h>
+ 
+@@ -146,7 +149,7 @@ private:
+ 		~PostProcessorWorker();
+ 
+ 		void start();
+-		void queueRequest(Camera3RequestDescriptor::StreamBuffer *request);
++		int queueRequest(Camera3RequestDescriptor::StreamBuffer *request);
+ 		void flush();
+ 
+ 	protected:
+@@ -173,7 +176,12 @@ private:
+ 	CameraStream *const sourceStream_;
+ 	const unsigned int index_;
+ 
++	#ifdef FLAME_CAMERA_HAL
++	std::unique_ptr<libcamera::FrameBufferAllocator> allocator_;
++	std::unique_ptr<libcamera::ConditionVariable> poolCv_;
++#else
+ 	std::unique_ptr<PlatformFrameBufferAllocator> allocator_;
++#endif
+ 	std::vector<std::unique_ptr<libcamera::FrameBuffer>> allocatedBuffers_;
+ 	std::vector<libcamera::FrameBuffer *> buffers_ LIBCAMERA_TSA_GUARDED_BY(mutex_);
+ 	/*
+diff --git a/src/android/flame_media.h b/src/android/flame_media.h
+new file mode 100644
+index 0000000..f1c9b54
+--- /dev/null
++++ b/src/android/flame_media.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct FlameNvSource {
++ const uint8_t *plane[2];
++ size_t length[2], stride[2];
++ uint32_t width,height;
++};
++struct FlameNvDestination {
++ uint8_t *plane[2];
++ size_t length[2], stride[2];
++ uint32_t width,height;
++ uint32_t chroma_order; /* 0 = CbCr/NV12, 1 = CrCb/NV21 */
++};
++/* Source is NV12, full-range JFIF YCbCr. Lengths must be actual bytesused
++ * (not merely mapping size). All output sizes/strides come from Mapper. */
++int flame_nv12_scale(const struct FlameNvSource *,const struct FlameNvDestination *);
++/* Real 4:2:0 JPEG. Fixed-capacity destination; never allocates or frees it.
++ * Optional EXIF APP1 payload must include its own "Exif\0\0" prefix. */
++int flame_nv12_jpeg(const struct FlameNvSource*,uint8_t*,size_t,int,
++                    const uint8_t*,size_t,size_t*);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/android/flame_nv12_jpeg.c b/src/android/flame_nv12_jpeg.c
+new file mode 100644
+index 0000000..13056e8
+--- /dev/null
++++ b/src/android/flame_nv12_jpeg.c
+@@ -0,0 +1,114 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "flame_media.h"
++#include <errno.h>
++#include <limits.h>
++#include <setjmp.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <jpeglib.h>
++#include <jerror.h>
++
++struct BoundedDest {
++ struct jpeg_destination_mgr mgr;
++ uint8_t *out;
++ size_t capacity;
++};
++struct Encoder {
++ struct jpeg_compress_struct c;
++ struct jpeg_error_mgr error;
++ struct BoundedDest dest;
++ jmp_buf jump;
++ uint8_t *scratch;
++ int created;
++ int failure;
++};
++static void on_error(j_common_ptr c)
++{
++ struct Encoder *e=(struct Encoder*)c->client_data;
++ if(e->error.msg_code==JERR_BUFFER_SIZE)e->failure=-ENOSPC;
++ longjmp(e->jump,1);
++}
++static void init_dest(j_compress_ptr c) {
++ struct BoundedDest *d=(struct BoundedDest*)c->dest;
++ d->mgr.next_output_byte=d->out;d->mgr.free_in_buffer=d->capacity;
++}
++static boolean no_grow(j_compress_ptr c) {
++ ERREXIT(c,JERR_BUFFER_SIZE);return FALSE;
++}
++static void done_dest(j_compress_ptr c) {(void)c;}
++static int span_ok(size_t cap,size_t stride,size_t rows,size_t width) {
++ return rows&&width&&stride>=width&&stride<=INT_MAX&&rows-1<=(SIZE_MAX-width)/stride&&
++        stride*(rows-1)+width<=cap;
++}
++static int disjoint(const uint8_t *a,size_t n,const uint8_t *b,size_t m) {
++ uintptr_t aa=(uintptr_t)a,bb=(uintptr_t)b;
++ return n<=UINTPTR_MAX-aa&&m<=UINTPTR_MAX-bb&&!(aa<bb+m&&bb<aa+n);
++}
++int flame_nv12_jpeg(const struct FlameNvSource *s,uint8_t *dst,size_t cap,int quality,
++                    const uint8_t *exif,size_t exif_len,size_t *written)
++{
++ if(written)*written=0;
++ if(!written||!s||!dst||cap<16||!s->plane[0]||!s->plane[1]||
++    !s->width||!s->height||((s->width|s->height)&1)||s->width>8192||s->height>8192||
++    quality<1||quality>100||exif_len>65533|| (exif_len&&(!exif||exif_len<6||memcmp(exif,"Exif\0\0",6)))||
++    !span_ok(s->length[0],s->stride[0],s->height,s->width)||
++    !span_ok(s->length[1],s->stride[1],s->height/2,s->width)||
++    !disjoint(s->plane[0],s->length[0],s->plane[1],s->length[1])||
++    !disjoint(s->plane[0],s->length[0],dst,cap)||!disjoint(s->plane[1],s->length[1],dst,cap))
++  return -EINVAL;
++ struct Encoder *e=calloc(1,sizeof(*e));
++ if(!e)return -ENOMEM;
++ // libjpeg raw-data input needs complete 16x16 MCUs. Replicate edge samples
++ // without ever reading beyond the valid Y and UV rows.
++ const size_t py=(s->width+15u)&~15u,pc=py/2;
++ e->scratch=malloc(16*py+16*pc);
++ if(!e->scratch){free(e);return -ENOMEM;}
++ e->failure=-EIO;
++ e->c.err=jpeg_std_error(&e->error);e->error.error_exit=on_error;
++ e->c.client_data=e;
++ const int jumped=setjmp(e->jump);
++ if(jumped){
++  int rc=e->failure;
++  if(e->created)jpeg_destroy_compress(&e->c);
++  free(e->scratch);free(e);return rc;
++ }
++ e->created=1;jpeg_create_compress(&e->c);
++ e->dest.mgr.init_destination=init_dest;e->dest.mgr.empty_output_buffer=no_grow;
++ e->dest.mgr.term_destination=done_dest;e->dest.out=dst;e->dest.capacity=cap;
++ e->c.dest=&e->dest.mgr;
++ e->c.image_width=s->width;e->c.image_height=s->height;e->c.input_components=3;e->c.in_color_space=JCS_YCbCr;
++ jpeg_set_defaults(&e->c);
++ e->c.raw_data_in=TRUE;
++ e->c.comp_info[0].h_samp_factor=e->c.comp_info[0].v_samp_factor=2;
++ e->c.comp_info[1].h_samp_factor=e->c.comp_info[1].v_samp_factor=1;
++ e->c.comp_info[2].h_samp_factor=e->c.comp_info[2].v_samp_factor=1;
++ jpeg_set_quality(&e->c,quality,TRUE);
++ jpeg_start_compress(&e->c,TRUE);
++ if(exif_len)jpeg_write_marker(&e->c,JPEG_APP0+1,exif,(unsigned int)exif_len);
++ JSAMPROW y[16],cb[8],cr[8];JSAMPARRAY planes[3]={y,cb,cr};
++ for(unsigned r=0;r<16;r++)y[r]=e->scratch+r*py;
++ for(unsigned r=0;r<8;r++){cb[r]=e->scratch+16*py+r*pc;cr[r]=e->scratch+16*py+(r+8)*pc;}
++ while(e->c.next_scanline<e->c.image_height){
++  unsigned start=e->c.next_scanline;
++  for(unsigned r=0;r<16;r++){
++   unsigned sr=start+r;if(sr>=s->height)sr=s->height-1;
++   const uint8_t *src=s->plane[0]+(size_t)sr*s->stride[0];
++   memcpy(y[r],src,s->width);
++   memset(y[r]+s->width,src[s->width-1],py-s->width);
++  }
++  for(unsigned r=0;r<8;r++){
++   unsigned sr=start/2+r;if(sr>=s->height/2)sr=s->height/2-1;
++   const uint8_t *src=s->plane[1]+(size_t)sr*s->stride[1];
++   for(unsigned x=0;x<s->width/2;x++){cb[r][x]=src[2*x];cr[r][x]=src[2*x+1];}
++   memset(cb[r]+s->width/2,cb[r][s->width/2-1],pc-s->width/2);
++   memset(cr[r]+s->width/2,cr[r][s->width/2-1],pc-s->width/2);
++  }
++  if(jpeg_write_raw_data(&e->c,planes,16)!=16)ERREXIT(&e->c,JERR_CANT_SUSPEND);
++ }
++ jpeg_finish_compress(&e->c);
++ *written=cap-e->dest.mgr.free_in_buffer;
++ jpeg_destroy_compress(&e->c);free(e->scratch);free(e);
++ return 0;
++}
+diff --git a/src/android/flame_nv12_scale.cpp b/src/android/flame_nv12_scale.cpp
+new file mode 100644
+index 0000000..9ac3176
+--- /dev/null
++++ b/src/android/flame_nv12_scale.cpp
+@@ -0,0 +1,70 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "flame_media.h"
++#include <libyuv/scale.h>
++#include <algorithm>
++#include <cerrno>
++#include <climits>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++
++namespace {
++bool extent(size_t stride,size_t rows,size_t line,size_t cap,size_t &used)
++{
++ if (!rows || !line || stride < line || stride > INT_MAX ||
++     rows - 1 > (std::numeric_limits<size_t>::max()-line)/stride)
++  return false;
++ used=(rows-1)*stride+line;
++ return used<=cap;
++}
++bool overlap(const void *a,size_t n,const void *b,size_t m)
++{
++ uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
++ if (n>UINTPTR_MAX-x || m>UINTPTR_MAX-y) return true;
++ return x<y+m && y<x+n;
++}
++}
++extern "C" int flame_nv12_scale(const FlameNvSource *src,const FlameNvDestination *dst)
++{
++ if(!src||!dst||!src->plane[0]||!src->plane[1]||!dst->plane[0]||!dst->plane[1]||
++    !src->width||!src->height||!dst->width||!dst->height||
++    ((src->width|src->height|dst->width|dst->height)&1)||
++    src->width>8192||src->height>8192||dst->width>src->width||dst->height>src->height||
++    dst->chroma_order>1) return -EINVAL;
++ size_t a[2]={0,0},b[2]={0,0};
++ for(unsigned i=0;i<2;i++)
++  if(!extent(src->stride[i],src->height/(i+1),src->width,src->length[i],a[i])||
++     !extent(dst->stride[i],dst->height/(i+1),dst->width,dst->length[i],b[i]))
++   return -EINVAL;
++ if(overlap(src->plane[0],a[0],src->plane[1],a[1])||
++    overlap(dst->plane[0],b[0],dst->plane[1],b[1]))return -EINVAL;
++ for(unsigned i=0;i<2;i++)for(unsigned j=0;j<2;j++)
++  if(overlap(src->plane[i],a[i],dst->plane[j],b[j]))return -EINVAL;
++ // Center crop to the requested aspect ratio, keeping Bayer-derived YUV420
++ // chroma alignment. Scale only downward; do not silently distort pixels.
++ uint32_t w=src->width,h=src->height;
++ if((uint64_t)w*dst->height>(uint64_t)h*dst->width)
++  w=(uint32_t)((uint64_t)h*dst->width/dst->height)&~1u;
++ else if((uint64_t)w*dst->height<(uint64_t)h*dst->width)
++  h=(uint32_t)((uint64_t)w*dst->height/dst->width)&~1u;
++ if(w<dst->width||h<dst->height)return -EINVAL;
++ size_t x=((src->width-w)/2)&~1u,y=((src->height-h)/2)&~1u;
++ const uint8_t *y0=src->plane[0]+y*src->stride[0]+x;
++ const uint8_t *uv0=src->plane[1]+(y/2)*src->stride[1]+x;
++ if (w==dst->width && h==dst->height) {
++  // Equal-size copy is exact and avoids unnecessary filter work.
++  for(uint32_t r=0;r<h;r++)std::memcpy(dst->plane[0]+r*dst->stride[0],y0+r*src->stride[0],w);
++  for(uint32_t r=0;r<h/2;r++)std::memcpy(dst->plane[1]+r*dst->stride[1],uv0+r*src->stride[1],w);
++ } else {
++  int ret=libyuv::NV12Scale(y0,(int)src->stride[0],uv0,(int)src->stride[1],
++                           w,h,dst->plane[0],(int)dst->stride[0],
++                           dst->plane[1],(int)dst->stride[1],
++                           dst->width,dst->height,libyuv::kFilterBilinear);
++  if(ret)return -EIO;
++ }
++ if(dst->chroma_order==1)for(uint32_t r=0;r<dst->height/2;r++){
++  uint8_t *line=dst->plane[1]+r*dst->stride[1];
++  for(uint32_t c=0;c<dst->width;c+=2)std::swap(line[c],line[c+1]);
++ }
++ return 0;
++}
+diff --git a/src/android/flame_post_processor.cpp b/src/android/flame_post_processor.cpp
+new file mode 100644
+index 0000000..1ae25ef
+--- /dev/null
++++ b/src/android/flame_post_processor.cpp
+@@ -0,0 +1,251 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#include "flame_post_processor.h"
++#include "camera_device.h"
++#include "jpeg/exif.h"
++#include <cerrno>
++#include <chrono>
++#include <climits>
++#include <cmath>
++#include <cstring>
++#include <poll.h>
++#include <set>
++#include <sys/mman.h>
++#include <libcamera/formats.h>
++#include <libcamera/internal/dma_buf_allocator.h>
++#include <libcamera/internal/mapped_framebuffer.h>
++
++using namespace libcamera;
++using namespace std::chrono_literals;
++LOG_DECLARE_CATEGORY(HAL)
++
++namespace {
++int awaitFence(UniqueFD &fd)
++{
++	if (!fd.isValid()) return 0;
++	auto limit = std::chrono::steady_clock::now() + 500ms;
++	for (;;) {
++		auto left = std::chrono::ceil<std::chrono::milliseconds>(
++			limit - std::chrono::steady_clock::now()).count();
++		if (left <= 0) return -ETIME;
++		pollfd f{ fd.get(), POLLIN, 0 };
++		int ret = poll(&f, 1, left);
++		if (ret < 0 && errno == EINTR) continue;
++		if (ret < 0) return -errno;
++		if (!ret) return -ETIME;
++		if (!(f.revents & POLLIN) || f.revents & (POLLERR | POLLHUP | POLLNVAL))
++			return -EIO;
++		fd.reset();
++		return 0;
++	}
++}
++
++/* A tightly packed private intermediate, never Android buffer memory. */
++int resizeNv(const FlameNvSource &in, unsigned int w, unsigned int h,
++	     std::vector<uint8_t> &bytes, FlameNvSource &out)
++{
++	if (!w || !h || (w | h) & 1U || w > in.width || h > in.height)
++		return -EINVAL;
++	size_t luma = size_t(w) * h;
++	if (luma > 32U * 1024 * 1024)
++		return -E2BIG;
++	try {
++		bytes.resize(luma + luma / 2);
++	} catch (const std::bad_alloc &) {
++		return -ENOMEM;
++	}
++	FlameNvDestination dest{ {bytes.data(), bytes.data() + luma},
++				  {luma, luma / 2}, {w,w}, w,h,0 };
++	int ret = flame_nv12_scale(&in, &dest);
++	if (ret) return ret;
++	out = { {dest.plane[0], dest.plane[1]}, {luma,luma/2}, {w,w}, w,h };
++	return 0;
++}
++}
++int FlamePostProcessor::configure(const StreamConfiguration &in, const StreamConfiguration &out)
++{
++	if (in.pixelFormat != formats::NV12 ||
++	    (out.pixelFormat != formats::NV12 && out.pixelFormat != formats::MJPEG) ||
++	    !out.size.width || !out.size.height ||
++	    ((in.size.width | in.size.height | out.size.width | out.size.height) & 1U) ||
++	    out.size.width > in.size.width || out.size.height > in.size.height ||
++	    in.stride < in.size.width)
++		return -EINVAL;
++	input_ = in;
++	output_ = out;
++	return 0;
++}
++
++void FlamePostProcessor::process(Camera3RequestDescriptor::StreamBuffer *buffer)
++{
++	int ret;
++	{
++		/* Do not overlap DMA CPU access to the same source or mutate shared
++		 * result metadata from several output workers simultaneously. */
++		MutexLocker guard(buffer->request->processingMutex_);
++		try {
++			ret = processFrame(buffer);
++		} catch (const std::bad_alloc &) {
++			ret = -ENOMEM;
++		} catch (...) {
++			ret = -EIO;
++		}
++	}
++	if (ret)
++		LOG(HAL, Error) << "Flame postprocess failed: " << ret;
++	processComplete.emit(buffer, ret ? Status::Error : Status::Success);
++}
++
++int FlamePostProcessor::processFrame(Camera3RequestDescriptor::StreamBuffer *buffer)
++{
++	auto *source = buffer->srcBuffer;
++	if (!source || source->metadata().status != FrameMetadata::FrameSuccess ||
++	    source->planes().size() != 2 || source->metadata().planes().size() != 2)
++		return -EIO;
++	int ret = awaitFence(buffer->fence);
++	if (ret) return ret;
++	buffer->dstBuffer = std::make_unique<CameraBuffer>(buffer->camera3Buffer,
++		output_.pixelFormat, output_.size, PROT_WRITE, camera_->maxJpegBufferSize());
++	if (!buffer->dstBuffer->isValid())
++		return -EINVAL;
++
++	std::vector<DmaSyncer> syncs;
++	std::set<int> fds;
++	for (const auto &p : source->planes()) {
++		if (!fds.insert(p.fd.get()).second) continue;
++		syncs.emplace_back(p.fd, DmaSyncer::SyncType::Read);
++		if (!syncs.back().isActive()) return -EIO;
++	}
++	MappedFrameBuffer mapping(source, MappedFrameBuffer::MapFlag::Read);
++	if (!mapping.isValid() || mapping.planes().size() != 2) return -EIO;
++
++	FlameNvSource in{};
++	in.width = input_.size.width;
++	in.height = input_.size.height;
++	for (unsigned int i = 0; i < 2; i++) {
++		const auto mapped = mapping.planes()[i];
++		size_t used = source->metadata().planes()[i].bytesused;
++		if (!used || used > mapped.size()) return -EIO;
++		in.plane[i] = mapped.data();
++		in.stride[i] = input_.stride;
++		in.length[i] = used;
++	}
++	if (output_.pixelFormat == formats::MJPEG) {
++		ret = encodeJpeg(in, buffer);
++	} else {
++		auto &dst = *buffer->dstBuffer;
++		if (dst.numPlanes() != 2) return -EINVAL;
++		FlameNvDestination out{ {dst.plane(0).data(), dst.plane(1).data()},
++			{dst.plane(0).size(), dst.plane(1).size()},
++			{dst.stride(0), dst.stride(1)}, output_.size.width,
++			output_.size.height, dst.chromaOrder() };
++		ret = flame_nv12_scale(&in, &out);
++	}
++	for (auto &sync : syncs)
++		if (!sync.finish()) ret = -EIO;
++	return ret;
++}
++
++int FlamePostProcessor::encodeJpeg(const FlameNvSource &input,
++	Camera3RequestDescriptor::StreamBuffer *buffer)
++{
++	auto &dst = *buffer->dstBuffer;
++	auto &settings = buffer->request->settings_;
++	auto *result = buffer->request->resultMetadata_.get();
++	if (!result || !result->isValid() || dst.numPlanes() != 1)
++		return -EINVAL;
++	size_t capacity = dst.jpegBufferSize(camera_->maxJpegBufferSize());
++	if (capacity <= sizeof(camera3_jpeg_blob_t)) return -ENOSPC;
++	auto bytes = dst.plane(0);
++	uint8_t *footer = bytes.data() + capacity - sizeof(camera3_jpeg_blob_t);
++	memset(footer, 0, sizeof(camera3_jpeg_blob_t));
++
++	FlameNvSource image = input;
++	std::vector<uint8_t> scaled;
++	if (input.width != output_.size.width || input.height != output_.size.height) {
++		int ret = resizeNv(input, output_.size.width, output_.size.height, scaled,image);
++		if (ret) return ret;
++	}
++	camera_metadata_ro_entry_t e{};
++	int32_t orientation = 0;
++	uint8_t quality = 95, thumbnailQuality = 90;
++	int32_t thumb[2] = {0,0};
++	if (settings.getEntry(ANDROID_JPEG_ORIENTATION, &e)) {
++		if (e.type != TYPE_INT32 || e.count != 1 || e.data.i32[0] % 90) return -EINVAL;
++		orientation = (e.data.i32[0] % 360 + 360) % 360;
++	}
++	if (settings.getEntry(ANDROID_JPEG_QUALITY, &e)) {
++		if (e.type != TYPE_BYTE || e.count != 1 || !e.data.u8[0] || e.data.u8[0] > 100)
++			return -EINVAL;
++		quality = e.data.u8[0];
++	}
++	if (settings.getEntry(ANDROID_JPEG_THUMBNAIL_QUALITY, &e)) {
++		if (e.type != TYPE_BYTE || e.count != 1 || !e.data.u8[0] || e.data.u8[0] > 100)
++			return -EINVAL;
++		thumbnailQuality = e.data.u8[0];
++	}
++	if (settings.getEntry(ANDROID_JPEG_THUMBNAIL_SIZE, &e)) {
++		if (e.type != TYPE_INT32 || e.count != 2 || e.data.i32[0] < 0 ||
++		    e.data.i32[1] < 0 || e.data.i32[0] > 160 || e.data.i32[1] > 160 ||
++		    (bool(e.data.i32[0]) != bool(e.data.i32[1]))) return -EINVAL;
++		thumb[0] = e.data.i32[0]; thumb[1] = e.data.i32[1];
++	}
++	Exif exif;
++	exif.setMake(camera_->maker());
++	exif.setModel(camera_->model());
++	exif.setOrientation(orientation);
++	exif.setSize(output_.size);
++	exif.setTimestamp(std::time(nullptr), 0ms);
++	exif.setFlash(Exif::Flash::FlashNotPresent);
++	exif.setWhiteBalance(Exif::WhiteBalance::Auto);
++	if (result->getEntry(ANDROID_SENSOR_EXPOSURE_TIME,&e) && e.type == TYPE_INT64 &&
++	    e.count == 1 && e.data.i64[0] > 0) exif.setExposureTime(e.data.i64[0]);
++	if (result->getEntry(ANDROID_SENSOR_SENSITIVITY,&e) && e.type == TYPE_INT32 &&
++	    e.count == 1 && e.data.i32[0] > 0 && e.data.i32[0] <= UINT16_MAX)
++		exif.setISO(e.data.i32[0]);
++	if (thumb[0]) {
++		FlameNvSource small{};
++		std::vector<uint8_t> smallBytes, jpg(48000);
++		size_t used=0;
++		int ret = resizeNv(image, thumb[0], thumb[1], smallBytes, small);
++		if (ret) return ret;
++		ret=flame_nv12_jpeg(&small,jpg.data(),jpg.size(),thumbnailQuality,nullptr,0,&used);
++		if (ret) return ret;
++		jpg.resize(used);
++		exif.setThumbnail(std::move(jpg),Exif::Compression::JPEG);
++	}
++	if (settings.getEntry(ANDROID_JPEG_GPS_COORDINATES,&e)) {
++		if (e.type != TYPE_DOUBLE || e.count != 3 ||
++		    !std::isfinite(e.data.d[0]) || !std::isfinite(e.data.d[1]) ||
++		    !std::isfinite(e.data.d[2]) || fabs(e.data.d[0]) > 90 ||
++		    fabs(e.data.d[1]) > 180 || fabs(e.data.d[2]) > 100000) return -EINVAL;
++		exif.setGPSLocation(e.data.d);
++		if (!result->addEntry(ANDROID_JPEG_GPS_COORDINATES,e.data.d,3)) return -EINVAL;
++	}
++	if (settings.getEntry(ANDROID_JPEG_GPS_TIMESTAMP,&e)) {
++		if (e.type != TYPE_INT64 || e.count != 1 || e.data.i64[0] < 0) return -EINVAL;
++		exif.setGPSDateTimestamp(e.data.i64[0]);
++		if (!result->addEntry(ANDROID_JPEG_GPS_TIMESTAMP,e.data.i64[0])) return -EINVAL;
++	}
++	if (settings.getEntry(ANDROID_JPEG_GPS_PROCESSING_METHOD,&e)) {
++		if (e.type != TYPE_BYTE || !e.count || e.count > 32) return -EINVAL;
++		exif.setGPSMethod(std::string(e.data.u8,e.data.u8+e.count));
++		if (!result->addEntry(ANDROID_JPEG_GPS_PROCESSING_METHOD,e.data.u8,e.count)) return -EINVAL;
++	}
++	if (exif.generate()) return -EINVAL;
++	auto app1 = exif.data();
++	size_t written = 0;
++	int ret = flame_nv12_jpeg(&image,bytes.data(),capacity-sizeof(camera3_jpeg_blob_t),
++		quality,app1.data(),app1.size(),&written);
++	if (ret || written > INT_MAX) return ret ? ret : -EOVERFLOW;
++	if (!result->setEntry(ANDROID_JPEG_SIZE, int32_t(written)) ||
++	    !result->setEntry(ANDROID_JPEG_ORIENTATION, orientation) ||
++	    !result->setEntry(ANDROID_JPEG_QUALITY,quality) ||
++	    !result->setEntry(ANDROID_JPEG_THUMBNAIL_QUALITY,thumbnailQuality) ||
++	    !result->addEntry(ANDROID_JPEG_THUMBNAIL_SIZE,thumb))
++		return -EINVAL;
++	camera3_jpeg_blob_t blob{};
++	blob.jpeg_blob_id=CAMERA3_JPEG_BLOB_ID;
++	blob.jpeg_size=written;
++	memcpy(footer,&blob,sizeof(blob));
++	return 0;
++}
+diff --git a/src/android/flame_post_processor.h b/src/android/flame_post_processor.h
+new file mode 100644
+index 0000000..f02a418
+--- /dev/null
++++ b/src/android/flame_post_processor.h
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#pragma once
++#include "post_processor.h"
++#include "flame_media.h"
++class CameraDevice;
++class FlamePostProcessor final : public PostProcessor {
++public:
++	explicit FlamePostProcessor(CameraDevice *camera) : camera_(camera) {}
++	int configure(const libcamera::StreamConfiguration &, const libcamera::StreamConfiguration &) override;
++	void process(Camera3RequestDescriptor::StreamBuffer *) override;
++private:
++	int processFrame(Camera3RequestDescriptor::StreamBuffer *);
++	int encodeJpeg(const FlameNvSource &, Camera3RequestDescriptor::StreamBuffer *);
++	CameraDevice *camera_;
++	libcamera::StreamConfiguration input_, output_;
++};
+diff --git a/src/android/meson.build b/src/android/meson.build
+index 7b226a4..5720014 100644
+--- a/src/android/meson.build
++++ b/src/android/meson.build
+@@ -36,20 +36,29 @@ subdir('cros')
+ subdir('jpeg')
+ subdir('mm')
+ 
+-android_camera_metadata_sources = files([
+-    'metadata/camera_metadata.c',
+-])
+-
+-android_camera_metadata = static_library('camera_metadata',
+-                                         android_camera_metadata_sources,
+-                                         c_args : '-Wno-shadow',
+-                                         include_directories : android_includes)
++# Android17 builds must use the exact platform C camera ABI and current
++# libcamera_metadata. The C++ GraphicBufferMapper ABI is not linked here.
++if get_option('android_platform') == 'flame'
++    android_deps += [dependency('flame_camera_platform')]
++    android_hal_metadata = []
++    android_hal_includes = []
++else
++    android_camera_metadata_sources = files([
++        'metadata/camera_metadata.c',
++    ])
++    android_camera_metadata = static_library('camera_metadata',
++                                             android_camera_metadata_sources,
++                                             c_args : '-Wno-shadow',
++                                             include_directories : android_includes)
++    android_hal_metadata = [android_camera_metadata]
++    android_hal_includes = android_includes
++endif
+ 
+ libcamera_hal = shared_library('libcamera-hal',
+                                android_hal_sources,
+                                name_prefix : '',
+-                               link_with : android_camera_metadata,
++                               link_with : android_hal_metadata,
+                                install : true,
+                                cpp_args : android_cpp_args,
+-                               include_directories : android_includes,
++                               include_directories : android_hal_includes,
+                                dependencies : android_deps)
+diff --git a/src/android/mm/flame_camera_buffer.cpp b/src/android/mm/flame_camera_buffer.cpp
+new file mode 100644
+index 0000000..eaf35cb
+--- /dev/null
++++ b/src/android/mm/flame_camera_buffer.cpp
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#include "../camera_buffer.h"
++#include "flame_mapper5_bridge.h"
++#include <climits>
++#include <cerrno>
++#include <unistd.h>
++#include <libcamera/formats.h>
++
++using namespace libcamera;
++
++class CameraBuffer::Private : public Extensible::Private
++{
++public:
++	Private(buffer_handle_t raw, const PixelFormat &format, const Size &size,
++		uint64_t maxBlobBytes)
++	{
++		uint32_t kind;
++		if (format == formats::NV12)
++			kind = FLAME_MAPPER_NV;
++		else if (format == formats::MJPEG)
++			kind = FLAME_MAPPER_BLOB;
++		else
++			return;
++		if (flame_mapper5_lock(raw, size.width, size.height, kind,
++				       maxBlobBytes, &token_, &layout_))
++			return;
++		for (unsigned int i = 0; i < (kind == FLAME_MAPPER_NV ? 2U : 1U); ++i)
++			if (!layout_.plane[i] || !layout_.length[i] ||
++			    layout_.length[i] > UINT_MAX || layout_.stride[i] > UINT_MAX)
++				return;
++		valid_ = true;
++	}
++
++	~Private()
++	{
++		if (token_) {
++			int fence = -1;
++			(void)finish(&fence);
++			if (fence >= 0)
++				close(fence);
++		}
++	}
++
++	int finish(int *releaseFence)
++	{
++		*releaseFence = -1;
++		if (!token_)
++			return -EINVAL;
++		auto *token = token_;
++		token_ = nullptr;
++		valid_ = false;
++		return flame_mapper5_unlock(token, releaseFence);
++	}
++
++	FlameMapperToken *token_ = nullptr;
++	FlameMapperCpuLayout layout_{};
++	bool valid_ = false;
++};
++
++CameraBuffer::CameraBuffer(buffer_handle_t raw, PixelFormat format,
++			   const Size &size, int, uint64_t maximum)
++	: Extensible(std::make_unique<Private>(raw, format, size, maximum))
++{
++}
++CameraBuffer::~CameraBuffer() = default;
++bool CameraBuffer::isValid() const { return _d()->valid_; }
++unsigned int CameraBuffer::numPlanes() const
++{
++	return isValid() ? (_d()->layout_.kind == FLAME_MAPPER_NV ? 2 : 1) : 0;
++}
++Span<const uint8_t> CameraBuffer::plane(unsigned int i) const
++{
++	if (i >= numPlanes()) return {};
++	return { _d()->layout_.plane[i], static_cast<size_t>(_d()->layout_.length[i]) };
++}
++Span<uint8_t> CameraBuffer::plane(unsigned int i)
++{
++	if (i >= numPlanes()) return {};
++	return { _d()->layout_.plane[i], static_cast<size_t>(_d()->layout_.length[i]) };
++}
++unsigned int CameraBuffer::stride(unsigned int i) const
++{
++	return i < numPlanes() ? _d()->layout_.stride[i] : 0;
++}
++unsigned int CameraBuffer::offset(unsigned int) const { return 0; } // CPU layout, never DMA import
++unsigned int CameraBuffer::size(unsigned int i) const
++{
++	return i < numPlanes() ? _d()->layout_.length[i] : 0;
++}
++size_t CameraBuffer::jpegBufferSize(size_t maximum) const
++{
++	return numPlanes() == 1 && size(0) <= maximum ? size(0) : 0;
++}
++unsigned int CameraBuffer::chromaOrder() const { return _d()->layout_.chroma_order; }
++int CameraBuffer::finish(int *releaseFence) { return _d()->finish(releaseFence); }
+diff --git a/src/android/mm/flame_mapper5_bridge.h b/src/android/mm/flame_mapper5_bridge.h
+new file mode 100644
+index 0000000..687b3fe
+--- /dev/null
++++ b/src/android/mm/flame_mapper5_bridge.h
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#ifndef FLAME_MAPPER5_BRIDGE_H
++#define FLAME_MAPPER5_BRIDGE_H
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++struct native_handle;
++struct FlameMapperToken;
++struct FlameMapperCpuLayout {
++    uint8_t *plane[2];
++    uint64_t length[2], stride[2];
++    uint32_t width, height, kind, chroma_order;
++};
++enum { FLAME_MAPPER_NV = 1, FLAME_MAPPER_BLOB = 2 };
++enum { FLAME_MAPPER_NV12 = 0, FLAME_MAPPER_NV21 = 1 };
++/* Caller has waited on and closed the acquire fence. All output is CPU-write
++ * only, non-protected linear memory. Lock success transfers ownership of an
++ * opaque token; the raw handle itself remains caller-owned. If the mapper
++ * successfully locked before discovering an unusable pointer, lock returns
++ * a negative error with an empty layout but **non-null token**. Caller MUST
++ * unlock that token and return the actual release fence even on error. */
++int flame_mapper5_lock(const struct native_handle *raw, uint32_t width,
++                       uint32_t height, uint32_t kind, uint64_t maxBlobBytes,
++                       struct FlameMapperToken **token,
++                       struct FlameMapperCpuLayout *layout);
++/* Always frees the imported handle and token on a non-null token. A returned
++ * release fence is owned by the caller and must accompany the result. */
++int flame_mapper5_unlock(struct FlameMapperToken *token, int *release_fence);
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/src/android/mm/meson.build b/src/android/mm/meson.build
+index e3e0484..5b84617 100644
+--- a/src/android/mm/meson.build
++++ b/src/android/mm/meson.build
+@@ -12,6 +12,13 @@ if platform == 'generic'
+     else
+         android_hal_sources += files(['libhardware_stub.c'])
+     endif
++elif platform == 'flame'
++    android_hal_sources += files(['flame_camera_buffer.cpp',
++                                  '../flame_post_processor.cpp',
++                                  '../flame_nv12_scale.cpp',
++                                  '../flame_nv12_jpeg.c'])
++    android_deps += [dependency('flame_mapper5')]
++    android_cpp_args += ['-DFLAME_CAMERA_HAL']
+ elif platform == 'cros'
+     android_hal_sources += files(['cros_camera_buffer.cpp',
+                                   'cros_frame_buffer_allocator.cpp'])
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index c46bb0e..a72b257 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "agc.h"
++#include "flame_stats_math.h"
+ 
+ #include <stdint.h>
+ 
+@@ -112,31 +113,22 @@ void Agc::process(IPAContext &context,
+ 	 * Calculate Mean Sample Value (MSV) according to formula from:
+ 	 * https://www.araa.asn.au/acra/acra2007/papers/paper84final.pdf
+ 	 */
+-	const auto &histogram = stats->yHistogram;
+-	const unsigned int blackLevelHistIdx =
+-		context.activeState.blc.level / (256 / SwIspStats::kYHistogramSize);
+-	const unsigned int histogramSize =
+-		SwIspStats::kYHistogramSize - blackLevelHistIdx;
+-	const unsigned int yHistValsPerBin = histogramSize / kExposureBinsCount;
+-	const unsigned int yHistValsPerBinMod =
+-		histogramSize / (histogramSize % kExposureBinsCount + 1);
+-	int exposureBins[kExposureBinsCount] = {};
+-	unsigned int denom = 0;
+-	unsigned int num = 0;
+-
+-	for (unsigned int i = 0; i < histogramSize; i++) {
+-		unsigned int idx = (i - (i / yHistValsPerBinMod)) / yHistValsPerBin;
+-		exposureBins[idx] += histogram[blackLevelHistIdx + i];
++	/* No division by zero, invalid bin index or gain increase on empty
++	 * frames. A stable clamped control remains converged even at the
++	 * exposure/gain limit (the scene itself may still be too dark). */
++	auto mean = flame_stats::exposureMean(stats->yHistogram,
++					 context.activeState.blc.level);
++	if (!mean) {
++		metadata.set(controls::AeState, controls::AeStateSearching);
++		return;
+ 	}
+-
+-	for (unsigned int i = 0; i < kExposureBinsCount; i++) {
+-		LOG(IPASoftExposure, Debug) << i << ": " << exposureBins[i];
+-		denom += exposureBins[i];
+-		num += exposureBins[i] * (i + 1);
+-	}
+-
+-	float exposureMSV = (denom == 0 ? 0 : static_cast<float>(num) / denom);
+-	updateExposure(context, frameContext, exposureMSV);
++	const auto exposureBefore=frameContext.sensor.exposure;
++	const auto gainBefore=frameContext.sensor.gain;
++	updateExposure(context, frameContext, *mean);
++	const bool stable=frameContext.sensor.exposure == exposureBefore &&
++			  std::abs(frameContext.sensor.gain-gainBefore) < 1e-6;
++	metadata.set(controls::AeState, stable ? controls::AeStateConverged
++					      : controls::AeStateSearching);
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Agc, "Agc")
+diff --git a/src/ipa/simple/algorithms/awb.cpp b/src/ipa/simple/algorithms/awb.cpp
+index cf567e8..7a3d8fb 100644
+--- a/src/ipa/simple/algorithms/awb.cpp
++++ b/src/ipa/simple/algorithms/awb.cpp
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "awb.h"
++#include "flame_stats_math.h"
+ 
+ #include <numeric>
+ #include <stdint.h>
+@@ -54,35 +55,26 @@ void Awb::process(IPAContext &context,
+ 	const SwIspStats::Histogram &histogram = stats->yHistogram;
+ 	const uint8_t blackLevel = context.activeState.blc.level;
+ 
+-	const float maxGain = 1024.0;
+ 	const float mdGains[] = {
+-		static_cast<float>(frameContext.gains.red / maxGain),
+-		static_cast<float>(frameContext.gains.blue / maxGain)
++		static_cast<float>(frameContext.gains.red),
++		static_cast<float>(frameContext.gains.blue)
+ 	};
+ 	metadata.set(controls::ColourGains, mdGains);
+ 
+-	/*
+-	 * Black level must be subtracted to get the correct AWB ratios, they
+-	 * would be off if they were computed from the whole brightness range
+-	 * rather than from the sensor range.
+-	 */
+-	const uint64_t nPixels = std::accumulate(
+-		histogram.begin(), histogram.end(), 0);
+-	const uint64_t offset = blackLevel * nPixels;
+-	const uint64_t sumR = stats->sumR_ - offset / 4;
+-	const uint64_t sumG = stats->sumG_ - offset / 2;
+-	const uint64_t sumB = stats->sumB_ - offset / 4;
+-
+-	/*
+-	 * Calculate red and blue gains for AWB.
+-	 * Clamp max gain at 4.0, this also avoids 0 division.
+-	 */
++	/* All sums now represent equivalent normalized RGB samples. Clamp
++	 * subtraction at zero rather than underflowing on a dark frame. */
++	auto next = flame_stats::whiteBalance(histogram, stats->sumR_, stats->sumG_,
++					     stats->sumB_, blackLevel);
++	if (!next) {
++		metadata.set(controls::draft::AwbState,controls::draft::AwbStateSearching);
++		return;
++	}
+ 	auto &gains = context.activeState.awb.gains;
+-	gains = { {
+-		sumR <= sumG / 4 ? 4.0f : static_cast<float>(sumG) / sumR,
+-		1.0,
+-		sumB <= sumG / 4 ? 4.0f : static_cast<float>(sumG) / sumB,
+-	} };
++	const bool stable = flame_stats::gainsStable(frameContext.gains.red,next->r) &&
++			    flame_stats::gainsStable(frameContext.gains.blue,next->b);
++	gains = {{ static_cast<float>(next->r), 1.f, static_cast<float>(next->b) }};
++	metadata.set(controls::draft::AwbState, stable ? controls::draft::AwbConverged
++						      : controls::draft::AwbStateSearching);
+ 
+ 	RGB<double> rgbGains{ { 1 / gains.r(), 1 / gains.g(), 1 / gains.b() } };
+ 	context.activeState.awb.temperatureK = estimateCCT(rgbGains);
+diff --git a/src/ipa/simple/algorithms/blc.cpp b/src/ipa/simple/algorithms/blc.cpp
+index 8c1e9ed..4e289c5 100644
+--- a/src/ipa/simple/algorithms/blc.cpp
++++ b/src/ipa/simple/algorithms/blc.cpp
+@@ -77,6 +77,7 @@ void BlackLevel::process(IPAContext &context,
+ 	constexpr float ignoredPercentage = 0.02;
+ 	const unsigned int total =
+ 		std::accumulate(begin(histogram), end(histogram), 0);
++	if (!total) return;
+ 	const unsigned int pixelThreshold = ignoredPercentage * total;
+ 	const unsigned int histogramRatio = 256 / SwIspStats::kYHistogramSize;
+ 	const unsigned int currentBlackIdx =
+diff --git a/src/ipa/simple/algorithms/flame_stats_math.h b/src/ipa/simple/algorithms/flame_stats_math.h
+new file mode 100644
+index 0000000..d722dc1
+--- /dev/null
++++ b/src/ipa/simple/algorithms/flame_stats_math.h
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#pragma once
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cmath>
++#include <numeric>
++#include <optional>
++
++namespace flame_stats {
++template<size_t N>
++std::optional<double> exposureMean(const std::array<uint32_t,N> &hist, unsigned int black)
++{
++	constexpr unsigned int bins=5;
++	static_assert(N && 256 % N == 0);
++	const unsigned int start=std::min<unsigned int>(N,black/(256/N));
++	const unsigned int count=N-start;
++	if (count < bins) return {};
++	const unsigned int per=count/bins, correction=count/(count%bins+1);
++	uint64_t weighted=0, total=0;
++	for (unsigned int i=0; i<count; ++i) {
++		const unsigned int bucket=std::min(bins-1,(i-i/correction)/per);
++		total += hist[start+i];
++		weighted += uint64_t(hist[start+i])*(bucket+1);
++	}
++	if (!total) return {};
++	return double(weighted)/total;
++}
++
++struct Gains { double r,b; };
++template<size_t N>
++std::optional<Gains> whiteBalance(const std::array<uint32_t,N> &hist,
++				 uint64_t r,uint64_t g,uint64_t b,unsigned int black)
++{
++	/* SwStatsCpu normalizes each R, G (mean of G1/G2), B sample to
++	 * 8 bits and increments the histogram once per such RGB sample. */
++	const uint64_t count=std::accumulate(hist.begin(),hist.end(),uint64_t{0});
++	if (!count || black > 255 || count > UINT64_MAX / 255) return {};
++	const uint64_t offset=count*black;
++	auto subtract=[offset](uint64_t x) { return x>offset ? x-offset : 0; };
++	r=subtract(r); g=subtract(g); b=subtract(b);
++	if (!g) return {};
++	auto ratio=[g](uint64_t channel) {
++		return channel ? std::clamp(double(g)/channel,0.25,4.0) : 4.0;
++	};
++	return Gains{ratio(r),ratio(b)};
++}
++
++inline bool gainsStable(double current, double next)
++{
++	return std::isfinite(current) && std::isfinite(next) && current > 0 &&
++	       std::abs(current-next) <= 0.05 * current;
++}
++}
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index c94c4cd..ae4d9cb 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -196,6 +196,11 @@ int IPASoftSimple::init(const IPASettings &settings,
+ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ {
+ 	sensorInfoMap_ = configInfo.sensorControls;
++	context_.sensorInfo = configInfo.sensorInfo;
++	if (!context_.sensorInfo.pixelRate || !context_.sensorInfo.minLineLength ||
++	    sensorInfoMap_.find(V4L2_CID_EXPOSURE) == sensorInfoMap_.end() ||
++	    sensorInfoMap_.find(V4L2_CID_ANALOGUE_GAIN) == sensorInfoMap_.end())
++		return -EINVAL;
+ 
+ 	const ControlInfo &exposureInfo = sensorInfoMap_.find(V4L2_CID_EXPOSURE)->second;
+ 	const ControlInfo &gainInfo = sensorInfoMap_.find(V4L2_CID_ANALOGUE_GAIN)->second;
+@@ -302,6 +307,15 @@ void IPASoftSimple::processStats(const uint32_t frame,
+ 				 const ControlList &sensorControls)
+ {
+ 	IPAFrameContext &frameContext = context_.frameContexts.get(frame);
++	if (!sensorControls.contains(V4L2_CID_EXPOSURE) ||
++	    !sensorControls.contains(V4L2_CID_ANALOGUE_GAIN)) {
++		LOG(IPASoft, Error) << "Control(s) missing in sensor statistics";
++		ControlList metadata(controls::controls);
++		metadata.set(controls::AeState, controls::AeStateSearching);
++		metadata.set(controls::draft::AwbState, controls::draft::AwbStateSearching);
++		metadataReady.emit(frame, metadata);
++		return;
++	}
+ 
+ 	frameContext.sensor.exposure =
+ 		sensorControls.get(V4L2_CID_EXPOSURE).get<int32_t>();
+diff --git a/src/libcamera/device_enumerator_sysfs.cpp b/src/libcamera/device_enumerator_sysfs.cpp
+index 7866885..d4a121f 100644
+--- a/src/libcamera/device_enumerator_sysfs.cpp
++++ b/src/libcamera/device_enumerator_sysfs.cpp
+@@ -32,6 +32,28 @@ int DeviceEnumeratorSysfs::init()
+ 
+ int DeviceEnumeratorSysfs::enumerate()
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	flame::Nodes mediaNodes;
++	mediaNodes.scan("/dev/media",64,::lstat);
++	videoNodes_={};
++	videoNodes_.scan("/dev/video",256,::lstat);
++	videoNodes_.scan("/dev/v4l-subdev",256,::lstat);
++	for (const auto &entry:mediaNodes.paths) {
++		struct stat current{};
++		if (::lstat(entry.second.c_str(),&current)<0 ||
++		    !S_ISCHR(current.st_mode)||current.st_rdev!=entry.first) continue;
++		auto media=createDevice(entry.second);
++		if (!media || media->driver()!="qcom-camss" ||
++		    media->model()!="Qualcomm Camera Subsystem" ||
++		    media->busInfo()!="platform:ac65000.camss") continue;
++		if (populateMediaDevice(media.get())<0) {
++			LOG(DeviceEnumerator, Warning) << "Unresolved or ambiguous media nodes: " << entry.second;
++			continue;
++		}
++		addDevice(std::move(media));
++	}
++	return 0;
++#else
+ 	struct dirent *ent;
+ 	DIR *dir = nullptr;
+ 
+@@ -91,6 +113,7 @@ int DeviceEnumeratorSysfs::enumerate()
+ 	closedir(dir);
+ 
+ 	return 0;
++#endif
+ }
+ 
+ int DeviceEnumeratorSysfs::populateMediaDevice(MediaDevice *media)
+@@ -126,6 +149,10 @@ int DeviceEnumeratorSysfs::populateMediaDevice(MediaDevice *media)
+  */
+ std::string DeviceEnumeratorSysfs::lookupDeviceNode(int major, int minor)
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	if (major<0||minor<0) return {};
++	return videoNodes_.lookup(major,minor);
++#else
+ 	std::string deviceNode;
+ 	std::string line;
+ 	std::ifstream ueventFile;
+@@ -145,6 +172,7 @@ std::string DeviceEnumeratorSysfs::lookupDeviceNode(int major, int minor)
+ 	ueventFile.close();
+ 
+ 	return deviceNode;
++#endif
+ }
+ 
+ } /* namespace libcamera */
+diff --git a/src/libcamera/dma_buf_allocator.cpp b/src/libcamera/dma_buf_allocator.cpp
+index 9125167..cb22206 100644
+--- a/src/libcamera/dma_buf_allocator.cpp
++++ b/src/libcamera/dma_buf_allocator.cpp
+@@ -100,7 +100,15 @@ DmaBufAllocator::DmaBufAllocator(DmaBufAllocatorFlags type)
+ 		if (!(type & info.type))
+ 			continue;
+ 
+-		int ret = ::open(info.deviceNodeName, O_RDWR | O_CLOEXEC, 0);
++		/* Android dma-heap provider nodes are commonly mode 0444.
++		 * Allocation is an ioctl on a read-only heap descriptor; the
++		 * returned dma-buf itself is still allocated O_RDWR. */
++		int access = O_RDWR;
++#ifdef __ANDROID__
++		if (info.type != DmaBufAllocatorFlag::UDmaBuf)
++			access = O_RDONLY;
++#endif
++		int ret = ::open(info.deviceNodeName, access | O_CLOEXEC, 0);
+ 		if (ret < 0) {
+ 			ret = errno;
+ 			LOG(DmaBufAllocator, Debug)
+@@ -176,12 +184,19 @@ UniqueFD DmaBufAllocator::allocFromHeap(const char *name, std::size_t size)
+ 	}
+ 
+ 	UniqueFD allocFd(alloc.fd);
++	#ifdef __ANDROID__
++	ret = ::ioctl(allocFd.get(), DMA_BUF_SET_NAME_B, name);
++	/* The label is diagnostic only, as in Android libdmabufheap. */
++	if (ret < 0)
++		LOG(DmaBufAllocator, Warning) << "dma-heap naming failure for " << name;
++#else
+ 	ret = ::ioctl(allocFd.get(), DMA_BUF_SET_NAME, name);
+ 	if (ret < 0) {
+ 		LOG(DmaBufAllocator, Error)
+ 			<< "dma-heap naming failure for " << name;
+ 		return {};
+ 	}
++#endif
+ 
+ 	return allocFd;
+ }
+diff --git a/src/libcamera/media_device.cpp b/src/libcamera/media_device.cpp
+index 353f34a..abf8007 100644
+--- a/src/libcamera/media_device.cpp
++++ b/src/libcamera/media_device.cpp
+@@ -13,7 +13,10 @@
+ #include <string>
+ #include <string.h>
+ #include <sys/ioctl.h>
++#include <sys/stat.h>
+ #include <tuple>
++#include <set>
++#include <new>
+ #include <unistd.h>
+ #include <vector>
+ 
+@@ -199,6 +202,9 @@ int MediaDevice::populate()
+ 	struct media_v2_link *links = nullptr;
+ 	struct media_v2_pad *pads = nullptr;
+ 	__u64 version = -1;
++#ifdef FLAME_CAMERA_ANDROID
++	unsigned int attempts=0;
++#endif
+ 	int ret;
+ 
+ 	clear();
+@@ -218,6 +224,7 @@ int MediaDevice::populate()
+ 
+ 	driver_ = info.driver;
+ 	model_ = info.model;
++	busInfo_ = std::string(info.bus_info,strnlen(info.bus_info,sizeof(info.bus_info)));
+ 	version_ = info.media_version;
+ 	hwRevision_ = info.hw_revision;
+ 
+@@ -225,6 +232,9 @@ int MediaDevice::populate()
+ 	 * Keep calling G_TOPOLOGY until the version number stays stable.
+ 	 */
+ 	while (true) {
++#ifdef FLAME_CAMERA_ANDROID
++		if (++attempts>4) { ret=-EAGAIN; goto done; }
++#endif
+ 		topology.topology_version = 0;
+ 		topology.ptr_entities = reinterpret_cast<uintptr_t>(ents);
+ 		topology.ptr_interfaces = reinterpret_cast<uintptr_t>(interfaces);
+@@ -240,6 +250,12 @@ int MediaDevice::populate()
+ 			goto done;
+ 		}
+ 
++#ifdef FLAME_CAMERA_ANDROID
++		if (topology.num_entities>128||topology.num_interfaces>256||
++		    topology.num_pads>1024||topology.num_links>4096) {
++			ret=-E2BIG; goto done;
++		}
++#endif
+ 		if (version == topology.topology_version)
+ 			break;
+ 
+@@ -279,6 +295,56 @@ done:
+ 	return ret;
+ }
+ 
++#ifdef FLAME_CAMERA_ANDROID
++int MediaDevice::verifyLiveTopology()
++{
++	if (!fd_.isValid()||!valid_) return -ENODEV;
++	struct media_v2_topology topo{};
++	if (::ioctl(fd_.get(),MEDIA_IOC_G_TOPOLOGY,&topo)<0) return -errno;
++	if (topo.num_entities>128||topo.num_interfaces>256||
++	    topo.num_pads>1024||topo.num_links>4096) return -E2BIG;
++	uint64_t generation=topo.topology_version;
++	try {
++		std::vector<media_v2_entity> ents(topo.num_entities);
++		std::vector<media_v2_interface> interfaces(topo.num_interfaces);
++		std::vector<media_v2_pad> pads(topo.num_pads);
++		std::vector<media_v2_link> links(topo.num_links);
++		topo.ptr_entities=reinterpret_cast<uintptr_t>(ents.data());
++		topo.ptr_interfaces=reinterpret_cast<uintptr_t>(interfaces.data());
++		topo.ptr_pads=reinterpret_cast<uintptr_t>(pads.data());
++		topo.ptr_links=reinterpret_cast<uintptr_t>(links.data());
++		if (::ioctl(fd_.get(),MEDIA_IOC_G_TOPOLOGY,&topo)<0) return -errno;
++		if (topo.topology_version!=generation||topo.num_entities!=ents.size()||
++		    topo.num_interfaces!=interfaces.size()||topo.num_pads!=pads.size()||
++		    topo.num_links!=links.size()||ents.size()!=entities_.size()) return -EAGAIN;
++		std::set<unsigned int> seen;
++		for (auto &e:ents) {
++			auto *cached=dynamic_cast<MediaEntity *>(object(e.id));
++			if (!cached||!seen.insert(e.id).second||cached->name()!=e.name||
++			    cached->function()!=e.function) return -EBUSY;
++			auto *iface=findInterface(topo,e.id);
++			if (cached->deviceMajor()||cached->deviceMinor()) {
++				if (!iface||iface->devnode.major!=cached->deviceMajor()||
++				    iface->devnode.minor!=cached->deviceMinor()) return -EBUSY;
++			}
++		}
++		seen.clear();
++		for (auto &link:links) {
++			if ((link.flags&MEDIA_LNK_FL_LINK_TYPE)!=MEDIA_LNK_FL_DATA_LINK) continue;
++			auto *cached=dynamic_cast<MediaLink *>(object(link.id));
++			if (!cached||!seen.insert(link.id).second||
++			    cached->source()->id()!=link.source_id||cached->sink()->id()!=link.sink_id||
++			    cached->flags()!=link.flags) return -EBUSY;
++		}
++		for (auto *e:entities_)
++			for (auto *pad:e->pads())
++				for (auto *link:pad->links())
++					if (link->source()==pad&&!seen.count(link->id())) return -EBUSY;
++	} catch (const std::bad_alloc &) { return -ENOMEM; }
++	return 0;
++}
++#endif
++
+ /**
+  * \fn MediaDevice::isValid()
+  * \brief Query whether the media graph has been populated and is valid
+@@ -478,7 +544,22 @@ int MediaDevice::open()
+ 		return -EBUSY;
+ 	}
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	struct stat before{}, after{};
++	if (::lstat(deviceNode_.c_str(),&before)<0 || !S_ISCHR(before.st_mode) ||
++	    (expectedDevice_ && before.st_rdev != *expectedDevice_)) return -ENODEV;
++	fd_ = UniqueFD(::open(deviceNode_.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
++	if (fd_.isValid()) {
++		if (::fstat(fd_.get(),&after)<0 || !S_ISCHR(after.st_mode) ||
++		    before.st_rdev!=after.st_rdev) {
++			fd_.reset();
++			return -ENODEV;
++		}
++		expectedDevice_=after.st_rdev;
++	}
++#else
+ 	fd_ = UniqueFD(::open(deviceNode_.c_str(), O_RDWR | O_CLOEXEC));
++#endif
+ 	if (!fd_.isValid()) {
+ 		int ret = -errno;
+ 		LOG(MediaDevice, Error)
+diff --git a/src/libcamera/media_object.cpp b/src/libcamera/media_object.cpp
+index 3e3772a..cd4a3cd 100644
+--- a/src/libcamera/media_object.cpp
++++ b/src/libcamera/media_object.cpp
+@@ -11,6 +11,8 @@
+ #include <string>
+ #include <string.h>
+ #include <unistd.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
+ #include <vector>
+ 
+ #include <linux/media.h>
+@@ -413,6 +415,12 @@ const MediaPad *MediaEntity::getPadById(unsigned int id) const
+  */
+ int MediaEntity::setDeviceNode(const std::string &deviceNode)
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	struct stat st{};
++	if (::lstat(deviceNode.c_str(),&st)<0 || !S_ISCHR(st.st_mode) ||
++	    major(st.st_rdev)!=deviceMajor() || minor(st.st_rdev)!=deviceMinor())
++		return -ENODEV;
++#endif
+ 	/* Make sure the device node can be accessed. */
+ 	int ret = ::access(deviceNode.c_str(), R_OK | W_OK);
+ 	if (ret < 0) {
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 1d9eb62..ba5b546 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -10,6 +10,7 @@
+ #include <iterator>
+ #include <list>
+ #include <map>
++#include <array>
+ #include <memory>
+ #include <queue>
+ #include <set>
+@@ -38,6 +39,9 @@
+ #include "libcamera/internal/device_enumerator.h"
+ #include "libcamera/internal/framebuffer.h"
+ #include "libcamera/internal/media_device.h"
++#ifdef FLAME_CAMERA_ANDROID
++#include "libcamera/internal/flame_rear_route.h"
++#endif
+ #include "libcamera/internal/pipeline_handler.h"
+ #include "libcamera/internal/software_isp/software_isp.h"
+ #include "libcamera/internal/v4l2_subdevice.h"
+@@ -275,6 +279,13 @@ public:
+ 
+ 	int init();
+ 	int setupLinks();
++#ifdef FLAME_CAMERA_ANDROID
++	int releaseFlameLinks();
++	bool flameRouteFault_=false;
++	std::array<MediaLink *,2> flameOwnedLinks_{};
++	size_t flameOwnedCount_=0;
++	bool flameStopping_=false;
++#endif
+ 	int setupFormats(V4L2SubdeviceFormat *format,
+ 			 V4L2Subdevice::Whence whence,
+ 			 Transform transform = Transform::Identity);
+@@ -414,6 +425,9 @@ public:
+ 
+ protected:
+ 	int queueRequestDevice(Camera *camera, Request *request) override;
++#ifdef FLAME_CAMERA_ANDROID
++	void releaseDevice(Camera *camera) override;
++#endif
+ 
+ private:
+ 	static constexpr unsigned int kNumInternalBuffers = 3;
+@@ -453,7 +467,17 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 				   MediaEntity *sensor)
+ 	: Camera::Private(pipe), streams_(numStreams)
+ {
+-	/*
++	#ifdef FLAME_CAMERA_ANDROID
++	auto route=flame::rearRoute(sensor->device(),true);
++	if (!route||route->nodes[0]!=sensor) return;
++	for (size_t i=0;i<route->nodes.size();++i) {
++		auto *in=i?route->links[i-1]->sink():nullptr;
++		auto *out=i<route->links.size()?route->links[i]->source():nullptr;
++		auto *link=i<route->links.size()?route->links[i]:nullptr;
++		entities_.push_back({route->nodes[i],false,in,out,link});
++	}
++#else
++/*
+ 	 * Find the shortest path from the camera sensor to a video capture
+ 	 * device using the breadth-first search algorithm. This heuristic will
+ 	 * be most likely to skip paths that aren't suitable for the simple
+@@ -542,6 +566,8 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 		entity = e.entity;
+ 	}
+ 
++#endif
++
+ 	/* Finally also remember the sensor. */
+ 	sensor_ = CameraSensorFactoryBase::create(sensor);
+ 	if (!sensor_)
+@@ -631,6 +657,10 @@ int SimpleCameraData::init()
+ 			tryPipeline(code, size);
+ 	}
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	ret=releaseFlameLinks();
++	if (ret) return ret;
++#endif
+ 	if (configs_.empty()) {
+ 		LOG(SimplePipeline, Error) << "No valid configuration found";
+ 		return -EINVAL;
+@@ -674,6 +704,10 @@ int SimpleCameraData::init()
+  */
+ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	if (code!=MEDIA_BUS_FMT_SBGGR10_1X10 || size!=Size(4032,3024))
++		return;
++#endif
+ 	/*
+ 	 * Propagate the format through the pipeline, and enumerate the
+ 	 * corresponding possible V4L2 pixel formats on the video node.
+@@ -708,6 +742,9 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
+ 		PixelFormat pixelFormat = videoFormat.first.toPixelFormat();
+ 		if (!pixelFormat)
+ 			continue;
++#ifdef FLAME_CAMERA_ANDROID
++		if (pixelFormat!=formats::SBGGR10_CSI2P) continue;
++#endif
+ 
+ 		Configuration config;
+ 		config.code = code;
+@@ -735,9 +772,62 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
+ 	}
+ }
+ 
++#ifdef FLAME_CAMERA_ANDROID
++int SimpleCameraData::releaseFlameLinks()
++{
++	if (flameRouteFault_) return -EIO;
++	if (!flameOwnedCount_) return 0;
++	auto *media=entities_.front().entity->device();
++	int result=media->verifyLiveTopology();
++	if (result) {
++		flameRouteFault_=true;
++		return result; // Changed graph: do not touch somebody else's routes.
++	}
++	while (flameOwnedCount_) {
++		auto *link=flameOwnedLinks_[--flameOwnedCount_];
++		int ret=link->setEnabled(false);
++		if (ret&&!result) result=ret;
++	}
++	if (!result) result=media->verifyLiveTopology();
++	if (result) {
++		flameRouteFault_=true;
++		LOG(SimplePipeline, Error) << "Flame link teardown failed; refusing subsequent capture";
++	}
++	return result;
++}
++#endif
++
+ int SimpleCameraData::setupLinks()
+ {
+ 	int ret;
++#ifdef FLAME_CAMERA_ANDROID
++	if (flameRouteFault_) return -EIO;
++	auto *media=entities_.front().entity->device();
++	ret=media->verifyLiveTopology();
++	if (ret) { flameRouteFault_=true; return ret; }
++	auto route=flame::rearRoute(media,false);
++	if (!route||route->nodes[0]!=sensor_->entity()) return -ENODEV;
++	for (auto *entity:sensor_->entity()->device()->entities())
++		for (auto *pad:entity->pads())
++			for (auto *link:pad->links())
++				if ((link->flags()&MEDIA_LNK_FL_ENABLED)&&
++				    !(link->flags()&MEDIA_LNK_FL_IMMUTABLE)&&
++				    std::find(flameOwnedLinks_.begin(),flameOwnedLinks_.begin()+flameOwnedCount_,link)==flameOwnedLinks_.begin()+flameOwnedCount_)
++					return -EBUSY;
++	for (auto *link:route->links) {
++		if (link->flags()&MEDIA_LNK_FL_ENABLED) continue;
++		ret=link->setEnabled(true);
++		if (ret) {
++			int cleanup=releaseFlameLinks();
++			return cleanup?cleanup:ret;
++		}
++		ASSERT(flameOwnedCount_<flameOwnedLinks_.size());
++		flameOwnedLinks_[flameOwnedCount_++]=link;
++		ret=media->verifyLiveTopology();
++		if (ret) { flameRouteFault_=true; return ret; }
++	}
++	return 0;
++#else
+ 
+ 	/*
+ 	 * Configure all links along the pipeline. Some entities may not allow
+@@ -791,6 +881,7 @@ int SimpleCameraData::setupLinks()
+ 	}
+ 
+ 	return 0;
++#endif
+ }
+ 
+ int SimpleCameraData::setupFormats(V4L2SubdeviceFormat *format,
+@@ -855,6 +946,9 @@ int SimpleCameraData::setupFormats(V4L2SubdeviceFormat *format,
+ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ {
+ 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
++#ifdef FLAME_CAMERA_ANDROID
++	if (flameStopping_) buffer->_d()->cancel();
++#endif
+ 
+ 	/*
+ 	 * If an error occurred during capture, or if the buffer was cancelled,
+@@ -985,6 +1079,10 @@ void SimpleCameraData::tryCompleteRequest(Request *request)
+ 
+ void SimpleCameraData::conversionInputDone(FrameBuffer *buffer)
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	if (flameStopping_||buffer->metadata().status==FrameMetadata::FrameCancelled)
++		return;
++#endif
+ 	/* Queue the input buffer back for capture. */
+ 	video_->queueBuffer(buffer);
+ }
+@@ -997,6 +1095,9 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ 	 * before stats, no IPA metadata follows; do not deadlock this request.
+ 	 */
+ 	Request *request = buffer->request();
++#ifdef FLAME_CAMERA_ANDROID
++	if (flameStopping_) buffer->_d()->cancel();
++#endif
+ 	if (swIsp_ && buffer->metadata().status != FrameMetadata::FrameSuccess) {
+ 		SimpleFrameInfo *info = frameInfo_.find(request->sequence());
+ 		if (info)
+@@ -1008,6 +1109,9 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ 
+ void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	if (flameStopping_) return;
++#endif
+ 	swIsp_->processStats(frame, bufferId,
+ 			     delayedCtrls_->get(frame));
+ }
+@@ -1025,6 +1129,9 @@ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata
+ 
+ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	if (flameStopping_) return;
++#endif
+ 	delayedCtrls_->push(sensorControls);
+ 	/*
+ 	 * Directly apply controls now if there is no frameStart signal.
+@@ -1371,6 +1478,9 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	ret = data->setupLinks();
+ 	if (ret < 0)
+ 		return ret;
++#ifdef FLAME_CAMERA_ANDROID
++	auto linkGuard=utils::scope_exit{[data]() { data->releaseFlameLinks(); }};
++#endif
+ 
+ 	const SimpleCameraData::Configuration *pipeConfig = config->pipeConfig();
+ 	V4L2SubdeviceFormat format{};
+@@ -1382,6 +1492,37 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	if (ret < 0)
+ 		return ret;
+ 
++	/* Flame's software ISP does not export variable frame-duration controls.
++	 * Report a fixed range from the actual programmed sensor timing instead
++	 * of fabricating 30 FPS or claiming programmable blanking. */
++#ifdef FLAME_CAMERA_ANDROID
++	const auto &sensorId = data->sensor_->id();
++	if (data->sensor_->model() == "imx363" && sensorId==flame::rearId) {
++		IPACameraSensorInfo info{};
++		ret = data->sensor_->sensorInfo(&info);
++		if (ret < 0 || !info.pixelRate)
++			return ret < 0 ? ret : -EINVAL;
++		auto timing = data->sensor_->getControls({ V4L2_CID_HBLANK, V4L2_CID_VBLANK });
++		if (!timing.contains(V4L2_CID_HBLANK) || !timing.contains(V4L2_CID_VBLANK))
++			return -EINVAL;
++		int32_t hblank = timing.get(V4L2_CID_HBLANK).get<int32_t>();
++		int32_t vblank = timing.get(V4L2_CID_VBLANK).get<int32_t>();
++		if (hblank < 0 || vblank < 0)
++			return -EINVAL;
++		uint64_t line = uint64_t(info.outputSize.width) + hblank;
++		uint64_t frame = uint64_t(info.outputSize.height) + vblank;
++		if (!line || !frame || line > UINT32_MAX || frame > UINT32_MAX ||
++		    line * frame > INT64_MAX / 1000000ULL)
++			return -ERANGE;
++		int64_t frameUs = (line * frame * 1000000ULL + info.pixelRate - 1) / info.pixelRate;
++		if (frameUs <= 0)
++			return -EINVAL;
++		ControlInfoMap::Map map(data->controlInfo_.begin(), data->controlInfo_.end());
++		map.insert_or_assign(&controls::FrameDurationLimits, ControlInfo(frameUs, frameUs));
++		data->controlInfo_ = ControlInfoMap(std::move(map), controls::controls);
++	}
++#endif
++
+ 	/* Configure the video node. */
+ 	V4L2PixelFormat videoFormat = video->toV4L2PixelFormat(pipeConfig->captureFormat);
+ 
+@@ -1421,8 +1562,14 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 			outputCfgs.push_back(cfg);
+ 	}
+ 
+-	if (outputCfgs.empty())
++	if (outputCfgs.empty()) {
++#ifdef FLAME_CAMERA_ANDROID
++		linkGuard.release();
++		return data->releaseFlameLinks();
++#else
+ 		return 0;
++#endif
++	}
+ 
+ 	StreamConfiguration inputCfg;
+ 	inputCfg.pixelFormat = pipeConfig->captureFormat;
+@@ -1431,12 +1578,20 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	inputCfg.bufferCount = kNumInternalBuffers;
+ 
+ 	if (data->converter_) {
+-		return data->converter_->configure(inputCfg, outputCfgs);
++		ret = data->converter_->configure(inputCfg, outputCfgs);
+ 	} else {
+ 		ipa::soft::IPAConfigInfo configInfo;
+ 		configInfo.sensorControls = data->sensor_->controls();
+-		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo);
++		ret = data->sensor_->sensorInfo(&configInfo.sensorInfo);
++		if (ret < 0) return ret;
++		ret = data->swIsp_->configure(inputCfg, outputCfgs, configInfo);
+ 	}
++#ifdef FLAME_CAMERA_ANDROID
++	linkGuard.release();
++	int cleanup=data->releaseFlameLinks();
++	if (!ret) ret=cleanup;
++#endif
++	return ret;
+ }
+ 
+ int SimplePipelineHandler::exportFrameBuffers(Camera *camera, Stream *stream,
+@@ -1472,6 +1627,14 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		return -EBUSY;
+ 	}
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	ret=data->setupLinks();
++	if (ret) {
++		releasePipeline(data);
++		return ret;
++	}
++	data->flameStopping_=false;
++#endif
+ 	if (data->useConversion_) {
+ 		/*
+ 		 * When using the converter allocate a fixed number of internal
+@@ -1485,6 +1648,9 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		ret = video->importBuffers(stream->configuration().bufferCount);
+ 	}
+ 	if (ret < 0) {
++#ifdef FLAME_CAMERA_ANDROID
++		data->releaseFlameLinks();
++#endif
+ 		releasePipeline(data);
+ 		return ret;
+ 	}
+@@ -1522,8 +1688,14 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		}
+ 
+ 		/* Queue all internal buffers for capture. */
+-		for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_)
++		for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_) {
++#ifdef FLAME_CAMERA_ANDROID
++			ret=video->queueBuffer(buffer.get());
++			if (ret<0) { stop(camera); return ret; }
++#else
+ 			video->queueBuffer(buffer.get());
++#endif
++		}
+ 	}
+ 
+ 	return 0;
+@@ -1532,6 +1704,9 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ void SimplePipelineHandler::stopDevice(Camera *camera)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
++#ifdef FLAME_CAMERA_ANDROID
++	data->flameStopping_=true;
++#endif
+ 	V4L2VideoDevice *video = data->video_;
+ 	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
+ 
+@@ -1548,8 +1723,24 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 			data->swIsp_->stop();
+ 	}
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	int stopped=video->streamOff();
++	if (stopped) {
++		data->flameRouteFault_=true;
++		LOG(SimplePipeline, Error) << "Flame streamoff failed; keeping routing fail-closed";
++	}
++#else
+ 	video->streamOff();
++#endif
++#ifdef FLAME_CAMERA_ANDROID
++	int released=video->releaseBuffers();
++	if (released<0) {
++		data->flameRouteFault_=true;
++		video->close();
++	}
++#else
+ 	video->releaseBuffers();
++#endif
+ 
+ 	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+ 
+@@ -1557,9 +1748,19 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 	data->clearIncompleteRequests();
+ 	data->conversionBuffers_.clear();
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	if (!stopped&&!released) data->releaseFlameLinks();
++#endif
+ 	releasePipeline(data);
+ }
+ 
++#ifdef FLAME_CAMERA_ANDROID
++void SimplePipelineHandler::releaseDevice(Camera *camera)
++{
++	cameraData(camera)->releaseFlameLinks();
++}
++#endif
++
+ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+@@ -1599,6 +1800,10 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ std::vector<MediaEntity *>
+ SimplePipelineHandler::locateSensors(MediaDevice *media)
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	auto route=flame::rearRoute(media,true);
++	return route?std::vector<MediaEntity *>{route->nodes[0]}:std::vector<MediaEntity *>{};
++#else
+ 	std::vector<MediaEntity *> entities;
+ 
+ 	/*
+@@ -1656,6 +1861,7 @@ SimplePipelineHandler::locateSensors(MediaDevice *media)
+ 	sensors.erase(last, sensors.end());
+ 
+ 	return sensors;
++#endif
+ }
+ 
+ int SimplePipelineHandler::resetRoutingTable(V4L2Subdevice *subdev)
+@@ -1776,6 +1982,10 @@ bool SimplePipelineHandler::matchDevice(MediaDevice *media,
+ 			}
+ 
+ 			if (subdev->caps().hasStreams()) {
++#ifdef FLAME_CAMERA_ANDROID
++				LOG(SimplePipeline, Error) << "Unverified V4L2 internal routing; refusing Flame";
++				return false;
++#endif
+ 				/*
+ 				 * Reset the routing table to its default state
+ 				 * to make sure entities are enumerated according
+diff --git a/src/libcamera/sensor/camera_sensor_legacy.cpp b/src/libcamera/sensor/camera_sensor_legacy.cpp
+index ba0a5c3..6ae8063 100644
+--- a/src/libcamera/sensor/camera_sensor_legacy.cpp
++++ b/src/libcamera/sensor/camera_sensor_legacy.cpp
+@@ -35,6 +35,9 @@
+ #include "libcamera/internal/camera_sensor.h"
+ #include "libcamera/internal/camera_sensor_properties.h"
+ #include "libcamera/internal/formats.h"
++#ifdef FLAME_CAMERA_ANDROID
++#include "libcamera/internal/flame_rear_route.h"
++#endif
+ #include "libcamera/internal/media_device.h"
+ #include "libcamera/internal/sysfs.h"
+ #include "libcamera/internal/v4l2_subdevice.h"
+@@ -299,6 +302,19 @@ int CameraSensorLegacy::init()
+ 
+ int CameraSensorLegacy::generateId()
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	auto route=flame::rearRoute(subdev_->entity()->device(),false);
++	if (!route || route->nodes[0]!=subdev_->entity() ||
++	    model()!="imx363") return -EINVAL;
++	const auto &ctrls=subdev_->controls();
++	auto orientation=ctrls.find(V4L2_CID_CAMERA_ORIENTATION);
++	auto rotation=ctrls.find(V4L2_CID_CAMERA_SENSOR_ROTATION);
++	if (orientation==ctrls.end()||rotation==ctrls.end()||
++	    orientation->second.def().get<int32_t>()!=V4L2_CAMERA_ORIENTATION_BACK||
++	    rotation->second.def().get<int32_t>()!=90) return -EINVAL;
++	id_=flame::rearId;
++	return 0;
++#else
+ 	const std::string devPath = subdev_->devicePath();
+ 
+ 	/* Try to get ID from firmware description. */
+@@ -319,6 +335,7 @@ int CameraSensorLegacy::generateId()
+ 
+ 	LOG(CameraSensor, Error) << "Can't generate sensor ID";
+ 	return -EINVAL;
++#endif
+ }
+ 
+ int CameraSensorLegacy::validateSensorDriver()
+diff --git a/src/libcamera/sensor/camera_sensor_raw.cpp b/src/libcamera/sensor/camera_sensor_raw.cpp
+index f9aef05..ed26baa 100644
+--- a/src/libcamera/sensor/camera_sensor_raw.cpp
++++ b/src/libcamera/sensor/camera_sensor_raw.cpp
+@@ -171,6 +171,11 @@ CameraSensorRaw::~CameraSensorRaw() = default;
+ std::variant<std::unique_ptr<CameraSensor>, int>
+ CameraSensorRaw::match(MediaEntity *entity)
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	/* Proven Flame sensor has one external source, legacy driver only. */
++	(void)entity;
++	return { 0 };
++#endif
+ 	/* Check the entity type. */
+ 	if (entity->type() != MediaEntity::Type::V4L2Subdevice ||
+ 	    entity->function() != MEDIA_ENT_F_CAM_SENSOR) {
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 2603b9a..c8c153b 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -75,9 +75,13 @@ LOG_DEFINE_CATEGORY(SoftwareIsp)
+  */
+ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+ 			 ControlInfoMap *ipaControls)
++#ifdef FLAME_CAMERA_ANDROID
++	: dmaHeap_(DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap)
++#else
+ 	: dmaHeap_(DmaBufAllocator::DmaBufAllocatorFlag::CmaHeap |
+ 		   DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
+ 		   DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf)
++#endif
+ {
+ 	/*
+ 	 * debayerParams_ must be initialized because the initial value is used for
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index 4b77b36..7ab5b39 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -150,9 +150,9 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 	uint64_t sumB = 0;
+ 
+ #define SWSTATS_ACCUMULATE_LINE_STATS(div) \
+-	sumR += r;                         \
+-	sumG += g;                         \
+-	sumB += b;                         \
++	sumR += r / (div);                         \
++	sumG += g / (div);                         \
++	sumB += b / (div);                         \
+                                            \
+ 	yVal = r * kRedYMul;               \
+ 	yVal += g * kGreenYMul;            \
+diff --git a/src/libcamera/v4l2_device.cpp b/src/libcamera/v4l2_device.cpp
+index 0db92c1..44fb9a8 100644
+--- a/src/libcamera/v4l2_device.cpp
++++ b/src/libcamera/v4l2_device.cpp
+@@ -13,6 +13,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/ioctl.h>
++#include <sys/stat.h>
+ #include <sys/syscall.h>
+ #include <unistd.h>
+ #include <vector>
+@@ -85,8 +86,20 @@ int V4L2Device::open(unsigned int flags)
+ 		return -EBUSY;
+ 	}
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	struct stat before{},after{};
++	if (!expectedDevice_ || ::lstat(deviceNode_.c_str(),&before)<0 ||
++	    !S_ISCHR(before.st_mode)||before.st_rdev!=*expectedDevice_)
++		return -ENODEV;
++	flags |= O_NOFOLLOW;
++#endif
+ 	UniqueFD fd(syscall(SYS_openat, AT_FDCWD, deviceNode_.c_str(),
+ 			    flags | O_CLOEXEC));
++#ifdef FLAME_CAMERA_ANDROID
++	if (fd.isValid() && (::fstat(fd.get(),&after)<0 || !S_ISCHR(after.st_mode) ||
++			     after.st_rdev!=*expectedDevice_))
++		return -ENODEV;
++#endif
+ 	if (!fd.isValid()) {
+ 		int ret = -errno;
+ 		LOG(V4L2, Error) << "Failed to open V4L2 device '"
+diff --git a/src/libcamera/v4l2_subdevice.cpp b/src/libcamera/v4l2_subdevice.cpp
+index ce6b0d3..f7b2450 100644
+--- a/src/libcamera/v4l2_subdevice.cpp
++++ b/src/libcamera/v4l2_subdevice.cpp
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "libcamera/internal/v4l2_subdevice.h"
++#include <sys/sysmacros.h>
+ 
+ #include <fcntl.h>
+ #include <sstream>
+@@ -1117,6 +1118,9 @@ std::ostream &operator<<(std::ostream &out, const V4L2Subdevice::Routing &routin
+ V4L2Subdevice::V4L2Subdevice(const MediaEntity *entity)
+ 	: V4L2Device(entity->deviceNode()), entity_(entity)
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	setExpectedDevice(makedev(entity->deviceMajor(),entity->deviceMinor()));
++#endif
+ }
+ 
+ V4L2Subdevice::~V4L2Subdevice()
+diff --git a/src/libcamera/v4l2_videodevice.cpp b/src/libcamera/v4l2_videodevice.cpp
+index d206244..e05fc0a 100644
+--- a/src/libcamera/v4l2_videodevice.cpp
++++ b/src/libcamera/v4l2_videodevice.cpp
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "libcamera/internal/v4l2_videodevice.h"
++#include <sys/sysmacros.h>
+ 
+ #include <algorithm>
+ #include <array>
+@@ -554,6 +555,9 @@ V4L2VideoDevice::V4L2VideoDevice(const std::string &deviceNode)
+ V4L2VideoDevice::V4L2VideoDevice(const MediaEntity *entity)
+ 	: V4L2VideoDevice(entity->deviceNode())
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	setExpectedDevice(makedev(entity->deviceMajor(),entity->deviceMinor()));
++#endif
+ 	watchdog_.timeout.connect(this, &V4L2VideoDevice::watchdogExpired);
+ }
+ 
+@@ -2027,6 +2031,27 @@ int V4L2VideoDevice::streamOff()
+ 	if (ret < 0) {
+ 		LOG(V4L2, Error)
+ 			<< "Failed to stop streaming: " << strerror(-ret);
++#ifdef FLAME_CAMERA_ANDROID
++		state_=State::Stopping;
++		if (fdBufferNotifier_) {
++			fdBufferNotifier_->setEnabled(false);
++			delete fdBufferNotifier_;
++			fdBufferNotifier_=nullptr;
++		}
++		/* Close the sole capture fd synchronously (vb2 release) before
++		 * invalidating queued DMA buffers or their cache. No reopen/retry. */
++		V4L2Device::close();
++		for (const auto &entry:queuedBuffers_) {
++			if (cache_) cache_->put(entry.first);
++			entry.second->_d()->cancel();
++			bufferReady.emit(entry.second);
++		}
++		queuedBuffers_.clear();
++		delete cache_;
++		cache_=nullptr;
++		formatInfo_=nullptr;
++		state_=State::Stopped;
++#endif
+ 		return ret;
+ 	}
+ 

@@ -1,0 +1,90 @@
+diff --git a/camera/common/default/HandleImporter.cpp b/camera/common/default/HandleImporter.cpp
+--- a/camera/common/default/HandleImporter.cpp
++++ b/camera/common/default/HandleImporter.cpp
+@@ -50,9 +50,9 @@
+ }
+ 
+ bool HandleImporter::importBufferInternal(buffer_handle_t& handle) {
+-    buffer_handle_t importedHandle;
++    buffer_handle_t importedHandle = nullptr;
+     auto status = GraphicBufferMapper::get().importBufferNoValidate(handle, &importedHandle);
+-    if (status != OK) {
++    if (status != OK || importedHandle == nullptr) {
+         ALOGE("%s: mapper importBuffer failed: %d", __FUNCTION__, status);
+         return false;
+     }
+@@ -68,7 +68,7 @@
+     if (!mInitialized) {
+         initializeLocked();
+     }
+-    android_ycbcr layout;
++    android_ycbcr layout{};
+ 
+     status_t status = GraphicBufferMapper::get().lockYCbCr(buf, cpuUsage, accessRegion, &layout);
+ 
+@@ -93,6 +93,9 @@
+ // make a clone for hwcomposer2.  We also need to translate empty handle
+ // to nullptr.  This function does that, in-place.
+ bool HandleImporter::importBuffer(buffer_handle_t& handle) {
++    if (handle == nullptr) {
++        return false;
++    }
+     if (!handle->numFds && !handle->numInts) {
+         handle = nullptr;
+         return true;
+diff --git a/camera/device/1.0/default/CameraDevice.cpp b/camera/device/1.0/default/CameraDevice.cpp
+--- a/camera/device/1.0/default/CameraDevice.cpp
++++ b/camera/device/1.0/default/CameraDevice.cpp
+@@ -168,8 +168,7 @@
+                 Mutex::Autolock _l(object->mLock);
+                 if (object->mCirculatingBuffers.count(bufferId) == 0) {
+                     buffer_handle_t importedBuf = buf.getNativeHandle();
+-                    sHandleImporter.importBuffer(importedBuf);
+-                    if (importedBuf == nullptr) {
++                    if (!sHandleImporter.importBuffer(importedBuf) || importedBuf == nullptr) {
+                         ALOGE("%s: preview buffer import failed!", __FUNCTION__);
+                         s = Status::INTERNAL_ERROR;
+                         return;
+diff --git a/camera/device/3.2/default/CameraDeviceSession.cpp b/camera/device/3.2/default/CameraDeviceSession.cpp
+--- a/camera/device/3.2/default/CameraDeviceSession.cpp
++++ b/camera/device/3.2/default/CameraDeviceSession.cpp
+@@ -272,6 +272,17 @@
+         /*out*/buffer_handle_t** outBufPtr,
+         bool allowEmptyBuf) {
+ 
++    if (outBufPtr == nullptr) {
++        return Status::ILLEGAL_ARGUMENT;
++    }
++    *outBufPtr = nullptr;
++    Mutex::Autolock _l(mInflightLock);
++    auto stream = mCirculatingBuffers.find(streamId);
++    if (stream == mCirculatingBuffers.end()) {
++        ALOGE("%s: buffer for unconfigured stream %d", __FUNCTION__, streamId);
++        return Status::ILLEGAL_ARGUMENT;
++    }
++
+     if (buf == nullptr && bufId == BUFFER_ID_NO_BUFFER) {
+         if (allowEmptyBuf) {
+             *outBufPtr = &sEmptyBuffer;
+@@ -282,13 +293,16 @@
+         }
+     }
+ 
+-    Mutex::Autolock _l(mInflightLock);
+-    CirculatingBuffers& cbs = mCirculatingBuffers[streamId];
++    CirculatingBuffers& cbs = stream->second;
+     if (cbs.count(bufId) == 0) {
+-        // Register a newly seen buffer
++        // A null handle is only valid for an already-cached buffer ID.
++        if (buf == nullptr) {
++            ALOGE("%s: uncached bufferId %" PRIu64 " has no handle", __FUNCTION__, bufId);
++            return Status::ILLEGAL_ARGUMENT;
++        }
++        // Register only a successfully imported, owned buffer.
+         buffer_handle_t importedBuf = buf;
+-        sHandleImporter.importBuffer(importedBuf);
+-        if (importedBuf == nullptr) {
++        if (!sHandleImporter.importBuffer(importedBuf) || importedBuf == nullptr) {
+             ALOGE("%s: output buffer for stream %d is invalid!", __FUNCTION__, streamId);
+             return Status::INTERNAL_ERROR;
+         } else {

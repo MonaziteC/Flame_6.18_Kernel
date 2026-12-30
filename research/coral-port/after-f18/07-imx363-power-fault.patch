@@ -1,0 +1,164 @@
+diff --git a/drivers/media/i2c/imx363.c b/drivers/media/i2c/imx363.c
+index f45216d..8a30d24 100644
+--- a/drivers/media/i2c/imx363.c
++++ b/drivers/media/i2c/imx363.c
+@@ -595,6 +595,9 @@ struct imx363 {
+ 	struct clk *clk;
+ 	bool flame_wide;
+ 	bool flame_clk_on;
++	/* An uncertain PM rollback is never an I2C-ready state. */
++	bool flame_power_fault;
++	bool flame_streaming;
+ 	unsigned int flame_rails_on;
+ 	struct regulator_bulk_data supplies[IMX363_NUM_SUPPLIES];
+ };
+@@ -666,6 +669,15 @@ static void imx363_adjust_exposure_range(struct imx363 *imx363)
+ 				 exposure_def);
+ }
+ 
++/* A held runtime PM reference protects the initialized wide state. */
++static bool imx363_access_ok(const struct imx363 *imx363)
++{
++	return !imx363->flame_wide ||
++	       (!READ_ONCE(imx363->flame_power_fault) &&
++		imx363->flame_clk_on &&
++		imx363->flame_rails_on == IMX363_NUM_SUPPLIES);
++}
++
+ static int imx363_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct imx363 *imx363 =
+@@ -684,8 +696,20 @@ static int imx363_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	 * Applying V4L2 control value only happens
+ 	 * when power is up for streaming
+ 	 */
+-	if (pm_runtime_get_if_in_use(&client->dev) == 0)
++	if (imx363->flame_wide && READ_ONCE(imx363->flame_power_fault))
++		return -EIO;
++	ret = pm_runtime_get_if_in_use(&client->dev);
++	if (!ret)
+ 		return 0;
++	if (imx363->flame_wide) {
++		if (ret < 0)
++			return ret;
++		if (!imx363_access_ok(imx363)) {
++			ret = -EIO;
++			goto out_pm_put;
++		}
++	}
++	ret = 0;
+ 
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_ANALOGUE_GAIN:
+@@ -737,6 +761,7 @@ static int imx363_set_ctrl(struct v4l2_ctrl *ctrl)
+ 		break;
+ 	}
+ 
++out_pm_put:
+ 	pm_runtime_put(&client->dev);
+ 
+ 	return ret;
+@@ -937,6 +962,9 @@ static int imx363_start_streaming(struct imx363 *imx363)
+ 	const struct imx363_link_freq_config *link_freq_cfg;
+ 	int ret, link_freq_index;
+ 
++	if (!imx363_access_ok(imx363))
++		return -EIO;
++
+ 	ret = cci_write(imx363->regmap, IMX363_REG_RESET, 0x01, NULL);
+ 	if (ret) {
+ 		dev_err(&client->dev, "%s failed to reset sensor\n", __func__);
+@@ -996,6 +1024,15 @@ static int imx363_stop_streaming(struct imx363 *imx363)
+ 	struct i2c_client *client = v4l2_get_subdevdata(&imx363->sd);
+ 	int ret;
+ 
++	/* A faulted wide sensor has reset asserted and clock stopped. Never
++	 * send I2C into an uncertain rail state. Return success so CAMSS can
++	 * finish buffer/pipeline teardown; subsequent stream-on fails.
++	 */
++	if (!imx363_access_ok(imx363)) {
++		dev_err(&client->dev, "skip standby I2C: wide camera not powered\n");
++		return 0;
++	}
++
+ 	/* set stream off register */
+ 	ret = cci_write(imx363->regmap, IMX363_REG_MODE_SELECT,
+ 			IMX363_MODE_STANDBY, NULL);
+@@ -1032,6 +1069,9 @@ static int flame_wide_power_on(struct imx363 *imx363, struct device *dev)
+ {
+ 	int ret;
+ 
++	if (READ_ONCE(imx363->flame_power_fault))
++		return -EIO;
++
+ 	/* Do not use regulator_bulk_enable(): it may enable rails in parallel. */
+ 	while (imx363->flame_rails_on < IMX363_NUM_SUPPLIES) {
+ 		struct regulator_bulk_data *rail =
+@@ -1056,7 +1096,10 @@ static int flame_wide_power_on(struct imx363 *imx363, struct device *dev)
+ 	gpiod_set_value_cansleep(imx363->reset_gpio, 0);
+ 	usleep_range(1000, 1500);
+ unwind:
+-	flame_wide_disable_rails(imx363, dev);
++	if (flame_wide_disable_rails(imx363, dev)) {
++		WRITE_ONCE(imx363->flame_power_fault, true);
++		dev_err(dev, "wide camera rollback incomplete; access blocked\n");
++	}
+ 	return ret;
+ }
+ 
+@@ -1065,6 +1108,12 @@ static int flame_wide_power_off(struct imx363 *imx363, struct device *dev,
+ {
+ 	int ret;
+ 
++	/* A previous incomplete unwind already asserted reset, stopped the
++	 * clock and retained the uncertain supply prefix. No forced retry.
++	 */
++	if (READ_ONCE(imx363->flame_power_fault))
++		return imx363->flame_rails_on ? -EIO : 0;
++
+ 	if (imx363->flame_clk_on) {
+ 		clk_disable_unprepare(imx363->clk);
+ 		imx363->flame_clk_on = false;
+@@ -1074,9 +1123,16 @@ static int flame_wide_power_off(struct imx363 *imx363, struct device *dev,
+ 	usleep_range(1000, 1500);
+ 	ret = flame_wide_disable_rails(imx363, dev);
+ 	if (ret && runtime_suspend) {
+-		/* Runtime PM retains the active state on suspend error. */
+-		if (flame_wide_power_on(imx363, dev))
+-			dev_err(dev, "failed to recover wide camera power after suspend error\n");
++		/* Runtime PM retains the active state on suspend error.
++		 * Preserve the old one-time recovery path. If recovery
++		 * itself fails, the PM state is not proof of ready rails.
++		 */
++		if (flame_wide_power_on(imx363, dev)) {
++			WRITE_ONCE(imx363->flame_power_fault, true);
++			dev_err(dev, "wide camera suspend recovery failed; access blocked\n");
++		}
++	} else if (ret) {
++		WRITE_ONCE(imx363->flame_power_fault, true);
+ 	}
+ 	return ret;
+ }
+@@ -1145,6 +1201,9 @@ static int imx363_set_stream(struct v4l2_subdev *sd, int enable)
+ 
+ 	mutex_lock(&imx363->mutex);
+ 
++	if (imx363->flame_wide && !!enable == imx363->flame_streaming)
++		goto err_unlock;
++
+ 	if (enable) {
+ 		ret = pm_runtime_resume_and_get(&client->dev);
+ 		if (ret < 0)
+@@ -1157,8 +1216,12 @@ static int imx363_set_stream(struct v4l2_subdev *sd, int enable)
+ 		ret = imx363_start_streaming(imx363);
+ 		if (ret)
+ 			goto err_rpm_put;
++		if (imx363->flame_wide)
++			imx363->flame_streaming = true;
+ 	} else {
+ 		imx363_stop_streaming(imx363);
++		if (imx363->flame_wide)
++			imx363->flame_streaming = false;
+ 		pm_runtime_put(&client->dev);
+ 	}
+ 

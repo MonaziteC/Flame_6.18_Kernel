@@ -1,0 +1,166 @@
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index 831486e..4622592 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -240,18 +240,58 @@ static int video_prepare_streaming(struct vb2_queue *q)
+ 	return ret;
+ }
+ 
++/*
++ * A CAMSS route is a short linear chain (VFE, CSID, PHY, sensor).
++ * Collect before enabling any subdev so an invalid/cyclic route cannot
++ * leave a partially started pipeline. Keep a conservative bounded stack.
++ */
++#define CAMSS_VIDEO_MAX_STREAM_SUBDEVS 16
++
++static int video_collect_subdevs(struct video_device *vdev,
++				struct v4l2_subdev **subdevs,
++				unsigned int *num)
++{
++	struct media_entity *entity = &vdev->entity;
++	struct media_pad *pad;
++	struct v4l2_subdev *subdev;
++	unsigned int i;
++
++	*num = 0;
++	while (1) {
++		if (!entity->num_pads || !entity->pads)
++			return -ENOLINK;
++		pad = &entity->pads[0];
++		if (!(pad->flags & MEDIA_PAD_FL_SINK))
++			break;
++
++		pad = media_pad_remote_pad_first(pad);
++		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
++			return -ENOLINK;
++
++		entity = pad->entity;
++		subdev = media_entity_to_v4l2_subdev(entity);
++		if (*num == CAMSS_VIDEO_MAX_STREAM_SUBDEVS)
++			return -ELOOP;
++		for (i = 0; i < *num; i++)
++			if (subdevs[i] == subdev)
++				return -ELOOP;
++		subdevs[(*num)++] = subdev;
++	}
++	return 0;
++}
++
+ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
+ {
+ 	struct camss_video *video = vb2_get_drv_priv(q);
+ 	struct video_device *vdev = &video->vdev;
+-	struct media_entity *entity;
+-	struct media_pad *pad;
+-	struct v4l2_subdev *subdev;
++	struct v4l2_subdev *subdevs[CAMSS_VIDEO_MAX_STREAM_SUBDEVS];
++	unsigned int num, started = 0, i;
+ 	int ret;
+ 
+ 	ret = video_device_pipeline_alloc_start(vdev);
+ 	if (ret < 0) {
+-		dev_err(video->camss->dev, "Failed to start media pipeline: %d\n", ret);
++		dev_err(video->camss->dev, "Failed to start media pipeline: %d\n",
++			ret);
+ 		goto flush_buffers;
+ 	}
+ 
+@@ -259,26 +299,36 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
+ 	if (ret < 0)
+ 		goto error;
+ 
+-	entity = &vdev->entity;
+-	while (1) {
+-		pad = &entity->pads[0];
+-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+-			break;
+-
+-		pad = media_pad_remote_pad_first(pad);
+-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+-			break;
++	ret = video_collect_subdevs(vdev, subdevs, &num);
++	if (ret)
++		goto error;
+ 
+-		entity = pad->entity;
+-		subdev = media_entity_to_v4l2_subdev(entity);
++	for (i = 0; i < num; i++) {
++		struct v4l2_subdev *subdev = subdevs[i];
+ 
+ 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
+-		if (ret < 0 && ret != -ENOIOCTLCMD)
+-			goto error;
++		if (ret == -ENOIOCTLCMD)
++			continue;
++		if (ret < 0)
++			goto unwind;
++		/* Nothing is added until its own start has succeeded. */
++		subdevs[started++] = subdev;
+ 	}
+ 
+ 	return 0;
+ 
++unwind:
++	/* Reverse only the successful starts. Do not force a failed
++	 * subdev to retry or issue another start/stop after its error.
++	 */
++	while (started) {
++		int stop_ret;
++
++		stop_ret = v4l2_subdev_call(subdevs[--started], video, s_stream, 0);
++		if (stop_ret && stop_ret != -ENOIOCTLCMD)
++			dev_err(video->camss->dev,
++				"Video pipeline unwind failed: %d\n", stop_ret);
++	}
+ error:
+ 	video_device_pipeline_stop(vdev);
+ 
+@@ -292,34 +342,26 @@ static void video_stop_streaming(struct vb2_queue *q)
+ {
+ 	struct camss_video *video = vb2_get_drv_priv(q);
+ 	struct video_device *vdev = &video->vdev;
+-	struct media_entity *entity;
+-	struct media_pad *pad;
+-	struct v4l2_subdev *subdev;
++	struct v4l2_subdev *subdevs[CAMSS_VIDEO_MAX_STREAM_SUBDEVS];
++	unsigned int num, i;
+ 	int ret;
+ 
+-	entity = &vdev->entity;
+-	while (1) {
+-		pad = &entity->pads[0];
+-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+-			break;
+-
+-		pad = media_pad_remote_pad_first(pad);
+-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+-			break;
+-
+-		entity = pad->entity;
+-		subdev = media_entity_to_v4l2_subdev(entity);
+-
+-		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
++	ret = video_collect_subdevs(vdev, subdevs, &num);
++	if (ret)
++		dev_err(video->camss->dev, "Video pipeline route invalid on stop: %d\n",
++			ret);
+ 
+-		if (ret) {
+-			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
+-			return;
+-		}
++	/* Keep normal stop order. A local stop failure cannot abandon the
++	 * remaining devices, media pipeline or queued buffers.
++	 */
++	for (i = 0; i < num; i++) {
++		ret = v4l2_subdev_call(subdevs[i], video, s_stream, 0);
++		if (ret && ret != -ENOIOCTLCMD)
++			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n",
++				ret);
+ 	}
+ 
+ 	video_device_pipeline_stop(vdev);
+-
+ 	video->ops->flush_buffers(video, VB2_BUF_STATE_ERROR);
+ }
+ 

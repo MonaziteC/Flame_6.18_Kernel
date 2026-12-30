@@ -1,0 +1,8 @@
+hal_camera_default video_device chr_file xperm entries=0; conditional_rules=none
+hal_camera_default dmabuf_system_heap_device chr_file xperm entries=0; conditional_rules=none
+hal_camera_default camera_device chr_file xperm entries=0; conditional_rules=none
+hal_camera_default hwbinder_device chr_file xperm entries=0; conditional_rules=none
+hal_camera_default vndbinder_device chr_file xperm entries=0; conditional_rules=none
+xperm: domain binder_device chr_file key=0x100 kind=0x1 driver=0x62
+ 01 03 05 06 07 08 09 0b 0c 0d 10 11
+hal_camera_default binder_device chr_file xperm entries=1; conditional_rules=none

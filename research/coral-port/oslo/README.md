@@ -152,8 +152,16 @@ semantics or SSC sensor events.
 The private `apps_std` path functions now use constrained descriptors. This
 translates the observed stock SLPI `/persist/sensors/registry/config` spelling
 to the read-only existing vendor config, and maps *only* the sensor registry
-subtree to the seeded RAM directory. Registry access fails unless the actual
-path is TMPFS, with real nonempty seed version/file and registry dir present.
+subtree to the seeded RAM directory. Each listener/consumer authenticates the real TMPFS seed once (a nonempty
+version marker and at least one real nonempty flat registry file) under the
+known /mnt TMPFS mount using openat2; it pins that root inode for its process
+lifetime. Subsequent operations use duplicates of the pinned descriptor and
+the original beneath/no-symlink/no-cross-device rules, not a mutable
+version marker. Genuine DSP marker remove/recreate or rename is permitted
+inside that exact RAM tree. A moved/replaced/missing pathname poisons the
+registry authority permanently; the listener cannot bind to a new tree
+or write through it. O_PATH metadata opens do not use incompatible
+O_NONBLOCK. An initial missing/empty/symlink-polluted seed fails closed.
 The read-only physical persist source is never a write destination. Direct
 vendor DSP reads, original sensor config and specific existing SMEM board
 sysfs attributes are read-only; no other filesystem paths, traversal, links

@@ -10,6 +10,7 @@
 #include <linux/openat2.h>
 #include <stdbool.h>
 #include <stdatomic.h>
+#include <pthread.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <sys/vfs.h>
@@ -17,6 +18,12 @@
 
 #ifndef FLAME_RAM_ROOT
 #define FLAME_RAM_ROOT "/mnt/vendor/persist/sensors/registry"
+#endif
+#ifndef FLAME_RAM_ANCHOR
+#define FLAME_RAM_ANCHOR "/mnt"
+#endif
+#ifndef FLAME_RAM_RELATIVE
+#define FLAME_RAM_RELATIVE "vendor/persist/sensors/registry"
 #endif
 #ifndef FLAME_CONFIG_ROOT
 #define FLAME_CONFIG_ROOT "/vendor/etc/sensors/config"
@@ -91,20 +98,120 @@ static int route(const char *path, bool modify, struct route *r) {
 }
 
 static int beneath(int root, const char *path, int flags, mode_t mode) {
-    struct open_how h = {.flags=(unsigned long)(flags|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK),
+    /* openat2 validates O_PATH combinations strictly; O_NONBLOCK is
+         * meaningful only for a real open, not an O_PATH metadata handle. */
+    struct open_how h = {.flags=(unsigned long)(flags|O_CLOEXEC|O_NOFOLLOW|
+                                                  ((flags&O_PATH)?0:O_NONBLOCK)),
                          .mode=mode,
                          .resolve=RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|RESOLVE_NO_XDEV};
     return (int)syscall(SYS_openat2,root,path,&h,sizeof h);
 }
 
+/* Each process authenticates the seed once, then pins its directory inode.
+ * Per-call marker validation was incorrect: the DSP may legitimately replace
+ * sns_reg_version through remove/create or an atomic rename.  A live marker
+ * is not an authority for switching to a different directory.
+ */
+static pthread_mutex_t registry_lock = PTHREAD_MUTEX_INITIALIZER;
+static int registry_fd = -1;
+static bool registry_poisoned;
+static struct stat registry_identity;
+
+static int open_named_registry(void) {
+    int anchor=open(FLAME_RAM_ANCHOR,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if(anchor<0) return -1;
+    struct statfs fs;
+    if(fstatfs(anchor,&fs)||fs.f_type!=TMPFS_MAGIC){
+        close(anchor); return reject(EACCES);
+    }
+    int fd=beneath(anchor,FLAME_RAM_RELATIVE,O_RDONLY|O_DIRECTORY,0);
+    int e=errno;
+    close(anchor);
+    if(fd<0) return reject(e);
+    if(fstatfs(fd,&fs)||fs.f_type!=TMPFS_MAGIC){
+        close(fd); return reject(EACCES);
+    }
+    return fd;
+}
+
+static bool valid_seed(int root) {
+    int leaf=beneath(root,"registry",O_RDONLY|O_DIRECTORY,0);
+    int ver=beneath(root,"sns_reg_version",O_RDONLY,0);
+    struct stat st={0};
+    bool good=leaf>=0 && ver>=0 && !fstat(ver,&st) &&
+             S_ISREG(st.st_mode) && st.st_size>0 && st.st_size<=4096;
+    if(ver>=0) close(ver);
+    if(!good){if(leaf>=0)close(leaf);return false;}
+    DIR *dir=fdopendir(leaf);
+    if(!dir){close(leaf);return false;}
+    unsigned count=0;
+    size_t nonempty=0;
+    for(;;){
+        errno=0;
+        struct dirent *de=readdir(dir);
+        if(!de){if(errno)good=false;break;}
+        if(!strcmp(de->d_name,".")||!strcmp(de->d_name,".."))continue;
+        /* Seeded by the exact board's bounded flat registry copier. No
+         * symlink or subdirectory must enter the object set. Metadata only;
+         * no sensor calibration bytes are logged or interpreted. */
+        int item=beneath(dirfd(dir),de->d_name,O_PATH,0);
+        if(++count>2048||item<0||fstat(item,&st)||!S_ISREG(st.st_mode)||
+           st.st_size<0||st.st_size>4*1024*1024){
+            if(item>=0)close(item);
+            good=false;break;
+        }
+        if(st.st_size>0)nonempty++;
+        close(item);
+    }
+    closedir(dir);
+    return good && count>0 && nonempty>0;
+}
+
+/* Hand back a new descriptor to the same authority, never the current
+ * pathname's descriptor. If the pathname is moved/replaced, permanently
+ * refuse further registry operations on this listener lifetime. */
+static int registry_dup(void) {
+    int lock=pthread_mutex_lock(&registry_lock);
+    if(lock)return reject(lock);
+    int ret=-1, e=EACCES;
+    if(registry_poisoned)goto done;
+    int current=open_named_registry();
+    if(current<0){
+        registry_poisoned=true; e=errno; goto done;
+    }
+    struct stat st;
+    if(fstat(current,&st)){
+        e=errno; close(current); registry_poisoned=true; goto done;
+    }
+    if(registry_fd<0){
+        if(!valid_seed(current)){
+            close(current); registry_poisoned=true; goto done;
+        }
+        registry_identity=st;
+        registry_fd=current; /* lifetime pin; no mutable seed path lookup */
+    } else {
+        close(current);
+        if(st.st_dev!=registry_identity.st_dev || st.st_ino!=registry_identity.st_ino){
+            registry_poisoned=true; e=ESTALE; goto done;
+        }
+    }
+    ret=fcntl(registry_fd,F_DUPFD_CLOEXEC,3);
+    if(ret<0)e=errno;
+done:
+    pthread_mutex_unlock(&registry_lock);
+    if(ret<0)errno=e;
+    return ret;
+}
+
 static int open_root(const struct route *r) {
+    if(r->ram)return registry_dup();
     // The known SOC directory may be a kernel-created symlink (soc0).
     // All other roots must themselves be regular, named directories.
     int fd=open(r->root,O_RDONLY|O_DIRECTORY|O_CLOEXEC|
                 (strcmp(r->root,SOCROOT)?O_NOFOLLOW:0));
     if (fd<0) return -1;
     struct statfs fs;
-    if (fstatfs(fd,&fs) || (r->ram && fs.f_type != TMPFS_MAGIC) ||
+    if (fstatfs(fd,&fs) ||
         (!strcmp(r->root,SOCROOT) && fs.f_type != SYSFS_MAGIC)) {
         close(fd);
         return reject(EACCES);
@@ -113,24 +220,15 @@ static int open_root(const struct route *r) {
 }
 
 int flame_registry_ready(void) {
-    struct route r={FLAME_RAM_ROOT,".",true};
-    int root=open_root(&r);
-    if (root<0) return -1;
-    int leaf=beneath(root,"registry",O_RDONLY|O_DIRECTORY,0);
-    int ver=beneath(root,"sns_reg_version",O_RDONLY,0);
-    struct stat st={0};
-    bool good=leaf>=0 && ver>=0 && !fstat(ver,&st) &&
-             S_ISREG(st.st_mode) && st.st_size>0 && st.st_size<=4096;
-    if (leaf>=0) close(leaf);
-    if (ver>=0) close(ver);
+    int root=registry_dup();
+    if(root<0)return -1;
     close(root);
-    return good?0:reject(EACCES);
+    return 0;
 }
 
 static int pathfd(const char *path, bool modify, int flags, mode_t mode) {
     struct route r;
     if (route(path,modify,&r)) return -1;
-    if (r.ram && flame_registry_ready()) return -1;
     int root=open_root(&r);
     if (root<0) return -1;
     int fd=beneath(root,r.rel,flags,mode);
@@ -185,7 +283,7 @@ int flame_stat(const char *path, struct stat *st) {
 static int parentfd(const char *path,char leaf[NAME_MAX+1]) {
     struct route r;
     char parent[PATH_MAX];
-    if (route(path,true,&r) || flame_registry_ready()) return -1;
+    if (route(path,true,&r)) return -1;
     const char *end=strrchr(r.rel,'/');
     const char *base=end?end+1:r.rel;
     if (strlen(base)>NAME_MAX || !*base) return reject(EINVAL);

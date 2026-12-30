@@ -1,0 +1,20 @@
+{
+  "source_tag": "android-17.0.0_r1",
+  "platform_liblog_link_input_sha256": "5a7865d5da799bc4e80c9ed7675df2de3fd9f21a139786360c3f49cb3f0bd005",
+  "archive_digests": {
+    "libjpeg-turbo": "6a656a99011af1bbbaf5929c8ee767117eab287a225e5406f91c2e439b5454ed",
+    "libexif": "17999b51a13c9220bb5abde992c793c89ad32c88d1b0173607c879c4820dd7a4",
+    "libyuv": "b8fefb078042f5c2a8ae82068fce51fbc206aa13d44946f7f470b14501ea9b48"
+  },
+  "object_counts": {
+    "jpeg": 67,
+    "exif": 12,
+    "yuv": 44
+  },
+  "libraries": {
+    "libflame_yuv.a": "cd8f98ff11d8f82f7a4508415062ebf6dd661e2f543fbb07d2aea6afaaf969c5",
+    "libflame_jpeg.a": "c4c06716ebcb273ade2d272883f1aada24a0fb7d80bed5f2aa396c8f0cb06e69",
+    "libflame_exif.so": "28c1e5bd816ac837fff86cec3861b842563a9727cce82f8af28aa07e7140eab0"
+  },
+  "arch": "Android API35 arm64-v8a, baseline armv8-a; assembler options only on runtime-dispatched compare_neon64/row_neon64, no autovectorization there; SVE/SME disabled; NEON JPEG"
+}

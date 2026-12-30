@@ -1,0 +1,38 @@
+SHA256 ca0ea5981e88e46b25426ce31c06874f3d33d2a91f5aac4aa6d5f1cccb04ab48 camera.msmnile.so
+SHA256 520855f2e5445c198d90ab582962832f05cc232cac71884e6b8158756ae98160 libcamera.so
+SHA256 db0dc3c0e01431a284ca9d7391bf16df654e0162b7838582a378af563c0df29d libcamera-base.so
+SHA256 5fa51c1a734ce33f13204b299e4a19893c6187f3b62c4cac0c6538b6b4b2ab5e ipa_soft_simple.so
+SHA256 7d67b898ee0a7bf59e3461c429b42aa61da69c09a030ff75cd0b698aba0b64bb libflame_camera_metadata.so
+SHA256 23f0acad3e8e9918dd0840947a10a5bbea0740418345b7342e805eda12c35c8a libflame_mapper5.so
+SHA256 28c1e5bd816ac837fff86cec3861b842563a9727cce82f8af28aa07e7140eab0 libflame_exif.so
+SHA256 2f292f6aa6aba70c9a53a6162aad25e56aef350616b46e6f3ac27c29e47be4d1 flame-camera-provider-2.4-service-hardened
+SHA256 2d6ab0ab877cafe6a374d26166c62b15d0007f8eeefbd16fd4cad0397768b354 android.hardware.camera.device@3.3.so
+SHA256 d6d9f46b91f8e966746a6843531ab8b0e9f30e9a4bba052333203eb0515c2abe android.hardware.camera.device@3.4.so
+SHA256 6066a9062aeccfe22bc9ea28c79afe6e69a403c8196e6cf79de43ff6ab5b3cdc android.hardware.camera.device@3.5.so
+SHA256 0e1e9fc495b38e837cfa345e05e94fe8c23d361907dd11708d02740a7c839214 ipa_soft_simple.so.sign
+SHA256 036d2fb9619b3199dffe1d6081853da9f58e56d84ebf596f262398a2cde21b3a uncalibrated.yaml
+ELF camera.msmnile.so RPATH=none
+ELF libcamera.so RPATH=none
+ELF libcamera-base.so RPATH=none
+ELF ipa_soft_simple.so RPATH=none
+ELF libflame_camera_metadata.so RPATH=none
+ELF libflame_mapper5.so RPATH=none
+ELF libflame_exif.so RPATH=none
+ELF flame-camera-provider-2.4-service-hardened RPATH=none
+ELF android.hardware.camera.device@3.3.so RPATH=none
+ELF android.hardware.camera.device@3.4.so RPATH=none
+ELF android.hardware.camera.device@3.5.so RPATH=none
+IPA installed signature Verified OK; exact public key embedded 2d8fa66c3c4bd95be0d2b34e729b11e8ae16f41de2fe67bd368e23e0e1be0ff6
+NDK runtime camera.msmnile.so required 77 missing 0
+NDK runtime libcamera.so required 116 missing 0
+NDK runtime libcamera-base.so required 98 missing 0
+NDK runtime ipa_soft_simple.so required 40 missing 0
+NDK runtime libflame_camera_metadata.so required 0 missing 0
+NDK runtime libflame_mapper5.so required 30 missing 0
+NDK runtime libflame_exif.so required 0 missing 0
+NDK runtime flame-camera-provider-2.4-service-hardened required 8 missing 0
+NDK runtime android.hardware.camera.device@3.3.so required 6 missing 0
+NDK runtime android.hardware.camera.device@3.4.so required 6 missing 0
+NDK runtime android.hardware.camera.device@3.5.so required 6 missing 0
+Existing runtime SHA f9992c4ba6b7c5a716e3a202fceb1ce029d6a2b0605838ac6b3219f489dd7970 required union 155 missing 0
+Final stage static checks PASS; no device test or policy modification.

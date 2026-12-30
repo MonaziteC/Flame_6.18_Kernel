@@ -4,3 +4,5 @@ e1b9989f4c8a23b087ad2d87d4e06a78d6e21888c088daaefbd624cf9f7f54e2  after-f18/03-c
 2c780844fd13dbe6e7021d9e3c9c6e80e17e9cf47cfa66ef3de2048c96687e06  after-f18/04-imx363-power-order.patch
 5ed0fc0fe40eab1811ca4592442d50f6f8090c5194ccb5b619e7681195cd49aa  after-f18/05-flame-imx363-board.patch
 ef3c48079921878018c851707ed454950e81fc0c63f0598b73774c6de3dca0f5  after-f18/06-socinfo-ssc-gate-fix.patch
+119095dde4fa0ae3abdd1f48b3d63a9fc4d37e1a4477780a37339d025017543b  after-f18/07-imx363-power-fault.patch
+ae0dcd2e0c05686a027cf49c16a016800340a621ed3992588d7deb07ff9e5c3a  after-f18/08-camss-video-unwind.patch
