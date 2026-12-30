@@ -1,0 +1,28 @@
+  OBJCOPY arch/arm64/boot/Image
+.BTF 8890347 5903563
+.BTF_ids 4616 2690
+ffffffc080bf1d34 00000000000000b8 T dpu_flame_rr
+ffffffc081273b48 00000000000001cc t flame_machine_observe_aborted_locked
+ffffffc081260640 0000000000000230 t flame_native_claim
+ffffffc080b9d4bc 00000000000002bc t flame_rr
+ffffffc0830e0240 0000000000001280 D init_task
+ffffffc080c271e8 0000000000000028 T msm_dsi_host_flame_set_vrefresh
+ffffffc080c36228 0000000000000194 t nt37280_apply_refresh_dcs
+[21224874, 2965306, 0, 0, 117481] 24313856
+24313856 04b62b49bc1d9456568ed72cac28fa1604c1f62b 04b62b49bc1d9456568ed72cac28fa1604c1f62b
+b'Linux version 6.18.39-4k-g3dd93d5f1d92-dirty (flame@audio) (Debian clang version 19.1.7 (3+b1), Debian LLD 19.1.7) #14 SMP PREEMPT Wed Dec 30 19:06:04 CST 2026'
+[21225226, 2965306, 0, 0, 117481] 24313856
+24313856 8e0e80f18a8cc35861e99930ca506e87bb9e9f49 8e0e80f18a8cc35861e99930ca506e87bb9e9f49
+a76a7f47db9d9bc7b4abd99494c29033927a251eedfae3e5aa78502af8d32203
+1-loader.img: OK
+2-ram.img: OK
+PASS: fixture PID1, two SuperSpeed disk attachments and two disconnects
+PASS setup recovery, 1 eligible and 17 rejection cases (stubbed provider, hardware and lease operations)
+35c49b3bd6eb4e230a0f4c682ec56a7b0f03ab6333a4bdfa30d906c50ae2ca97  /mnt/data/Flame-R23-F16-RAM.zip
+071e2e0285e51e81236134bb7a5bef79be13fd61671854876dff3e4e373b43a1  01-Boot-F16.cmd
+bf2f12a66c93e6661eb6d20ef9551c437f6abe90d565478947f524a85357dae9  02-Audio.cmd
+2d3e7d39822eca8f5607f7f8468303aa10e34b0ad92fb7ae27a4617e5f5b0156  README.txt
+0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc  kit/1-loader.img
+a76a7f47db9d9bc7b4abd99494c29033927a251eedfae3e5aa78502af8d32203  kit/2-ram.img
+62ca3803512412abf70db8e831bfef8d6c86924b968472223b1c5df35a687d3b  kit/Probe.ps1
+ee67063f3e13d8ca437155a6408e6ede74f79f675c58f968c15b02f46e7c935e  kit/SHA256SUMS

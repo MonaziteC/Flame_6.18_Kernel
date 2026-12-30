@@ -1,0 +1,153 @@
+--- a/sound/soc/qcom/flame-vi-machine.h
++++ b/sound/soc/qcom/flame-vi-machine.h
+@@ -29,6 +29,8 @@
+ 	void *owner;
+ 	int (*close_output_locked)(void *owner, u64 guard_generation);
+ 	/* Same retained machine and both actual codec readbacks, never opens an amp. */
++	/* Physical closure proof for a failed setup with no transport. */
++	int (*observe_aborted_locked)(void *owner, u64 generation);
+ 	int (*confirm_muted_locked)(void *owner, u64 guard_generation);
+ 	/* Read existing retired physical state only. Never repair/reclose
+ 	 * either codec or revoke/reinitialize a gate to pass an observation. */
+--- a/sound/soc/qcom/flame-machine-binder.c
++++ b/sound/soc/qcom/flame-machine-binder.c
+@@ -606,6 +606,45 @@
+  * it. Use the exact retained normal-provider identity and observe the already
+  * revoked gate instead. The real STOP/IRQ/revoke paths remain unchanged.
+  */
++/* Called only for a rejected setup before any FE or AFE send.
++ * Unlike the clean standby observer this must not require or manufacture
++ * a normal STOP ticket. Both physical outputs must already read closed. */
++static int flame_machine_observe_aborted_locked(void *ctx, u64 generation)
++{
++	struct flame_audio_owner *o = ctx;
++	struct flame_machine_binding *b = o ? o->binding_ref : NULL;
++	struct flame_machine_normal_gate *g;
++	struct flame_audio_provider_view v;
++	struct qcom_flame_vi_machine *m;
++	int ret;
++
++	if (!b || !b->lock || o->lock != b->lock || !generation)
++		return -ESTALE;
++	lockdep_assert_held(b->lock);
++	m = &b->machine;
++	if (o->machine != m || o->last_guard_epoch != generation ||
++	    !b->normal_providers || b->gate_ops != &flame_normal_gate_ops ||
++	    !b->gate_held || !b->gate_bound || b->owner != o ||
++	    !b->card_registered || b->card != o->card || !b->dapm_gate ||
++	    !b->top || !b->bottom || m->guard_generation > generation ||
++	    m->epoch_bound || m->close_error || m->normal_retire_pending ||
++	    (m->normal_retire_complete && m->normal_retire_generation == generation))
++		return -ESTALE;
++	ret = flame_audio_provider_pair_view_locked(b->pair, &v);
++	if (ret)
++		return ret;
++	g = b->gate_ctx;
++	ret = flame_normal_gate_identity(g, &v);
++	if (ret)
++		return ret;
++	if (!g->bound || g->card != b->card || g->top != b->top || g->bottom != b->bottom)
++		return -ESTALE;
++	ret = cs35l36_flame_output_preflight(b->card, b->top, b->bottom);
++	if (ret)
++		return ret;
++	return cs35l36_flame_dapm_gate_observe_closed_locked(b->dapm_gate);
++}
++
+ static int flame_machine_observe_muted_locked(void *ctx, u64 generation)
+ {
+ 	struct flame_audio_owner *o = ctx;
+@@ -807,6 +846,7 @@
+ 	b->machine.lock = b->lock;
+ 	b->machine.owner = owner;
+ 	b->machine.close_output_locked = flame_machine_close_locked;
++	b->machine.observe_aborted_locked = flame_machine_observe_aborted_locked;
+ 	b->machine.confirm_muted_locked = flame_machine_confirm_muted_locked;
+ 	b->machine.observe_muted_locked = flame_machine_observe_muted_locked;
+ 	ret = flame_machine_add_hostless(b);
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -1579,8 +1579,6 @@
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
+-	if (!s->guard.live && !s->clean_standby)
+-		flame_owner_pre_unmute_recover_locked(o, s, card);
+ 	ret = flame_owner_playback_epoch_locked(o, s, card);
+ 	if (ret)
+ 		goto out;
+@@ -1655,8 +1653,6 @@
+ 		ret = -EINVAL;
+ 		goto out;
+ 	}
+-	if (!s->guard.live && !s->clean_standby)
+-		flame_owner_pre_unmute_recover_locked(o, s, card);
+ 	ret = flame_owner_playback_epoch_locked(o, s, card);
+ 	if (ret)
+ 		goto out;
+@@ -1927,8 +1923,17 @@
+ 	if (s->guard.live)
+ 		return !s->clean_standby ?
+ 			flame_cirrus_guard_check(&s->guard, s->guard_generation) : -ESTALE;
+-	if (!s->clean_standby)
+-		return -ESTALE;
++	if (!s->clean_standby) {
++		ret = flame_owner_pre_unmute_recover_locked(o, s, card);
++		if (ret)
++			dev_warn_ratelimited(card->dev,
++				"Flame normal setup recovery ret=%d gen=%llu machine=%llu fe=%llu retired=%d active=%d bound=%d fault=%d attempted=%d/%d cirrus=%d\n",
++				ret, s->guard_generation, o->machine->guard_generation,
++				s->media_guard_generation, s->media_retired, !!s->media_runtime,
++				o->machine->epoch_bound, o->machine->close_error,
++				s->afe.slot[0].attempted, s->afe.slot[1].attempted, s->cirrus_attempted);
++		return ret;
++	}
+ 	/* The previous PCM close callback may have returned before ASoC
+ 	 * decrements its active component count. No new format until both
+ 	 * software lifetime AND actual remote terminal proof are quiet.
+@@ -2011,7 +2016,7 @@
+ 	    m->lock != o->lock || m->epoch_bound || m->close_error ||
+ 	    m->tx_open || m->normal_rx_open || m->normal_rx_substream ||
+ 	    m->muted_rx_cookie || m->muted_rx_start_attempted ||
+-	    !m->confirm_muted_locked)
++	    !m->observe_aborted_locked || s->cirrus_attempted || o->gate_runtime)
+ 		return -EBUSY;
+ 	ret = flame_fixed_global_ticket(&s->global, o, s->session_epoch,
+ 					 view.core, view.afe, &ticket);
+@@ -2028,7 +2033,12 @@
+ 	}
+ 	if (s->guard_generation == U64_MAX || o->last_dsp_epoch == U64_MAX)
+ 		return -EOVERFLOW;
+-	ret = m->confirm_muted_locked(o, s->guard_generation);
++	if (m->guard_generation == s->guard_generation &&
++	    (m->guard != &s->guard || m->afe_lease != &s->afe ||
++	     m->global_lease != &s->global || m->service_epoch != s->session_epoch ||
++	     m->dsp_epoch != s->dsp_epoch || m->core != view.core || m->afe != view.afe))
++		return -ESTALE;
++	ret = m->observe_aborted_locked(o, s->guard_generation);
+ 	if (ret)
+ 		return ret;
+ 	for (i = 0; i < FLAME_CIRRUS_PORTS; i++) {
+@@ -2074,22 +2084,6 @@
+ 					  const struct flame_media_cal_desc *d,
+ 					  const struct flame_audio_cal_registration *reg)
+ {
+-	struct flame_audio_owner *o = ctx;
+-	struct flame_audio_owner_session *s = session;
+-	struct snd_soc_card *card;
+-
+-	if (o && s && d) {
+-		lockdep_assert_held(&o->endpoint.lock);
+-		card = READ_ONCE(o->card);
+-		if (card) {
+-			snd_soc_dpcm_mutex_lock(card);
+-			mutex_lock(o->lock);
+-			if (o->session == s && !s->guard.live && !s->clean_standby)
+-				flame_owner_pre_unmute_recover_locked(o, s, card);
+-			mutex_unlock(o->lock);
+-			snd_soc_dpcm_mutex_unlock(card);
+-		}
+-	}
+ 	return flame_owner_set_media(ctx, session, d, reg);
+ }
+ 

@@ -1,0 +1,7 @@
+# Flame R23 F16 RAM candidate for the installed F15 vendor
+
+Apply f16.patch on the integrated F15 kernel after rr.patch. Use the same Kbuild config and F15 loader, DTB and ramdisk. repack.py takes the F15 boot v2 container and checks both Android IDs, kernel content and unchanged DTB. No vendor or display edits. Low-brightness 60 Hz flicker policy remains intact.
+
+F15 phone evidence showed normal native CORE V3 ready, stage 7, persist ready and one read-only bind visible in the HAL namespace. Repeated owner-set ESTALE affected types 9/11/12/13/15/16/23. A separate unsupported 56-byte ioctl remains rejected. The first failed setup predates the available ring buffer. ESTALE alone cannot identify the branch.
+
+An aborted setup is not a completed normal STOP. The old recovery required a callback admitting only a bound epoch or completed retirement, even when neither existed. It also discarded the recovery error before returning ESTALE. F16 calls recovery once inside the existing locked playback epoch decision, propagates the actual error and uses an independent closed-state observer for unsent setup. Never create a STOP record, rearm a claimed FE, replay a Cirrus attempt, accept a busy group or suppress hardware faults. Fresh per-generation calibration is mandatory. Standby handling is unchanged. Run test-recovery.py with the patched ACK directory. Its mocks do not test physical speakers. Phone acceptance pending.
