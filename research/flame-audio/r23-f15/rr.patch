@@ -1,0 +1,337 @@
+--- a/include/drm/msm_dsi.h
++++ b/include/drm/msm_dsi.h
+@@ -11,4 +11,5 @@
+  */
+ unsigned int msm_dsi_host_commit_vrefresh(struct mipi_dsi_host *host);
+ 
++void msm_dsi_host_flame_set_vrefresh(struct mipi_dsi_host *host, unsigned int hz);
+ #endif
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -166,6 +166,7 @@
+ 	struct regmap *sfpb;
+ 
+ 	struct drm_display_mode *mode;
++	bool flame_cmd;
+ 	unsigned int commit_vrefresh;
+ 	struct drm_dsc_config *dsc;
+ 
+@@ -645,13 +646,37 @@
+ 	return pclk_rate;
+ }
+ 
++/* Keep the command transfer link at the known 90 Hz budget even
++ * after a cold 60 Hz prepare. The panel TE selects the actual cadence. */
++static unsigned long flame_link_pclk(struct msm_dsi_host *h,
++		const struct drm_display_mode *mode, bool bonded)
++{
++	struct drm_display_mode fast;
++
++	if (h->flame_cmd && !bonded && mode->clock == 159235 &&
++	    mode->htotal == 1140 && mode->vtotal == 2328) {
++		fast = *mode;
++		fast.clock = 238852;
++		return dsi_get_pclk_rate(&fast, h->dsc, false);
++	}
++	return dsi_get_pclk_rate(mode, h->dsc, bonded);
++}
++
++static const struct mipi_dsi_host_ops dsi_host_ops;
++void msm_dsi_host_flame_set_vrefresh(struct mipi_dsi_host *host, unsigned int hz)
++{
++	if (host && host->ops == &dsi_host_ops)
++		WRITE_ONCE(to_msm_dsi_host(host)->commit_vrefresh, hz);
++}
++EXPORT_SYMBOL_GPL(msm_dsi_host_flame_set_vrefresh);
++
+ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_dsi,
+ 				    const struct drm_display_mode *mode)
+ {
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 	u8 lanes = msm_host->lanes;
+ 	u32 bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
+-	unsigned long pclk_rate = dsi_get_pclk_rate(mode, msm_host->dsc, is_bonded_dsi);
++	unsigned long pclk_rate = flame_link_pclk(msm_host, mode, is_bonded_dsi);
+ 	unsigned long pclk_bpp;
+ 
+ 	if (lanes == 0) {
+@@ -670,7 +695,7 @@
+ 
+ static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
+ {
+-	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode, msm_host->dsc, is_bonded_dsi);
++	msm_host->pixel_clk_rate = flame_link_pclk(msm_host, msm_host->mode, is_bonded_dsi);
+ 	msm_host->byte_clk_rate = dsi_byte_clk_get_rate(&msm_host->base, is_bonded_dsi,
+ 							msm_host->mode);
+ 
+@@ -1714,6 +1739,8 @@
+ 	if (dsi->lanes > msm_host->num_data_lanes)
+ 		return -EINVAL;
+ 
++	msm_host->flame_cmd = of_device_is_compatible(dsi->dev.of_node,
++			"lg,nt37280-lh568wf3-ed01") && !(dsi->mode_flags & MIPI_DSI_MODE_VIDEO);
+ 	msm_host->channel = dsi->channel;
+ 	msm_host->lanes = dsi->lanes;
+ 	msm_host->format = dsi->format;
+--- a/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c
++++ b/drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c
+@@ -177,6 +177,52 @@
+ 	msleep(ms);
+ }
+ 
++static int nt37280_apply_refresh_dcs(struct nt37280_lh568wf3_ed01 *ctx, bool is_60hz)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x2c);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
++	if (is_60hz) {
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb4,
++					     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++					     0x00, 0x00, 0x00, 0x01, 0x56, 0x02, 0xb2,
++					     0x03, 0x36);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5,
++					     0x03, 0x5a, 0x03, 0x5a, 0x03, 0x5a);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb8,
++					     0x03, 0x5e, 0x03, 0x5e, 0x03, 0x5e, 0x03,
++					     0x5e, 0x03, 0x5e, 0x02, 0x08, 0x00, 0xac,
++					     0x00, 0x28);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9,
++					     0x00, 0x04, 0x00, 0x04, 0x00, 0x04);
++	} else {
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb4,
++					     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++					     0x00, 0x00, 0x00, 0x00, 0xe6, 0x01, 0xce,
++					     0x02, 0x26);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5,
++					     0x02, 0x3a, 0x02, 0x3a, 0x02, 0x3a);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb8,
++					     0x02, 0x40, 0x02, 0x40, 0x02, 0x40, 0x02,
++					     0x40, 0x02, 0x40, 0x01, 0x5a, 0x00, 0x72,
++					     0x00, 0x1a);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9,
++					     0x00, 0x06, 0x00, 0x06, 0x00, 0x06);
++	}
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x10);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
++	if (is_60hz) {
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbb, 0x10);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_GAMMA_CURVE, 0x01);
++	} else {
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbb, 0x90);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_GAMMA_CURVE, 0x02);
++	}
++
++	return dsi_ctx.accum_err;
++}
++
+ static int nt37280_lp_apply(struct drm_panel *panel, unsigned int request)
+ {
+ 	struct nt37280_lh568wf3_ed01 *ctx = to_nt37280_lh568wf3_ed01(panel);
+@@ -190,6 +236,34 @@
+ 	};
+ 	enum flame_nt37280_phase old;
+ 	int ret;
++
++	/* Private bridge operation. No display off, sleep, reset or BL toggle. */
++	if (request == 60 || request == 90) {
++		mutex_lock(&ctx->io_lock);
++		ret = -EIO;
++		if (!ctx->io_ready || ctx->lp.phase != FLAME_NT37280_NORMAL ||
++		    (ctx->initialized_hz != 60 && ctx->initialized_hz != 90))
++			goto rr_done;
++		ret = 0;
++		if (ctx->initialized_hz == request)
++			goto rr_done;
++		ret = nt37280_apply_refresh_dcs(ctx, request == 60);
++		if (ret) {
++			/* A partial sequence may have left a private page selected. */
++			if (nt37280_apply_refresh_dcs(ctx, ctx->initialized_hz == 60)) {
++				ctx->initialized_hz = 0;
++				ctx->lp.phase = FLAME_NT37280_UNCERTAIN;
++				ctx->brightness_valid = false;
++			}
++			goto rr_done;
++		}
++		ctx->initialized_hz = request;
++		msm_dsi_host_flame_set_vrefresh(ctx->dsi->host, request);
++		dev_info_ratelimited(&ctx->dsi->dev, "[FLAME-RR] DCS applied %u Hz\n", request);
++rr_done:
++		mutex_unlock(&ctx->io_lock);
++		return ret;
++	}
+ 
+ 	if (request > DRM_FLAME_LP1_HIGH)
+ 		return -EINVAL;
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+@@ -333,7 +333,8 @@
+ 	dpu_core_irq_unregister_callback(phys_enc->dpu_kms, phys_enc->irq[INTR_IDX_PINGPONG]);
+ }
+ 
+-static void dpu_encoder_phys_cmd_tearcheck_config(
++void dpu_encoder_phys_cmd_tearcheck_config(struct dpu_encoder_phys *phys_enc);
++void dpu_encoder_phys_cmd_tearcheck_config(
+ 		struct dpu_encoder_phys *phys_enc)
+ {
+ 	struct dpu_encoder_phys_cmd *cmd_enc =
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -2941,3 +2941,27 @@
+ 
+ 	init_waitqueue_head(&phys_enc->pending_kickoff_wq);
+ }
++
++void dpu_encoder_phys_cmd_tearcheck_config(struct dpu_encoder_phys *phys_enc);
++bool dpu_flame_rr(struct drm_encoder *enc, const struct drm_display_mode *mode);
++bool dpu_flame_rr(struct drm_encoder *enc, const struct drm_display_mode *mode)
++{
++	struct dpu_encoder_virt *d;
++	struct dpu_encoder_phys *p;
++
++	if (!enc || enc->funcs != &dpu_encoder_funcs)
++		return false;
++	d = to_dpu_encoder_virt(enc);
++	if (d->disp_info.intf_type != INTF_DSI || d->num_phys_encs != 1)
++		return false;
++	p = d->phys_encs[0];
++	if (!p || p->intf_mode != INTF_MODE_CMD)
++		return false;
++	if (mode) {
++		drm_mode_copy(&p->cached_mode, mode);
++		dpu_encoder_phys_cmd_tearcheck_config(p);
++		if (enc->crtc && enc->crtc->state && d->hw_pp[0])
++			_dpu_encoder_update_vsync_source(d, &d->disp_info);
++	}
++	return true;
++}
+--- a/include/drm/drm_bridge_connector.h
++++ b/include/drm/drm_bridge_connector.h
+@@ -14,6 +14,10 @@
+ struct drm_connector *drm_bridge_connector_init(struct drm_device *drm,
+ 						struct drm_encoder *encoder);
+ 
++struct drm_connector_state;
++struct drm_bridge *drm_flame_rr_bridge(struct drm_connector_state *old,
++				       struct drm_connector_state *new);
++
+ void drm_bridge_connector_flame_lp_commit(struct drm_atomic_state *state);
+ 
+ #endif /* __DRM_BRIDGE_CONNECTOR_H__ */
+--- a/drivers/gpu/drm/display/drm_bridge_connector.c
++++ b/drivers/gpu/drm/display/drm_bridge_connector.c
+@@ -397,6 +397,21 @@
+ 	       m->vdisplay == 2280 && m->vsync_start == 2296 && m->vsync_end == 2300 &&
+ 	       m->vtotal == 2328 && drm_mode_vrefresh(m) == 60;
+ }
++
++struct drm_bridge *drm_flame_rr_bridge(struct drm_connector_state *old,
++				       struct drm_connector_state *new)
++{
++	struct drm_bridge_connector *bc;
++
++	if (new->connector->funcs != &drm_bridge_connector_funcs ||
++	    !old->crtc || old->crtc != new->crtc ||
++	    !drm_flame_lp_normal_only(to_bridge_connector_state(old)->flame_lp,
++				      to_bridge_connector_state(new)->flame_lp))
++		return NULL;
++	bc = to_drm_bridge_connector(new->connector);
++	return bc->flame_lp_request ? bc->flame_lp_bridge : NULL;
++}
++EXPORT_SYMBOL_GPL(drm_flame_rr_bridge);
+ 
+ static int flame_lp_atomic_check(struct drm_connector *conn, struct drm_atomic_state *state)
+ {
+--- a/drivers/gpu/drm/msm/msm_atomic.c
++++ b/drivers/gpu/drm/msm/msm_atomic.c
+@@ -4,6 +4,7 @@
+  * Author: Rob Clark <robdclark@gmail.com>
+  */
+ 
++#include <drm/drm_bridge.h>
+ #include <drm/drm_atomic_uapi.h>
+ #include <drm/drm_bridge_connector.h>
+ #include <drm/drm_vblank.h>
+@@ -182,6 +183,62 @@
+ 	return mask;
+ }
+ 
++#if IS_ENABLED(CONFIG_DRM_MSM_DPU) && IS_ENABLED(CONFIG_DRM_PANEL_LG_NT37280_FLAME_AOD)
++bool dpu_flame_rr(struct drm_encoder *enc, const struct drm_display_mode *mode);
++static void flame_rr(struct drm_atomic_state *state, bool commit)
++{
++	struct drm_connector_state *old, *new;
++	struct drm_connector *conn;
++	int i;
++
++	for_each_oldnew_connector_in_state(state, conn, old, new, i) {
++		struct drm_bridge *bridge = drm_flame_rr_bridge(old, new);
++		struct drm_crtc_state *a, *b;
++		const struct drm_display_mode *m;
++		unsigned int hz;
++		int ret;
++
++		if (!bridge || old->best_encoder != new->best_encoder ||
++		    !dpu_flame_rr(new->best_encoder, NULL))
++			continue;
++		a = drm_atomic_get_old_crtc_state(state, new->crtc);
++		b = drm_atomic_get_new_crtc_state(state, new->crtc);
++		if (!a || !b || !a->active || !b->active || b->active_changed ||
++		    b->connectors_changed || !!a->ctm != !!b->ctm ||
++		    a->encoder_mask != b->encoder_mask || hweight32(b->encoder_mask) != 1 ||
++		    !a->enable || !b->enable)
++			continue;
++		m = &b->mode;
++		if (!drm_mode_equal_no_clocks(&a->mode, m) ||
++		    !drm_mode_equal_no_clocks(&a->adjusted_mode, &b->adjusted_mode) ||
++		    m->flags || m->hdisplay != 1080 || m->hsync_start != 1116 ||
++		    m->hsync_end != 1124 || m->htotal != 1140 || m->vdisplay != 2280 ||
++		    m->vsync_start != 2296 || m->vsync_end != 2300 || m->vtotal != 2328 ||
++		    !((a->mode.clock == 159235 && m->clock == 238852) ||
++		      (a->mode.clock == 238852 && m->clock == 159235)))
++			continue;
++		hz = drm_mode_vrefresh(m);
++		if (drm_mode_vrefresh(&b->adjusted_mode) != hz)
++			continue;
++		if (!commit) {
++			b->mode_changed = false;
++			continue;
++		}
++		if (drm_atomic_crtc_needs_modeset(b))
++			continue;
++		ret = drm_panel_bridge_apply_flame_lp(bridge, hz);
++		if (ret) {
++			drm_err(state->dev, "[FLAME-RR] DCS %u failed %d, TE unchanged\n", hz, ret);
++			continue;
++		}
++		dpu_flame_rr(new->best_encoder, &b->adjusted_mode);
++		drm_calc_timestamping_constants(new->crtc, &b->adjusted_mode);
++	}
++}
++#else
++static void flame_rr(struct drm_atomic_state *state, bool commit) {}
++#endif
++
+ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_state *state)
+ {
+ 	struct msm_drm_private *priv = dev->dev_private;
+@@ -208,7 +265,10 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	return drm_atomic_helper_check(dev, state);
++	ret = drm_atomic_helper_check(dev, state);
++	if (!ret)
++		flame_rr(state, false);
++	return ret;
+ }
+ 
+ void msm_atomic_commit_tail(struct drm_atomic_state *state)
+@@ -314,6 +374,7 @@
+ 	vblank_put(kms, crtc_mask);
+ 
+ 	lock_crtcs(kms, crtc_mask);
++	flame_rr(state, true);
+ 	drm_bridge_connector_flame_lp_commit(state);
+ 	kms->funcs->complete_commit(kms, crtc_mask);
+ 	unlock_crtcs(kms, crtc_mask);

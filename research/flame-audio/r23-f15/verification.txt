@@ -1,0 +1,40 @@
+  OBJCOPY arch/arm64/boot/Image
+.BTF 8890263 5903471
+.BTF_ids 4616 2690
+ffffffc080bf1d34 00000000000000b8 T dpu_flame_rr
+ffffffc08126055c 0000000000000230 t flame_native_claim
+ffffffc080b9d4bc 00000000000002bc t flame_rr
+ffffffc0830e0240 0000000000001280 D init_task
+ffffffc080c271e8 0000000000000028 T msm_dsi_host_flame_set_vrefresh
+ffffffc080c36228 0000000000000194 t nt37280_apply_refresh_dcs
+[    0.000000][    T0] Linux version 6.18.39-4k-g3dd93d5f1d92-dirty (flame@audio) (Debian clang version 19.1.7 (3+b1), Debian LLD 19.1.7) #13 SMP PREEMPT Wed Dec 30 18:47:33 CST 2026
+PASS: fixture PID1, two SuperSpeed disk attachments and two disconnects
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+vendor: 3271/3328 files (1.2% non-contiguous), 223010/229789 blocks
+PASS 60/90 both directions, redundant requests, LP/off, 20 DCS failures, 2 failed restores
+ZIP bytes and SHA256
+PASS 413384039 502b0680e61690466b4133bb6718a933a1d9f051e412f55eae337912d02b8cb4
+a2ae817b549690da0775000a66551b6630b1ac069bd4074db7e7af955fd9a2d2  01-Flash-F15.cmd
+071e2e0285e51e81236134bb7a5bef79be13fd61671854876dff3e4e373b43a1  02-Boot-F15.cmd
+4de42646cf53eda9937d6dd0384d88d52a30164251c0c400b05791ab53dc9722  03-Check.cmd
+ea1c68d5c7e4ec4e7d34fa13bef04a0f2d417f0d486df58751e2610863ba4d50  Check.ps1
+8b23a784f8c286f729c23259c775b5bdc5d9c46e00e69e1e303dd7af99a8a90c  Flash.ps1
+66b77209b973094dfe76aed50236012ff5a514142f966ee195fcf5da00a70312  README.zh-CN.txt
+d73fe0119974329fb4a7daf215facfdf490eee6361bf5849e8c07280f63dd843  Restore-F10.cmd
+0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc  kit/1-loader.img
+84f39751e37db2e0b221924c356197a3d2ab5c2669cd7cc23b747bbc97bf4e53  kit/2-ram.img
+9530dda0028c2db0dd1f83b9a28e87163715c344fb3825c4604a649ae30e77e7  kit/Probe.ps1
+d8aa4090c0f2c68b36dd1ba29b9469edff19831cfcd71a2a23cda1c634d8e465  kit/SHA256SUMS
+a592ec9f59cf13412f067faaa1d200abd5b2f0312812b7ba4ed280e54d26c66d  vendor_Flame_R23-F15.img
+d15da3593497ce256701b2a757a79f997d28f329158ac25f5331c3c52e1d407c  repo/phone-out/.config
+5d9cdb3ff90f8df98103ff59dda931c89ab7aa32b31eadda8a61e12ee3a181df  repo/phone-out/arch/arm64/boot/Image
+9b76c97d9e04fd2d779a277366f46f7ac03cef50af27bba8d1abd81923df637b  a15/f15.dtb
+aeec4f40210b67ffabe9e20b539b7c8689ab40534bd965e3a2ff47332c287474  a15/audio
+2e35651acf12deec27d1896e51b64bf782acc1689ede75185833a5aa5ad7c775  a15/f9
+4e0434acf243fa27f07332db6774c76efa3df85591b6009b98df6221c5580e6d  a15/f10
+8d0df996d323d94fe2d37dcdacd19ae04b3ce6bcaeb52a8ccdedb44d6975533c  a15/f11

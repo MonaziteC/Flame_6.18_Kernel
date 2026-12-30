@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* Append after the integrated flame DTS. Never enable external VBUS here. */
+#if FLAME_PROFILE < 1 || FLAME_PROFILE > 3
+#error Invalid USB profile
+#endif
+&usb_1 {
+	/delete-property/ qcom,select-utmi-as-pipe-clk;
+#if FLAME_PROFILE >= 2
+	/* In DRD, TCPM owns attach and data role, not the fixed UDC worker. */
+	/delete-property/ google,flame-vbus-status;
+#endif
+};
+
+&usb_1_dwc3 {
+	phys = <&usb_1_hsphy>, <&usb_1_qmpphy QMP_USB43DP_USB3_PHY>;
+	phy-names = "usb2-phy", "usb3-phy";
+	maximum-speed = "super-speed-plus";
+#if FLAME_PROFILE == 1
+	dr_mode = "peripheral";
+	/delete-property/ usb-role-switch;
+	/delete-property/ role-switch-default-mode;
+#else
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+#endif
+};
+
+&usb_1_qmpphy {
+	status = "okay";
+	orientation-switch;
+	mode-switch;
+	vdda-phy-supply = <&vreg_l3c_1p2>;
+	vdda-pll-supply = <&vreg_l5a_0p88>;
+};
+
+&usb_1_qmpphy_out {
+	remote-endpoint = <&flame_ss_conn>;
+};
+
+&usb_1_dwc3_hs {
+#if FLAME_PROFILE == 1
+	/delete-property/ remote-endpoint;
+#else
+	remote-endpoint = <&flame_hs_conn>;
+#endif
+};
+
+&pm8150b_typec {
+	connector {
+		power-role = "sink";
+        /* Fixed UFP. Do not advertise host capability or an incomplete identity. */
+        /delete-property/ sink-vdos;
+        /delete-property/ sink-vdos-v1;
+		/delete-property/ source-pdos;
+		/delete-property/ try-power-role;
+#if FLAME_PROFILE == 1
+		data-role = "device";
+		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
+			     PDO_FIXED(9000, 2200, 0)>;
+#else
+		data-role = "dual";
+		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM |
+				       PDO_FIXED_DATA_SWAP)
+			     PDO_FIXED(9000, 2200, 0)>;
+#endif
+		/delete-node/ ports;
+		/delete-node/ altmodes;
+	};
+};
+
+&pm8150b_typec {
+	connector {
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+#if FLAME_PROFILE >= 2
+			port@0 {
+				reg = <0>;
+				flame_hs_conn: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs>;
+				};
+			};
+#endif
+			port@1 {
+				reg = <1>;
+				flame_ss_conn: endpoint {
+					remote-endpoint = <&usb_1_qmpphy_out>;
+				};
+			};
+		};
+#if FLAME_PROFILE == 3
+		altmodes {
+			displayport {
+				svid = /bits/ 16 <0xff01>;
+				/* DFP_D, DP signalling, receptacle, assignment D only.
+				 * Keep one SuperSpeed TX/RX pair. No four-lane mode.
+				 */
+				vdo = <0x0846>;
+			};
+		};
+#endif
+	};
+};
+
+#if FLAME_PROFILE == 3
+&mdss_dp { status = "okay"; };
+&mdss_dp_out { data-lanes = <0 1>; };
+#else
+&mdss_dp { status = "disabled"; };
+#endif

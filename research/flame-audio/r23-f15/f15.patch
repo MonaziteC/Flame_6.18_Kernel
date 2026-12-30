@@ -1,0 +1,132 @@
+--- a/sound/soc/codecs/cs35l36.c
++++ b/sound/soc/codecs/cs35l36.c
+@@ -43,11 +43,13 @@
+  * get written to the device to mark those.
+  */
+ #define CS35L36_VALID_PDATA 0x80000000
+-/* ALSA SX control min is 0x4d0, and 608 steps is the -26 dB ceiling. */
++/* Flame F13 limits. The muted preparation and hardware checks use the same fields. */
+ #define FLAME_SAFE_GAIN_MASK (0x1fU << 5)
+ #define FLAME_OEM_PCM_GAIN (17U << 5) /* OEM raw field, not dB */
+-#define CS35L36_SAFE_PCM_REG (0x4d0 + 608)
+-#define CS35L36_SAFE_BST_VCTL ((((4500 - 2550) / 100) + 1) << 1)
++#define CS35L36_SAFE_PCM_REG 0x000
++#define CS35L36_SAFE_BST_VCTL ((((10000 - 2550) / 100) + 1) << 1)
++
++#define CS35L36_SAFE_BST_IPK ((3700 - 1600) / 50)
+ 
+ static const char * const cs35l36_supplies[] = {
+ 	"VA",
+@@ -1516,7 +1518,7 @@
+ 				  "cirrus,safe-volume-clamp")) {
+ 		/* Reject unsafe or missing board data rather than starting an amp. */
+ 		if (cs35l36->pdata.bst_vctl != CS35L36_SAFE_BST_VCTL ||
+-		    cs35l36->pdata.bst_ipk != CS35L36_VALID_PDATA ||
++		    cs35l36->pdata.bst_ipk != (CS35L36_VALID_PDATA | CS35L36_SAFE_BST_IPK) ||
+ 		    cs35l36->pdata.temp_warn_thld != (1 | CS35L36_VALID_PDATA))
+ 			return dev_err_probe(component->dev, -EINVAL,
+ 					     "Invalid speaker safety limits\n");
+@@ -1525,7 +1527,7 @@
+ 		if (ret < 0)
+ 			return ret;
+ 		ret = regmap_update_bits(cs35l36->regmap, CS35L36_BSTCVRT_PEAK_CUR,
+-					 CS35L36_BST_IPK_MASK, 0);
++					 CS35L36_BST_IPK_MASK, CS35L36_SAFE_BST_IPK);
+ 		if (ret < 0)
+ 			return ret;
+ 		ret = regmap_update_bits(cs35l36->regmap, CS35L36_DTEMP_WARN_THLD,
+@@ -1961,7 +1963,7 @@
+ 						 CS35L35_BSTCVRT_CTL_MASK, CS35L36_SAFE_BST_VCTL);
+ 	if (!ret)
+ 		ret = cs35l36_flame_expect_locked(cs35l36, CS35L36_BSTCVRT_PEAK_CUR,
+-						 CS35L36_BST_IPK_MASK, 0);
++						 CS35L36_BST_IPK_MASK, CS35L36_SAFE_BST_IPK);
+ 	if (!ret)
+ 		ret = cs35l36_flame_expect_locked(cs35l36, CS35L36_DTEMP_WARN_THLD,
+ 						 CS35L36_TEMP_THLD_MASK, 1);
+--- a/drivers/usb/dwc3/dwc3-qcom-legacy.c
++++ b/drivers/usb/dwc3/dwc3-qcom-legacy.c
+@@ -343,7 +343,8 @@
+ 	if (!of_machine_is_compatible("google,floral-sm8150") ||
+ 	    !of_device_is_compatible(qcom->dev->of_node, "qcom,sm8150-dwc3") ||
+ 	    qcom->mode != USB_DR_MODE_PERIPHERAL ||
+-	    (speed != USB_SPEED_HIGH && speed != USB_SPEED_SUPER) ||
++	    (speed != USB_SPEED_HIGH && speed != USB_SPEED_SUPER &&
++	     speed != USB_SPEED_SUPER_PLUS) ||
+ 	    of_property_present(qcom->dwc3->dev.of_node, "usb-role-switch") ||
+ 	    of_property_present(qcom->dev->of_node, "extcon") ||
+ 	    !np || !of_device_is_available(np) ||
+@@ -353,7 +354,7 @@
+ 		return;
+ 	}
+ 	of_node_put(np);
+-	qcom->flame_vbus_ss = speed == USB_SPEED_SUPER;
++	qcom->flame_vbus_ss = speed == USB_SPEED_SUPER || speed == USB_SPEED_SUPER_PLUS;
+ 	INIT_DEFERRABLE_WORK(&qcom->flame_vbus_work, dwc3_qcom_flame_vbus_work);
+ 	qcom->flame_vbus_nb.notifier_call = dwc3_qcom_flame_vbus_notify;
+ 	ret = power_supply_reg_notifier(&qcom->flame_vbus_nb);
+--- a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
++++ b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+@@ -1690,7 +1690,7 @@
+ 
+ /*
+  * v28: Wireless Charging (IDT P9221 on i2c0@0x61) & Stereo Audio
+- *      (QDSP6 ADSP + Dual Cirrus CS35L36 on i2c15@0x40/0x41 with 4.5V/1600mA safety clamp)
++ *      (QDSP6 ADSP + Dual Cirrus CS35L36 on i2c15@0x40/0x41 with F13 safety clamp)
+  */
+ 
+ &tlmm {
+@@ -1791,8 +1791,8 @@
+ 		pinctrl-0 = <&cs35l36_reset_bottom &cs35l36_irq_bottom>;
+ 		cirrus,boost-ind-nanohenry = <1000>;
+ 		cirrus,boost-ctl-select = <0x01>;
+-		cirrus,boost-ctl-millivolt = <4500>;
+-		cirrus,boost-peak-milliamp = <1600>;
++		cirrus,boost-ctl-millivolt = <10000>;
++		cirrus,boost-peak-milliamp = <3700>;
+ 		cirrus,temp-warn-threshold = <0x01>;
+ 		cirrus,multi-amp-mode;
+ 		cirrus,safe-volume-clamp;
+@@ -1812,8 +1812,8 @@
+ 		pinctrl-0 = <&cs35l36_reset_top &cs35l36_irq_top>;
+ 		cirrus,boost-ind-nanohenry = <1000>;
+ 		cirrus,boost-ctl-select = <0x01>;
+-		cirrus,boost-ctl-millivolt = <4500>;
+-		cirrus,boost-peak-milliamp = <1600>;
++		cirrus,boost-ctl-millivolt = <10000>;
++		cirrus,boost-peak-milliamp = <3700>;
+ 		cirrus,temp-warn-threshold = <0x01>;
+ 		cirrus,multi-amp-mode;
+ 		cirrus,safe-volume-clamp;
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -50,8 +50,8 @@
+  * booting. A real remote mapped experiment is not a boot prerequisite.
+  * A timeout or boot command line cannot arm this path. Ordinary admission
+  * instead comes from the authenticated native HAL in its own mount namespace
+- * after the original read-only source is online and the same postboot floor
+- * elapsed. The manual arm remains a control comparison only. Neither form
++ * after the original read-only source is online and the provider is ready.
++ * The manual arm remains a control comparison only. Neither form
+  * grants calibration, ACK, owner or playback proof.
+  */
+ enum flame_normal_init_state {
+@@ -73,7 +73,9 @@
+ 		return -EPERM;
+ 	if (!val || !sysfs_streq(val, "arm"))
+ 		return -EINVAL;
+-	/* R23-F14d: boot floor removed; persist/audio.cal + HAL cred + VI guards remain mandatory. */
++	/* Manual comparison remains delayed. Only the verified HAL path may start earlier. */
++	if (ktime_get_boottime_seconds() < 120)
++		return -EAGAIN;
+ 	if (atomic_cmpxchg(&flame_normal_init, FLAME_NORMAL_UNARMED,
+ 			   FLAME_NORMAL_ARMED) != FLAME_NORMAL_UNARMED)
+ 		return -EALREADY;
+@@ -2538,7 +2540,6 @@
+ 		return -EINVAL;
+ 	if (!commit)
+ 		u->value.integer.value[0] = 0;
+-	/* Preserve the original guarded postboot minimum in GET and PUT. */
+ 	/* R23-F14d: boot floor removed; persist/audio.cal + HAL cred + VI guards remain mandatory. */
+ 	if (atomic_read(&flame_normal_init) != FLAME_NORMAL_UNARMED)
+ 		return -EALREADY;
