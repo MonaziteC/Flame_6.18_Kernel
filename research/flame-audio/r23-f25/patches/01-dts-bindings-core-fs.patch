@@ -1,0 +1,4690 @@
+diff --git a/Documentation/devicetree/bindings/i2c/qcom,i2c-cci.yaml b/Documentation/devicetree/bindings/i2c/qcom,i2c-cci.yaml
+--- a/Documentation/devicetree/bindings/i2c/qcom,i2c-cci.yaml
++++ b/Documentation/devicetree/bindings/i2c/qcom,i2c-cci.yaml
+@@ -32,6 +32,7 @@
+               - qcom,sdm670-cci
+               - qcom,sdm845-cci
+               - qcom,sm6350-cci
++              - qcom,sm8150-cci
+               - qcom,sm8250-cci
+               - qcom,sm8450-cci
+               - qcom,sm8550-cci
+@@ -204,6 +205,7 @@
+           contains:
+             enum:
+               - qcom,sc7280-cci
++              - qcom,sm8150-cci
+               - qcom,sm8250-cci
+               - qcom,sm8450-cci
+     then:
+diff --git a/Documentation/devicetree/bindings/media/qcom,sm8150-camss.yaml b/Documentation/devicetree/bindings/media/qcom,sm8150-camss.yaml
+--- /dev/null
++++ b/Documentation/devicetree/bindings/media/qcom,sm8150-camss.yaml
+@@ -0,0 +1,412 @@
++# SPDX-License-Identifier: (GPL-2.0 OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/media/qcom,sm8150-camss.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Qualcomm SM8150 Camera Subsystem (CAMSS)
++
++maintainers:
++  - Andrew Gigena <mail@andrewgigena.dev>
++
++description: |
++  The CAMSS IP is a CSI decoder and ISP present on Qualcomm platforms.
++
++properties:
++  compatible:
++    const: qcom,sm8150-camss
++
++  clocks:
++    minItems: 27
++    maxItems: 27
++
++  clock-names:
++    items:
++      - const: camnoc_axi
++      - const: cpas_ahb
++      - const: csiphy0
++      - const: csiphy0_timer
++      - const: csiphy1
++      - const: csiphy1_timer
++      - const: csiphy2
++      - const: csiphy2_timer
++      - const: csiphy3
++      - const: csiphy3_timer
++      - const: vfe0_axi
++      - const: vfe0
++      - const: vfe0_cphy_rx
++      - const: vfe0_csid
++      - const: vfe1_axi
++      - const: vfe1
++      - const: vfe1_cphy_rx
++      - const: vfe1_csid
++      - const: vfe_lite0
++      - const: vfe_lite0_cphy_rx
++      - const: vfe_lite0_csid
++      - const: vfe_lite1
++      - const: vfe_lite1_cphy_rx
++      - const: vfe_lite1_csid
++      - const: gcc_ahb
++      - const: gcc_axi_hf
++      - const: gcc_axi_sf
++
++  interrupts:
++    minItems: 12
++    maxItems: 12
++
++  interrupt-names:
++    items:
++      - const: csiphy0
++      - const: csiphy1
++      - const: csiphy2
++      - const: csiphy3
++      - const: vfe0
++      - const: csid0
++      - const: vfe1
++      - const: csid1
++      - const: vfe_lite0
++      - const: csid_lite0
++      - const: vfe_lite1
++      - const: csid_lite1
++
++  iommus:
++    maxItems: 8
++
++  interconnects:
++    maxItems: 4
++
++  interconnect-names:
++    items:
++      - const: cam_ahb
++      - const: cam_hf_0_mnoc
++      - const: cam_hf_1_mnoc
++      - const: cam_sf_0_mnoc
++
++  power-domains:
++    items:
++      - description: IFE0 GDSC - Image Front End, Global Distributed Switch Controller.
++      - description: IFE1 GDSC - Image Front End, Global Distributed Switch Controller.
++      - description: Titan Top GDSC - Titan ISP Block, Global Distributed Switch Controller.
++
++  power-domain-names:
++    items:
++      - const: ife0
++      - const: ife1
++      - const: top
++
++  ports:
++    $ref: /schemas/graph.yaml#/properties/ports
++
++    description:
++      CSI input ports.
++
++    properties:
++      port@0:
++        $ref: /schemas/graph.yaml#/$defs/port-base
++        unevaluatedProperties: false
++        description:
++          Input port for receiving CSI data from CSIPHY0.
++
++        properties:
++          endpoint:
++            $ref: video-interfaces.yaml#
++            unevaluatedProperties: false
++
++            properties:
++              data-lanes:
++                minItems: 1
++                maxItems: 4
++
++              bus-type:
++                enum:
++                  - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
++                  - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
++
++            required:
++              - data-lanes
++
++      port@1:
++        $ref: /schemas/graph.yaml#/$defs/port-base
++        unevaluatedProperties: false
++        description:
++          Input port for receiving CSI data from CSIPHY1.
++
++        properties:
++          endpoint:
++            $ref: video-interfaces.yaml#
++            unevaluatedProperties: false
++
++            properties:
++              data-lanes:
++                minItems: 1
++                maxItems: 4
++
++              bus-type:
++                enum:
++                  - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
++                  - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
++
++            required:
++              - data-lanes
++
++      port@2:
++        $ref: /schemas/graph.yaml#/$defs/port-base
++        unevaluatedProperties: false
++        description:
++          Input port for receiving CSI data from CSIPHY2.
++
++        properties:
++          endpoint:
++            $ref: video-interfaces.yaml#
++            unevaluatedProperties: false
++
++            properties:
++              data-lanes:
++                minItems: 1
++                maxItems: 4
++
++              bus-type:
++                enum:
++                  - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
++                  - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
++
++            required:
++              - data-lanes
++
++      port@3:
++        $ref: /schemas/graph.yaml#/$defs/port-base
++        unevaluatedProperties: false
++        description:
++          Input port for receiving CSI data from CSIPHY3.
++
++        properties:
++          endpoint:
++            $ref: video-interfaces.yaml#
++            unevaluatedProperties: false
++
++            properties:
++              data-lanes:
++                minItems: 1
++                maxItems: 4
++
++              bus-type:
++                enum:
++                  - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
++                  - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
++
++            required:
++              - data-lanes
++
++  reg:
++    minItems: 12
++    maxItems: 12
++
++  reg-names:
++    items:
++      - const: csiphy0
++      - const: csiphy1
++      - const: csiphy2
++      - const: csiphy3
++      - const: vfe0
++      - const: csid0
++      - const: vfe1
++      - const: csid1
++      - const: vfe_lite0
++      - const: csid_lite0
++      - const: vfe_lite1
++      - const: csid_lite1
++
++  vdda-phy-supply:
++    description:
++      0.88V supply to CSIPHY IP blocks.
++
++  vdda-pll-supply:
++    description:
++      1.2V supply to CSIPHY IP blocks.
++
++required:
++  - clock-names
++  - clocks
++  - compatible
++  - interconnects
++  - interconnect-names
++  - interrupts
++  - interrupt-names
++  - iommus
++  - power-domains
++  - power-domain-names
++  - reg
++  - reg-names
++  - vdda-phy-supply
++  - vdda-pll-supply
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/clock/qcom,gcc-sm8150.h>
++    #include <dt-bindings/clock/qcom,sm8150-camcc.h>
++    #include <dt-bindings/interconnect/qcom,sm8150.h>
++    #include <dt-bindings/power/qcom-rpmpd.h>
++
++    soc {
++        #address-cells = <2>;
++        #size-cells = <2>;
++
++        camss: camss@ac65000 {
++            compatible = "qcom,sm8150-camss";
++
++            reg = <0 0xac65000 0 0x1000>,
++              <0 0xac66000 0 0x1000>,
++              <0 0xac67000 0 0x1000>,
++              <0 0xac68000 0 0x1000>,
++              <0 0xacaf000 0 0x4000>,
++              <0 0xacb3000 0 0x1000>,
++              <0 0xacb6000 0 0x4000>,
++              <0 0xacba000 0 0x1000>,
++              <0 0xacc4000 0 0x4000>,
++              <0 0xacc8000 0 0x1000>,
++              <0 0xaccb000 0 0x4000>,
++              <0 0xaccf000 0 0x1000>;
++
++            reg-names = "csiphy0",
++              "csiphy1",
++              "csiphy2",
++              "csiphy3",
++              "vfe0",
++              "csid0",
++              "vfe1",
++              "csid1",
++              "vfe_lite0",
++              "csid_lite0",
++              "vfe_lite1",
++              "csid_lite1";
++
++            interrupts = <GIC_SPI 477 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 478 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 479 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 448 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 465 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 464 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 467 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 466 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 469 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 468 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 360 IRQ_TYPE_EDGE_RISING>,
++              <GIC_SPI 359 IRQ_TYPE_EDGE_RISING>;
++
++            interrupt-names = "csiphy0",
++              "csiphy1",
++              "csiphy2",
++              "csiphy3",
++              "vfe0",
++              "csid0",
++              "vfe1",
++              "csid1",
++              "vfe_lite0",
++              "csid_lite0",
++              "vfe_lite1",
++              "csid_lite1";
++
++            power-domains = <&camcc IFE_0_GDSC>,
++              <&camcc IFE_1_GDSC>,
++              <&camcc TITAN_TOP_GDSC>;
++
++            power-domain-names = "ife0",
++              "ife1",
++              "top";
++
++            clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
++              <&camcc CAM_CC_CPAS_AHB_CLK>,
++              <&camcc CAM_CC_CSIPHY0_CLK>,
++              <&camcc CAM_CC_CSI0PHYTIMER_CLK>,
++              <&camcc CAM_CC_CSIPHY1_CLK>,
++              <&camcc CAM_CC_CSI1PHYTIMER_CLK>,
++              <&camcc CAM_CC_CSIPHY2_CLK>,
++              <&camcc CAM_CC_CSI2PHYTIMER_CLK>,
++              <&camcc CAM_CC_CSIPHY3_CLK>,
++              <&camcc CAM_CC_CSI3PHYTIMER_CLK>,
++              <&camcc CAM_CC_IFE_0_AXI_CLK>,
++              <&camcc CAM_CC_IFE_0_CLK>,
++              <&camcc CAM_CC_IFE_0_CPHY_RX_CLK>,
++              <&camcc CAM_CC_IFE_0_CSID_CLK>,
++              <&camcc CAM_CC_IFE_1_AXI_CLK>,
++              <&camcc CAM_CC_IFE_1_CLK>,
++              <&camcc CAM_CC_IFE_1_CPHY_RX_CLK>,
++              <&camcc CAM_CC_IFE_1_CSID_CLK>,
++              <&camcc CAM_CC_IFE_LITE_0_CLK>,
++              <&camcc CAM_CC_IFE_LITE_0_CPHY_RX_CLK>,
++              <&camcc CAM_CC_IFE_LITE_0_CSID_CLK>,
++              <&camcc CAM_CC_IFE_LITE_1_CLK>,
++              <&camcc CAM_CC_IFE_LITE_1_CPHY_RX_CLK>,
++              <&camcc CAM_CC_IFE_LITE_1_CSID_CLK>,
++              <&gcc GCC_CAMERA_AHB_CLK>,
++              <&gcc GCC_CAMERA_HF_AXI_CLK>,
++              <&gcc GCC_CAMERA_SF_AXI_CLK>;
++
++            clock-names = "camnoc_axi",
++              "cpas_ahb",
++              "csiphy0",
++              "csiphy0_timer",
++              "csiphy1",
++              "csiphy1_timer",
++              "csiphy2",
++              "csiphy2_timer",
++              "csiphy3",
++              "csiphy3_timer",
++              "vfe0_axi",
++              "vfe0",
++              "vfe0_cphy_rx",
++              "vfe0_csid",
++              "vfe1_axi",
++              "vfe1",
++              "vfe1_cphy_rx",
++              "vfe1_csid",
++              "vfe_lite0",
++              "vfe_lite0_cphy_rx",
++              "vfe_lite0_csid",
++              "vfe_lite1",
++              "vfe_lite1_cphy_rx",
++              "vfe_lite1_csid",
++              "gcc_ahb",
++              "gcc_axi_hf",
++              "gcc_axi_sf";
++
++            iommus = <&apps_smmu 0x840 0x620>,
++              <&apps_smmu 0x860 0x620>,
++              <&apps_smmu 0xA40 0x620>,
++              <&apps_smmu 0xA60 0x620>,
++              <&apps_smmu 0xC40 0x620>,
++              <&apps_smmu 0xC60 0x620>,
++              <&apps_smmu 0xE40 0x620>,
++              <&apps_smmu 0xE60 0x620>;
++
++            interconnects = <&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_CAMERA_CFG 0>,
++                <&mmss_noc MASTER_CAMNOC_HF0 0 &mc_virt SLAVE_EBI_CH0 0>,
++                <&mmss_noc MASTER_CAMNOC_HF1 0 &mc_virt SLAVE_EBI_CH0 0>,
++                <&mmss_noc MASTER_CAMNOC_SF 0 &mc_virt SLAVE_EBI_CH0 0>;
++
++            interconnect-names = "cam_ahb",
++              "cam_hf_0_mnoc",
++              "cam_hf_1_mnoc",
++              "cam_sf_0_mnoc";
++
++            vdda-phy-supply = <&vreg_l5a_0p88>;
++            vdda-pll-supply = <&vreg_l3c_1p2>;
++
++            ports {
++                #address-cells = <1>;
++                #size-cells = <0>;
++
++                port@0 {
++                    reg = <0>;
++
++                    csiphy_ep0: endpoint {
++                        data-lanes = <0 1 2 3>;
++                        remote-endpoint = <&sensor_ep>;
++                    };
++                };
++            };
++        };
++    };
+diff --git a/Documentation/devicetree/bindings/regulator/maxim,max77826.yaml b/Documentation/devicetree/bindings/regulator/maxim,max77826.yaml
+--- a/Documentation/devicetree/bindings/regulator/maxim,max77826.yaml
++++ b/Documentation/devicetree/bindings/regulator/maxim,max77826.yaml
+@@ -19,6 +19,10 @@
+   reg:
+     maxItems: 1
+ 
++  enable-gpios:
++    maxItems: 1
++    description: Optional board GPIO that enables the PMIC.
++
+   regulators:
+     type: object
+     $ref: regulator.yaml#
+diff --git a/Documentation/devicetree/bindings/soc/qcom/qcom,apr.yaml b/Documentation/devicetree/bindings/soc/qcom/qcom,apr.yaml
+--- a/Documentation/devicetree/bindings/soc/qcom/qcom,apr.yaml
++++ b/Documentation/devicetree/bindings/soc/qcom/qcom,apr.yaml
+@@ -103,6 +103,7 @@
+           - qcom,q6asm
+           - qcom,q6afe
+           - qcom,q6adm
++          - qcom,q6mvm-version
+           - qcom,q6apm
+           - qcom,q6prm
+ 
+@@ -112,6 +113,25 @@
+ 
+ allOf:
+   - if:
++      required:
++        - service@9
++      properties:
++        service@9:
++          required:
++            - compatible
++          properties:
++            compatible:
++              const: qcom,q6mvm-version
++    then:
++      properties:
++        compatible:
++          const: qcom,apr-v2
++        qcom,domain:
++          const: 4
++      required:
++        - qcom,glink-channels
++
++  - if:
+       properties:
+         compatible:
+           enum:
+diff --git a/Documentation/devicetree/bindings/sound/qcom,q6mvm-version.yaml b/Documentation/devicetree/bindings/sound/qcom,q6mvm-version.yaml
+--- /dev/null
++++ b/Documentation/devicetree/bindings/sound/qcom,q6mvm-version.yaml
+@@ -0,0 +1,37 @@
++# SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/sound/qcom,q6mvm-version.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Qualcomm Multimode Voice Manager read-only version query
++
++maintainers:
++  - Srinivas Kandagatla <srinivas.kandagatla@linaro.org>
++
++description:
++  The ADSP MVM static service on the ordinary audio APR router, providing
++  the read-only VSS_IVERSION version query. This binding does not describe
++  or enable voice sessions, audio buffers or calibration memory.
++
++allOf:
++  - $ref: /schemas/soc/qcom/qcom,apr-services.yaml#
++
++properties:
++  compatible:
++    const: qcom,q6mvm-version
++
++  reg:
++    const: 9
++
++  qcom,protection-domain:
++    items:
++      - const: avs/audio
++      - const: msm/adsp/audio_pd
++
++required:
++  - compatible
++  - reg
++  - qcom,protection-domain
++
++additionalProperties: false
+diff --git a/Documentation/devicetree/bindings/usb/qcom,dwc3.yaml b/Documentation/devicetree/bindings/usb/qcom,dwc3.yaml
+--- a/Documentation/devicetree/bindings/usb/qcom,dwc3.yaml
++++ b/Documentation/devicetree/bindings/usb/qcom,dwc3.yaml
+@@ -151,6 +151,14 @@
+       HS/FS/LS modes are supported.
+     type: boolean
+ 
++  google,flame-vbus-status:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      Pixel 4 fixed USB2 peripheral's existing read-only PM8150B USB-input
++      status provider. The wrapper consumes its physical PRESENT state for
++      QSCRATCH session-valid and UDC notifications. This is not a VBUS
++      regulator or charger-control interface.
++
+   wakeup-source: true
+ 
+ # Required child node:
+diff --git a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+@@ -0,0 +1,2077 @@
++// SPDX-License-Identifier: BSD-3-Clause
++/*
++* Copyright (c) 2025, andrewgigena <mail@andrewgigena.dev>
++*/
++
++/dts-v1/;
++#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
++#include <dt-bindings/arm/qcom,ids.h>
++#include <dt-bindings/phy/phy.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/usb/pd.h>
++#include <dt-bindings/leds/common.h>
++#include <dt-bindings/soc/qcom,apr.h>
++#include <dt-bindings/sound/qcom,q6afe.h>
++#include <dt-bindings/sound/qcom,q6asm.h>
++#include "sm8150.dtsi"
++#include "pm8150.dtsi"
++#include "pm8150b.dtsi"
++#include "pm8150l.dtsi"
++
++
++/*
++* Rewrite reserved memory maps inherited from sm8150.dtsi to match the ones
++* used on google-flame.
++* Note: this list is ordered by its memory address in sm8150.dtsi.
++*/
++/delete-node/ &tz_mem;        		/* address: =, size: > */
++/delete-node/ &adsp_mem;    		/* address: =, size: > */
++/delete-node/ &mpss_mem;    		/* address: >, size: > */
++/delete-node/ &venus_mem;   		/* address: >, size: = */
++/delete-node/ &slpi_mem;    		/* address: >, size: > */
++/delete-node/ &ipa_fw_mem;    		/* address: >, size: = */
++/delete-node/ &ipa_gsi_mem;    		/* address: >, size: = */
++/delete-node/ &gpu_mem;        		/* address: >, size: = */
++/delete-node/ &spss_mem;    		/* address: >, size: = */
++/delete-node/ &cdsp_mem;    		/* address: >, size: = */
++/delete-node/ &qseecom_mem;    		/* address: >, size: = */
++/delete-node/ &rmtfs_mem;			/* address: >, size: = */
++
++
++/ {
++	model = "Google Pixel 4";
++	compatible = "google,floral-sm8150", "qcom,sm8150";
++	qcom,msm-id = <QCOM_ID_SM8150 0x00020000>; /* SM8150 v2.0 */
++	qcom,board-id = <0x00061e05 0x00000000>;
++	
++	aliases {
++		serial0 = &uart2;
++		hsuart0 = &uart13;
++		display0 = &framebuffer0;
++		wifi0 = &wifi;
++
++		/*
++		 * Preserve the five GENI adapter numbers observed on the
++		 * working Flame kernel before enabling camera CCI. Unaliased
++		 * adapters are allocated dynamically above the highest alias.
++		 */
++		i2c0 = &i2c0;
++		i2c1 = &i2c7;
++		i2c2 = &i2c9;
++		i2c3 = &i2c18;
++		i2c4 = &i2c15;
++	};
++	
++	chosen {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++		stdout-path = "serial0:115200n8";
++		
++		/*
++		* hack: Use framebuffer setup by the bootloader for simplefb.
++		* the address is taken from the bootloader config (strings xbl.img | grep "Display Reserved")
++		*/
++		framebuffer0: framebuffer@9C400000 {
++			compatible = "simple-framebuffer";
++			reg = <0 0x9C400000 0 0x2400000>;
++			width = <1080>;
++			height = <2280>;
++			stride = <(1080 * 4)>;
++			format = "a8r8g8b8";
++		};
++	};
++	
++	thermal-zones {
++		/* PM8150 Thermals */
++		xo-therm {
++			thermal-sensors = <&pm8150_adc_tm 0>;
++			trips {
++				active-config0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++		
++		quiet-therm {
++			thermal-sensors = <&pm8150_adc_tm 1>;
++			trips {
++				active-config0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++		
++		pa-therm {
++			thermal-sensors = <&pm8150_adc_tm 2>;
++			trips {
++				active-config0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++		
++		/* PM8150B Thermals */
++		disp-therm {
++			thermal-sensors = <&pm8150b_adc_tm 0>;
++			trips {
++				active-config0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++		
++		chg-therm {
++			thermal-sensors = <&pm8150b_adc_tm 1>;
++			trips {
++				active-config0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++		
++		usbc-therm {
++			thermal-sensors = <&pm8150b_adc_tm 2>;
++			trips {
++				active-config0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++		
++		/* PM8150L Thermals */
++		rcam-therm {
++			thermal-sensors = <&pm8150l_adc_tm 0>;
++			trips {
++				active-config0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++		
++		sdm-therm {
++			thermal-sensors = <&pm8150l_adc_tm 1>;
++			trips {
++				active-config0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++				shutdown-config {
++					temperature = <63000>;
++					hysteresis = <1000>;
++					type = "critical";
++				};
++			};
++		};
++		
++		sdm-therm-monitor {
++			thermal-sensors = <&pm8150l_adc_tm 1>;
++			trips {
++				active-config0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++		
++		
++		btn-therm {
++			thermal-sensors = <&pm8150l_adc_tm 2>;
++			trips {
++				active-config0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++	};
++	
++	gpio-keys {
++		compatible = "gpio-keys";
++		
++		pinctrl-names = "default";
++		pinctrl-0 = <&key_vol_up>;
++		
++		vol_up {
++			label = "Volume Up";
++			gpios = <&pm8150_gpios 6 GPIO_ACTIVE_LOW>;
++			linux,input-type = <EV_KEY>;
++			linux,code = <KEY_VOLUMEUP>;
++			linux,can-disable;
++			debounce-interval = <15>;
++			wakeup-source;
++		};
++	};
++	
++	reserved-memory {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++		
++		/* hyp_mem */
++		
++		/* xbl_mem */
++		
++		/* aop_mem */
++		
++		/* aop_cmd_db */
++		
++		/* smem_mem */
++		
++		tz_mem: memory@86200000 {
++			reg = <0x0 0x86200000 0x0 0x3f00000>;
++			no-map;
++		};
++		
++		/* camera_mem */
++		
++		/* wlan_mem */
++		
++		/* npu_mem */
++		
++		adsp_mem: memory@8be00000 {
++			reg = <0x0 0x8be00000 0x0 0x1e00000>;
++			no-map;
++		};
++		
++		mpss_mem: memory@8dc00000 {
++			reg = <0x0 0x8dc00000 0x0 0xb400000>;
++			no-map;
++		};
++		
++		venus_mem: memory@99000000 {
++			reg = <0x0 0x99000000 0x0 0x500000>;
++			no-map;
++		};
++		
++		slpi_mem: memory@9ab00000 {
++			reg = <0x0 0x9ab00000 0x0 0x1800000>;
++			no-map;
++		};
++		
++		ipa_fw_mem: memory@9a900000 {
++			reg = <0x0 0x9a900000 0x0 0x10000>;
++			no-map;
++		};
++		
++		ipa_gsi_mem: memory@9a910000 {
++			reg = <0x0 0x9a910000 0x0 0x5000>;
++			no-map;
++		};
++		
++		gpu_mem: memory@9a915000 {
++			reg = <0x0 0x9a915000 0x0 0x2000>;
++			no-map;
++		};
++		
++		spss_mem: memory@9aa00000 {
++			reg = <0x0 0x9aa00000 0x0 0x100000>;
++			no-map;
++		};
++		
++		cdsp_mem: memory@99500000 {
++			reg = <0x0 0x99500000 0x0 0x1400000>;
++			no-map;
++		};
++		
++		qseecom_mem: memory@9e800000 {
++			reg = <0x0 0x9e800000 0x0 0x1400000>;
++			no-map;
++		};
++		
++		framebuffer_mem: memory@9c400000 {
++			reg = <0x0 0x9c400000 0x0 0x2400000>;
++			no-map;
++		};
++		
++		ramoops@a47ff000 {
++			compatible = "ramoops";
++			reg = <0x00000000 0xa47ff000 0x00000000 0x00400000>;
++			record-size = <0x40000>;
++			console-size = <0x40000>;
++			ftrace-size = <0x40000>;
++			pmsg-size = <0x200000>;
++			ecc-size = <0x0>;
++		};
++		
++		/* Downstream dynamically allocates rmtfs_mem region using
++		* dma_alloc_coherent and adds 4k guard pages before and after
++		* it to workaround some "XPU limitation". */
++		rmtfs_lower_guard_mem: memory@f9800000 {
++			no-map;
++			reg = <0x0 0xf9800000 0x0 0x1000>;
++		};
++		
++		/*
++		* The rmtfs memory region in downstream is 'dynamically allocated'
++		* but given the same address every time. Hard code it as this address is
++		* where the modem firmware expects it to be.
++		*/
++		rmtfs_mem: memory@f9801000 {
++			compatible = "qcom,rmtfs-mem";
++			reg = <0x0 0xf9801000 0x0 0x200000>;
++			no-map;
++			
++			qcom,client-id = <1>;
++			qcom,vmid = <15>;
++		};
++		
++		rmtfs_upper_guard_mem: memory@f9a01000 {
++			no-map;
++			reg = <0x0 0xf9a01000 0x0 0x1000>;
++		};
++		
++		pil_faceauth_fw_mem: memory@a8800000 {
++			no-map;
++			reg = <0x0 0xa8800000 0x0 0x4000000>;
++		};
++	};
++	
++	vph_pwr: vph-pwr-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "vph_pwr";
++		regulator-min-microvolt = <3700000>;
++		regulator-max-microvolt = <3700000>;
++	};
++	
++	battery: battery {
++		compatible = "simple-battery";
++		charge-full-design-microamp-hours = <2800000>;
++		energy-full-design-microwatt-hours = <10780000>;
++		voltage-min-design-microvolt = <3850000>;
++		voltage-max-design-microvolt = <4400000>;
++	};
++};
++
++&apps_rsc {
++	pm8150-rpmh-regulators {
++		compatible = "qcom,pm8150-rpmh-regulators";
++		qcom,pmic-id = "a";
++		
++		vdd-s1-supply = <&vph_pwr>;
++		vdd-s2-supply = <&vph_pwr>;
++		vdd-s3-supply = <&vph_pwr>;
++		vdd-s4-supply = <&vph_pwr>;
++		vdd-s5-supply = <&vph_pwr>;
++		vdd-s6-supply = <&vph_pwr>;
++		vdd-s7-supply = <&vph_pwr>;
++		vdd-s8-supply = <&vph_pwr>;
++		vdd-s9-supply = <&vph_pwr>;
++		vdd-s10-supply = <&vph_pwr>;
++		
++		vdd-l1-l8-l11-supply = <&vreg_s6a_0p9>;
++		vdd-l2-l10-supply = <&vreg_bob>;
++		vdd-l3-l4-l5-l18-supply = <&vreg_s6a_0p9>;
++		vdd-l6-l9-supply = <&vreg_s8c_1p3>;
++		vdd-l7-l12-l14-l15-supply = <&vreg_s5a_2p0>;
++		vdd-l13-l16-l17-supply = <&vreg_bob>;
++		
++		/* s1 - mss.lvl (ARC) */
++		
++		vreg_s2a_0p6: smps2 { /* VRM */
++			regulator-name = "pm8150_s2";
++			regulator-min-microvolt = <600000>;
++			regulator-max-microvolt = <600000>;
++		};
++		
++		/* s3 - ebi.lvl (ARC) */
++		
++		vreg_s4a_1p8: smps4 { /* VRM */
++			regulator-name = "pm8150_s4";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-allow-set-load;
++			regulator-always-on;
++			regulator-boot-on;
++		};
++		
++		vreg_s5a_2p0: smps5 { /* VRM */
++			regulator-name = "pm8150_s5";
++			regulator-min-microvolt = <2040000>;
++			regulator-max-microvolt = <2040000>;
++		};
++		
++		vreg_s6a_0p9: smps6 { /* VRM */
++			regulator-name = "pm8150_s6";
++			regulator-min-microvolt = <920000>;
++			regulator-max-microvolt = <1128000>;
++		};
++		
++		vreg_l1a_0p75: ldo1 { /* VRM */
++			regulator-name = "pm8150_l1";
++			regulator-min-microvolt = <752000>;
++			regulator-max-microvolt = <752000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l2a_3p1: ldo2 { /* VRM */
++			regulator-name = "pm8150_l2";
++			regulator-min-microvolt = <3072000>;
++			regulator-max-microvolt = <3072000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l3a_0p4: ldo3 { /* VRM */
++			regulator-name = "pm8150_l3";
++			regulator-min-microvolt = <480000>;
++			regulator-max-microvolt = <932000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		/* l4 - lmx.lvl (ARC) */
++		
++		vreg_l5a_0p88: ldo5 { /* VRM */
++			regulator-name = "pm8150_l5";
++			regulator-min-microvolt = <880000>;
++			regulator-max-microvolt = <880000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l6a_1p2: ldo6 { /* VRM */
++			regulator-name = "pm8150_l6";
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <1200000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l7a_1p8: ldo7 { /* VRM */
++			regulator-name = "pm8150_l7";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		/* l8 - lcx.lvl (ARC) */
++		
++		vreg_l9a_1p2: ldo9 { /* VRM */
++			regulator-name = "pm8150_l9";
++			regulator-min-microvolt = <1224000>;
++			regulator-max-microvolt = <1224000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l10a_2p5: ldo10 { /* VRM */
++			regulator-name = "pm8150_l10";
++			regulator-min-microvolt = <2950000>; // Minimum required for UFS to start correctly
++			regulator-max-microvolt = <2960000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l11a_0p8: ldo11 { /* VRM */
++			regulator-name = "pm8150_l11";
++			regulator-min-microvolt = <808000>;
++			regulator-max-microvolt = <808000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l12a_1p8: ldo12 { /* VRM */
++			regulator-name = "pm8150_l12";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l13a_2p7: ldo13 { /* VRM */
++			regulator-name = "pm8150_l13";
++			regulator-min-microvolt = <2704000>;
++			regulator-max-microvolt = <2704000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l14a_1p8: ldo14 { /* VRM */
++			regulator-name = "pm8150_l14";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1840000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l15a_1p7: ldo15 { /* VRM */
++			regulator-name = "pm8150_l15";
++			regulator-min-microvolt = <1704000>;
++			regulator-max-microvolt = <1704000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l16a_2p7: ldo16 { /* VRM */
++			regulator-name = "pm8150_l16";
++			regulator-min-microvolt = <2704000>;
++			regulator-max-microvolt = <2960000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l17a_3p0: ldo17 { /* VRM */
++			regulator-name = "pm8150_l17";
++			regulator-min-microvolt = <2856000>;
++			regulator-max-microvolt = <3008000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l18a_3p0: ldo18 { /* VRM */
++			regulator-name = "pm8150_l18";
++			regulator-min-microvolt = <880000>;
++			regulator-max-microvolt = <912000>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++	};
++	
++	pm8150l-rpmh-regulators {
++		compatible = "qcom,pm8150l-rpmh-regulators";
++		qcom,pmic-id = "c";
++		
++		vdd-s1-supply = <&vph_pwr>;
++		vdd-s2-supply = <&vph_pwr>;
++		vdd-s3-supply = <&vph_pwr>;
++		vdd-s4-supply = <&vph_pwr>;
++		vdd-s5-supply = <&vph_pwr>;
++		vdd-s6-supply = <&vph_pwr>;
++		vdd-s7-supply = <&vph_pwr>;
++		vdd-s8-supply = <&vph_pwr>;
++		
++		vdd-l1-l8-supply = <&vreg_s4a_1p8>;
++		vdd-l2-l3-supply = <&vreg_s8c_1p3>;
++		vdd-l4-l5-l6-supply = <&vreg_bob>;
++		vdd-l7-l11-supply = <&vreg_bob>;
++		vdd-l9-l10-supply = <&vreg_bob>;
++		
++		vdd-bob-supply = <&vph_pwr>;
++		vdd-flash-supply = <&vreg_bob>;
++		vdd-rgb-supply = <&vreg_bob>;
++		
++		vreg_bob: bob { /* VRM */
++			regulator-name = "pm8150l_bob";
++			regulator-min-microvolt = <3008000>;
++			regulator-max-microvolt = <4000000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
++			regulator-allow-bypass;
++		};
++		
++		vreg_s1c_1p1: smps1 { /* VRM */
++			regulator-name = "pm8150l_s1";
++			regulator-min-microvolt = <1128000>;
++			regulator-max-microvolt = <1128000>;
++		};
++		
++		/*
++		* s2 - gfx.lvl (ARC)
++		* s3 is unused
++		* s4 - mx.lvl (ARC)
++		* s5 - mmcx.lvl (ARC)
++		* s6 - cx.lvl (ARC)
++		* s7 is unused
++		*/
++		
++		vreg_s8c_1p3: smps8 { /* VRM */
++			regulator-name = "pm8150l_s8";
++			regulator-min-microvolt = <1352000>;
++			regulator-max-microvolt = <1352000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_RET>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_RET RPMH_REGULATOR_MODE_AUTO>;
++		};
++		
++		vreg_l1c_1p8: ldo1 { /* XOB */
++			regulator-name = "pm8150l_l1";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++		};
++		
++		vreg_l2c_1p3: ldo2 { /* VRM */
++			regulator-name = "pm8150l_l2";
++			regulator-min-microvolt = <1304000>;
++			regulator-max-microvolt = <1304000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l3c_1p2: ldo3 { /* VRM */
++			regulator-name = "pm8150l_l3";
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <1200000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l4c_1p8: ldo4 { /* VRM */
++			regulator-name = "pm8150l_l4";
++			regulator-min-microvolt = <1704000>;
++			regulator-max-microvolt = <3000000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l5c_1p8: ldo5 { /* VRM */
++			regulator-name = "pm8150l_l5";
++			regulator-min-microvolt = <1704000>;
++			regulator-max-microvolt = <2928000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l6c_2p9: ldo6 { /* VRM */
++			regulator-name = "pm8150l_l6";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <2960000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l7c_3p0: ldo7 { /* VRM */
++			regulator-name = "pm8150l_l7";
++			regulator-min-microvolt = <2856000>;
++			regulator-max-microvolt = <3104000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l8c_1p8: ldo8 { /* XOB */
++			regulator-name = "pm8150l_l8";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++		};
++		
++		vreg_l9c_2p9: ldo9 { /* VRM */
++			regulator-name = "pm8150l_l9";
++			regulator-min-microvolt = <2704000>;
++			regulator-max-microvolt = <2960000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++			status = "disabled"; // Extracted from downstream, but why is it disabled?
++		};
++		
++		vreg_l10c_3p3: ldo10 { /* VRM */
++			regulator-name = "pm8150l_l10";
++			regulator-min-microvolt = <3000000>;
++			regulator-max-microvolt = <3312000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++		
++		vreg_l11c_3p3: ldo11 { /* VRM */
++			regulator-name = "pm8150l_l11";
++			regulator-min-microvolt = <3000000>;
++			regulator-max-microvolt = <3312000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM RPMH_REGULATOR_MODE_HPM>;
++		};
++	};
++	
++	/* PM8009 is not present on these boards, even if downstream sources suggest so. */
++};
++
++&tlmm {
++	gpio-reserved-ranges = <130 1>; /* Ignore this GPIO to make TrustZone and Titan M happy and let up boot */
++
++	ctdl_ap_irq: ctdl-ap-irq-state {
++		pins = "gpio119";
++		function = "gpio";
++		drive-strength = <2>;
++		input-enable;
++		bias-disable;
++	};
++
++	cs40l2x_pinctrl: cs40l25ax-pinctrl-state {
++		rst-pins {
++			pins = "gpio152";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++			output-low;
++		};
++
++		irq-pins {
++			pins = "gpio129";
++			function = "gpio";
++			bias-disable;
++		};
++	};
++	
++	fsa_usbc_ana_en: fsa_usbc_ana_en {
++		mux {
++			pins = "gpio100";
++			function = "gpio";
++		};
++		config {
++			pins = "gpio100";
++			drive-strength = <2>;
++			bias-disable;
++			output-low;
++		};
++	};
++	
++	sde_dsi_active: sde_dsi_active {
++		mux {
++			pins = "gpio67";
++			function = "gpio";
++		};
++		config {
++			pins = "gpio67";
++			drive-strength = <8>;
++			bias-disable;
++		};
++	};
++	
++	sde_dsi_suspend: sde_dsi_suspend {
++		mux {
++			pins = "gpio67";
++			function = "gpio";
++		};
++		config {
++			pins = "gpio67";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++	};
++	
++	sde_te_active: sde_te_active {
++		mux {
++			pins = "gpio8";
++			function = "mdp_vsync";
++		};
++		config {
++			pins = "gpio8";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++	};
++	
++	sde_te_suspend: sde_te_suspend {
++		mux {
++			pins = "gpio8";
++			function = "mdp_vsync";
++		};
++		config {
++			pins = "gpio8";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++	};
++	
++	ts_active_suspend: ts_active_suspend {
++		mux {
++			pins = "gpio122";
++			function = "gpio";
++		};
++		config {
++			pins = "gpio122";
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++	
++	qup_uart13_active: qup-uart13-active-state {
++		pins = "gpio43", "gpio44", "gpio45", "gpio46";
++		function = "qup13";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	qup_uart13_sleep: qup-uart13-sleep {
++		pinmux {
++			pins = "gpio43", "gpio44",
++			"gpio45", "gpio46";
++			function = "gpio";
++		};
++		
++		pinconf-cts {
++			/*
++			* Configure a pull-down on CTS to match the pull of
++			* the Bluetooth module.
++			*/
++			pins = "gpio43";
++			drive-strength = <2>;
++			bias-disable;
++		};
++		
++		pinconf-rts {
++			/*
++			* Configure pull-down on RTS. As RTS is active low
++			* signal, pull it low to indicate the BT SoC that it
++			* can wakeup the system anytime from suspend state by
++			* pulling RX low (by sending wakeup bytes).
++			*/
++			pins = "gpio44";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++		
++		pinconf-tx {
++			/*
++			* Configure pull-up on TX when it isn't actively driven
++			* to prevent BT SoC from receiving garbage during sleep.
++			*/
++			pins = "gpio45";
++			drive-strength = <2>;
++			bias-pull-up;
++		};
++		
++		pinconf-rx {
++			/*
++			* Configure a pull-up on RX. This is needed to avoid
++			* garbage data when the TX pin of the Bluetooth module
++			* is floating which may cause spurious wakeups.
++			*/
++			pins = "gpio46";
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++	
++	cam_sensor_pmic_active: cam_sensor_pmic_active {
++		mux {
++			pins = "gpio102";
++			function = "gpio";
++		};
++		config {
++			pins = "gpio102";
++			bias-pull-up;
++			output-high;
++			drive-strength = <2>;
++		};
++	};
++};
++
++&pm8150_gpios {
++	ap_ctdl_irq: ap-ctdl-irq-state {
++		pins = "gpio1";
++		function = "normal";
++		bias-pull-down;
++		output-high;
++		power-source = <0>;
++	};
++
++	clk_out_default: clk-out-default-state {
++		pins = "gpio3";
++		function = "func1";
++		bias-disable;
++		power-source = <0>;
++		output-low;
++		input-disable;
++	};
++	
++	key_vol_up: key_vol_up {
++		pins = "gpio6";
++		function = "normal";
++		input-enable;
++		bias-pull-up;
++		power-source = <1>;
++	};
++	
++};
++
++&pm8150_adc {
++	channel@4c {
++		reg = <ADC5_XO_THERM_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "xo_therm";
++	};
++	
++	channel@4d {
++		reg = <ADC5_AMUX_THM1_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "quiet_therm";
++	};
++	
++	channel@4e {
++		reg = <ADC5_AMUX_THM2_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "pa_therm";
++	};
++};
++
++&pm8150_adc_tm {
++	status = "okay";
++	
++	xo-therm@0 {
++		reg = <0>;
++		io-channels = <&pm8150_adc ADC5_XO_THERM_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++	
++	quiet-therm@1 {
++		reg = <1>;
++		io-channels = <&pm8150_adc ADC5_AMUX_THM1_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++	
++	pa-therm@2 {
++		reg = <2>;
++		io-channels = <&pm8150_adc ADC5_AMUX_THM2_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++};
++
++&pm8150b_gpios {
++	fg_int_default: fg_int_default {
++		pins = "gpio8";
++		function = "normal";
++		bias-pull-up;
++		input-enable;
++		drive-open-drain;
++		power-source = <0>;
++	};
++};
++
++&pm8150b_adc {
++	channel@7 {
++		reg = <ADC5_USB_IN_I>;
++		qcom,pre-scaling = <1 1>;
++		label = "usb_in_i_uv";
++	};
++	
++	channel@8 {
++		reg = <ADC5_USB_IN_V_16>;
++		qcom,pre-scaling = <1 16>;
++		label = "usb_in_v_div_16";
++	};
++	
++	channel@1e {
++		reg = <ADC5_MID_CHG_DIV6>;
++		qcom,pre-scaling = <1 6>;
++		label = "chg_mid";
++	};
++	
++	channel@b0 {
++		reg = <ADC5_INT_EXT_ISENSE_VBAT_VDATA>;
++		qcom,pre-scaling = <1 1>;
++		label = "v_i_int_vbat_vdata";
++	};
++	
++	channel@b2 {
++		reg = <ADC5_EXT_ISENSE_VBAT_VDATA>;
++		label = "v_i_int_ext_vbat_vdata";
++		qcom,pre-scaling = <1 1>;
++	};
++	
++	channel@b4 {
++		reg = <ADC5_PARALLEL_ISENSE_VBAT_VDATA>;
++		label = "v_i_parallel_vbat_vdata";
++		qcom,pre-scaling = <1 1>;
++	};
++	
++	channel@4d {
++		reg = <ADC5_AMUX_THM1_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "disp_therm";
++	};
++	channel@4e {
++		reg = <ADC5_AMUX_THM2_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "chg_therm";
++	};
++	
++	channel@4f {
++		reg = <ADC5_AMUX_THM3_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "usbc_therm";
++	};
++	
++	channel@99 {
++		reg = <ADC5_SBUx>;
++		qcom,pre-scaling = <1 3>;
++		label = "chg_sbux";
++	};
++};
++
++&pm8150b_adc_tm {
++	status = "okay";
++	
++	disp-therm@0 {
++		reg = <0>;
++		io-channels = <&pm8150b_adc ADC5_AMUX_THM1_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++	
++	chg-therm@1 {
++		reg = <1>;
++		io-channels = <&pm8150b_adc ADC5_AMUX_THM2_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++	
++	usbc-therm@2 {
++		reg = <2>;
++		io-channels = <&pm8150b_adc ADC5_AMUX_THM3_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++};
++
++
++&pm8150b_vbus {
++	status = "okay";
++};
++
++&pm8150b_typec {
++	status = "okay";
++	vdd-pdphy-supply = <&vreg_l2a_3p1>;
++
++	connector {
++		compatible = "usb-c-connector";
++		
++		power-role = "sink";
++		data-role = "device";
++		self-powered;
++		
++		sink-pdos = <PDO_FIXED(5000, 3000,
++		PDO_FIXED_USB_COMM)
++		PDO_FIXED(9000, 2200, 0)>;
++		
++		op-sink-microwatt = <2500000>;
++		
++		sink-vdos = <VDO_IDH(1, 1, IDH_PTYPE_PERIPH, 0,
++		IDH_PTYPE_DFP_HOST, 0, 0x18d1)
++		VDO_CERT(0x0)
++		VDO_PRODUCT(0x4ee1, 0x0)>;
++		
++	};
++};
++
++&pm8150l_adc {
++	channel@4d {
++		reg = <ADC5_AMUX_THM1_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "rcam_therm";
++	};
++	
++	channel@4e {
++		reg = <ADC5_AMUX_THM2_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "sdm_therm";
++	};
++	
++	channel@4f {
++		reg = <ADC5_AMUX_THM3_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "btn_therm";
++	};
++};
++
++&pm8150l_adc_tm {
++	status = "okay";
++	
++	rcam-therm@0 {
++		reg = <0>;
++		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++	
++	sdm-therm@1 {
++		reg = <1>;
++		io-channels = <&pm8150l_adc ADC5_AMUX_THM2_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++	
++	btn-therm@2 {
++		reg = <2>;
++		io-channels = <&pm8150l_adc ADC5_AMUX_THM3_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++};
++
++&pm8150l_flash {
++	status = "okay";
++	
++	led-0 {
++		function = LED_FUNCTION_FLASH;
++		color = <LED_COLOR_ID_YELLOW>;
++		led-sources = <1>;
++		led-max-microamp = <300000>;
++		flash-max-microamp = <1000000>;
++		flash-max-timeout-us = <1280000>;
++		function-enumerator = <0>;
++	};
++	
++	led-1 {
++		function = LED_FUNCTION_FLASH;
++		color = <LED_COLOR_ID_YELLOW>;
++		led-sources = <2>;
++		led-max-microamp = <300000>;
++		flash-max-microamp = <1000000>;
++		flash-max-timeout-us = <1280000>;
++		function-enumerator = <1>;
++	};
++};
++
++
++&usb_1 {
++	status = "okay";
++	google,flame-vbus-status = <&flame_usbin_status>;
++	/* USB 2.0 only */
++	qcom,select-utmi-as-pipe-clk;
++};
++
++&usb_1_dwc3 {
++	dr_mode = "peripheral";
++	snps,disable-clk-gating;
++	snps,has-lpm-erratum;
++	snps,hird-threshold = /bits/ 8 <0x10>;
++	snps,ssp-u3-u0-quirk;
++	snps,dis-u1-entry-quirk;
++	snps,dis-u2-entry-quirk;
++	tx-fifo-resize;
++
++
++	/* Remove USB3 phy */
++	phys = <&usb_1_hsphy>;
++	phy-names = "usb2-phy";
++	maximum-speed = "high-speed";
++};
++
++
++&usb_1_hsphy {
++	status = "okay";
++	vdda-pll-supply = <&vreg_l5a_0p88>;
++	vdda18-supply = <&vreg_l12a_1p8>;
++	vdda33-supply = <&vreg_l2a_3p1>;
++};
++
++&uart2 {
++	status = "okay";
++};
++
++
++&qupv3_id_0 {
++	status = "okay";
++};
++
++&qupv3_id_1 {
++	status = "okay";
++};
++
++&qupv3_id_2 {
++	status = "okay";
++	/* QUP2 SE3 is dedicated to Bluetooth UART, not I2C or SPI. */
++	/delete-node/ i2c@c8c000;
++	/delete-node/ spi@c8c000;
++	uart13: serial@c8c000 {
++		compatible = "qcom,geni-uart";
++		reg = <0 0x00c8c000 0 0x4000>;
++		clocks = <&gcc GCC_QUPV3_WRAP2_S3_CLK>;
++		clock-names = "se";
++		interrupts-extended = <&intc GIC_SPI 585 IRQ_TYPE_LEVEL_HIGH>,
++			<&tlmm 46 IRQ_TYPE_EDGE_FALLING>;
++		pinctrl-names = "default", "sleep";
++		pinctrl-0 = <&qup_uart13_active>;
++		pinctrl-1 = <&qup_uart13_sleep>;
++		status = "okay";
++
++		bluetooth: bluetooth {
++			compatible = "qcom,wcn3990-bt";
++			vddio-supply = <&vreg_l1a_0p75>;
++			vddxo-supply = <&vreg_l7a_1p8>;
++			vddrf-supply = <&vreg_l2c_1p3>;
++			vddch0-supply = <&vreg_l11c_3p3>;
++			max-speed = <3200000>;
++			status = "okay";
++		};
++	};
++};
++
++
++&gpi_dma0 {
++	status = "okay";
++};
++
++&gpi_dma1 {
++	status = "okay";
++};
++
++&gpi_dma2 {
++	status = "okay";
++};
++
++&pon {
++	mode-bootloader = <0x2>;
++	mode-recovery = <0x1>;
++};
++
++&pon_pwrkey {
++	status = "okay";
++};
++
++&pon_resin {
++	linux,code = <KEY_VOLUMEDOWN>;
++	status = "okay";
++};
++
++&soc {
++	refgen: regulator@88e7000 {
++		compatible = "qcom,sm8150-refgen-regulator", "qcom,sdm845-refgen-regulator";
++		reg = <0x0 0x088e7000 0x0 0x60>;
++	};
++};
++
++&mdss {
++	status = "okay";
++	resets = <&dispcc DISP_CC_MDSS_CORE_BCR>;
++};
++
++&mdss_dsi0 {
++	status = "okay";
++	vdda-supply = <&vreg_l3c_1p2>;
++	refgen-supply = <&refgen>;
++	
++	panel@0 {
++		compatible = "lg,nt37280-lh568wf3-ed01";
++		reg = <0>;
++		
++		vddio-supply = <&vreg_l14a_1p8>;
++		vci-supply = <&vreg_l4c_1p8>;
++		
++		reset-gpios = <&tlmm 67 GPIO_ACTIVE_LOW>;
++		
++		pinctrl-names = "default", "sleep";
++		pinctrl-0 = <&sde_dsi_active &sde_te_active>;
++		pinctrl-1 = <&sde_dsi_suspend &sde_te_suspend>;
++		
++		port {
++			panel_in: endpoint {
++				remote-endpoint = <&mdss_dsi0_out>;
++			};
++		};
++	};
++};
++
++&mdss_dsi0_out {
++	status = "okay";
++	data-lanes = <0 1 2 3>;
++	remote-endpoint = <&panel_in>;
++};
++
++&mdss_dsi0_phy {
++	status = "okay";
++	vdds-supply = <&vreg_l5a_0p88>;
++};
++
++&mdss_mdp {
++	status = "okay";
++};
++
++&gmu {
++	status = "okay";
++};
++
++&gpu {
++	status = "okay";
++	
++	zap-shader {
++		firmware-name = "qcom/sm8150/google/flame/a640_zap.mdt";
++	};
++};
++
++&i2c0 {
++	status = "okay";
++	clock-frequency = <400000>;
++	/* Renesas IDTP9221 Qi charger (idt,p9221) @ 0 */
++};
++
++&spi4 {
++	status = "okay";
++	
++	touchscreen: touchscreen@0 {
++		status = "okay";
++		compatible = "st,fts";
++		spi-max-frequency = <10000000>;
++
++		reg = <0>;
++		interrupt-parent = <&tlmm>;
++		interrupts = <122 IRQ_TYPE_LEVEL_LOW>;
++		vdd-supply = <&vreg_l14a_1p8>;
++		avdd-supply = <&vreg_l17a_3p0>;
++
++		pinctrl-names = "default", "sleep";
++		pinctrl-0 = <&ts_active_suspend>;
++		pinctrl-1 = <&ts_active_suspend>;
++
++		st,irq-gpio = <&tlmm 122 GPIO_ACTIVE_HIGH>;
++		st,reset-gpio = <&tlmm 127 GPIO_ACTIVE_HIGH>;
++		st,switch_gpio = <&tlmm 126 GPIO_ACTIVE_HIGH>;
++		st,disp-rate-gpio = <&tlmm 128 GPIO_ACTIVE_HIGH>;
++		st,regulator_dvdd = "vdd";
++		st,regulator_avdd = "avdd";
++		st,max-coords = <1079 2279>;
++
++		firmware-name = "ftm5_fw.ftb";
++	};
++};
++
++&spi6 {
++	status = "okay";
++
++	floral_citadel: citadel@0 {
++		compatible = "google,citadel";
++		reg = <0>;
++		spi-max-frequency = <1200000>;
++		interrupt-parent = <&tlmm>;
++		interrupts = <119 IRQ_TYPE_NONE>;
++		ctdl-ap-irq-gpios = <&tlmm 119 GPIO_ACTIVE_HIGH>;
++		ctdl-rst-gpios = <&tlmm 59 GPIO_ACTIVE_HIGH>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&ap_ctdl_irq &ctdl_ap_irq>;
++	};
++};
++
++&i2c7 {
++	status = "okay";
++	clock-frequency = <400000>;
++	
++	max17201: fuel-gauge@36 {
++		compatible = "maxim,max17201";
++		reg = <0x36>, <0xb>;
++		reg-names = "m5", "nvmem";
++		
++		pinctrl-names = "default";
++		pinctrl-0 = <&fg_int_default>;
++		
++		interrupt-parent = <&spmi_bus>;
++		interrupts = <0x2 0xc7 0x0 IRQ_TYPE_LEVEL_LOW>;
++	};
++};
++
++&spi8 {
++	status = "okay";
++	/* st,st54j_se @ 0 */
++};
++
++&i2c9 {
++	status = "okay";
++	clock-frequency = <400000>;
++	
++	st21nfc: nfc@8 {
++		compatible = "st,st21nfc";
++		reg = <0x08>;
++		interrupt-parent = <&tlmm>;
++		interrupts = <47 IRQ_TYPE_NONE>;
++		reset-gpios = <&tlmm 21 GPIO_ACTIVE_HIGH>;
++		irq-gpios = <&tlmm 47 GPIO_ACTIVE_HIGH>;
++		pidle-gpios = <&tlmm 48 GPIO_ACTIVE_HIGH>;
++		clkreq-gpios = <&tlmm 96 GPIO_ACTIVE_HIGH>;
++		clocks = <&rpmhcc RPMH_RF_CLK3>;
++		clock-names = "nfc_ref_clk";
++		st,clk_pinctrl;
++	};
++
++	max77826: pmic@60 {
++		compatible = "maxim,max77826";
++		status = "okay";
++		reg = <0x60>;
++		
++		pinctrl-names = "default";
++		pinctrl-0 = <&cam_sensor_pmic_active>;
++		
++		enable-gpios = <&tlmm 102 GPIO_ACTIVE_HIGH>;
++		
++		regulators {
++			max77826_ldo1: LDO1 {
++				regulator-name = "max77826_ldo1";
++				regulator-min-microvolt = <600000>;
++				regulator-max-microvolt = <2187500>;
++			};
++			
++			max77826_ldo2: LDO2 {
++				regulator-name = "max77826_ldo2";
++				regulator-min-microvolt = <600000>;
++				regulator-max-microvolt = <2187500>;
++			};
++			
++			max77826_ldo3: LDO3 {
++				regulator-name = "max77826_ldo3";
++				regulator-min-microvolt = <600000>;
++				regulator-max-microvolt = <2187500>;
++			};
++			
++			max77826_ldo4: LDO4 {
++				regulator-name = "max77826_ldo4";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo5: LDO5 {
++				regulator-name = "max77826_ldo5";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo6: LDO6 {
++				regulator-name = "max77826_ldo6";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo7: LDO7 {
++				regulator-name = "max77826_ldo7";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo8: LDO8 {
++				regulator-name = "max77826_ldo8";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo9: LDO9 {
++				regulator-name = "max77826_ldo9";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo10: LDO10 {
++				regulator-name = "max77826_ldo10";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo11: LDO11 {
++				regulator-name = "max77826_ldo11";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo12: LDO12 {
++				regulator-name = "max77826_ldo12";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo13: LDO13 {
++				regulator-name = "max77826_ldo13";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo14: LDO14 {
++				regulator-name = "max77826_ldo14";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_ldo15: LDO15 {
++				regulator-name = "max77826_ldo15";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <3975000>;
++			};
++			
++			max77826_buck: BUCK {
++				regulator-name = "max77826_buck";
++				regulator-min-microvolt = <500000>;
++				regulator-max-microvolt = <1800000>;
++			};
++			
++			max77826_buckboost: BUCKBOOST {
++				regulator-name = "max77826_buckboost";
++				regulator-min-microvolt = <2600000>;
++				regulator-max-microvolt = <4187500>;
++			};
++		};
++	};
++};
++
++&spi10 {
++	status = "okay";
++	/* abc,airbrush-spi @ 0 */
++};
++
++&spi11 {
++	status = "okay";
++	/* knowles,iaxxx-spi @ 0 */
++};
++
++&i2c15{
++	status = "okay";
++	clock-frequency = <1000000>;
++	/* cirrus,cs35l36 @ 40 */
++	/* cirrus,cs35l36 @ 41 */
++	floral_cs40l25a: cs40l25a@43 {
++		compatible = "cirrus,cs40l25a";
++		reg = <0x43>;
++		VA-supply = <&vreg_s4a_1p8>;
++		VP-supply = <&vph_pwr>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cs40l2x_pinctrl &clk_out_default>;
++		reset-gpios = <&tlmm 152 GPIO_ACTIVE_HIGH>;
++		interrupt-parent = <&tlmm>;
++		interrupts = <129 IRQ_TYPE_LEVEL_LOW>;
++		async-suspend;
++		cirrus,boost-ind-nanohenry = <1000>;
++		cirrus,boost-cap-microfarad = <4>;
++		cirrus,boost-ipk-milliamp = <4500>;
++		cirrus,boost-ctl-millivolt = <10000>;
++		cirrus,boost-ovp-millivolt = <11000>;
++		cirrus,f0-default = <2514000>;
++		cirrus,f0-min = <2293760>;
++		cirrus,f0-max = <2703360>;
++		cirrus,redc-comp-disable;
++		cirrus,redc-default = <327728>;
++		cirrus,redc-min = <302112>;
++		cirrus,redc-max = <369248>;
++		cirrus,gpio1-rise-index = <5>;
++		cirrus,gpio1-fall-index = <4>;
++		cirrus,gpio1-fall-timeout = <47278>;
++		cirrus,gpio1-mode = <2>;
++		cirrus,hiber-enable;
++		cirrus,refclk-gpio2;
++		cirrus,asp-bclk-freq-hz = <6144000>;
++		cirrus,asp-bclk-inv;
++		cirrus,asp-fmt = <0>;
++		cirrus,asp-slot-num = <2>;
++		cirrus,asp-slot-width = <32>;
++		cirrus,asp-samp-width = <24>;
++	};
++};
++
++&i2c18 {
++	status = "okay";
++	clock-frequency = <100000>;
++	/* samsung,s2mpg01 @ 66 */
++};
++
++&ufs_mem_hc {
++	/* SK Hynix H28U72301CMR (64GB, UFS2.1)
++	*
++	* Operating Voltage Range (from datasheet):
++	* - Vcc (NAND) : 2.7V ~ 3.6V
++	* - VCCQ (CTRL) : Not Used
++	* - VCCQ2 (CTRL) : 1.7V ~ 1.95V
++	*
++	*/
++	status = "okay";
++	
++	reset-gpios = <&tlmm 175 GPIO_ACTIVE_LOW>;
++	
++	vcc-supply = <&vreg_l10a_2p5>;
++	vccq2-supply = <&vreg_s4a_1p8>;
++	
++	vcc-max-microamp = <750000>;
++	vccq2-max-microamp = <750000>;
++};
++
++&ufs_mem_phy {
++	status = "okay";
++	
++	vdda-phy-supply = <&vreg_l5a_0p88>;
++	vdda-phy-max-microamp = <90200>;
++	vdda-pll-supply = <&vreg_l3c_1p2>;
++	vdda-pll-max-microamp = <19000>;
++};
++
++&remoteproc_adsp {
++	status = "okay";
++	firmware-name = "adsp.mdt";
++};
++
++&remoteproc_cdsp {
++	status = "okay";
++	firmware-name = "cdsp.mdt";
++};
++
++&remoteproc_mpss {
++	status = "okay";
++	firmware-name = "modem.mdt";
++};
++
++&wifi {
++	status = "okay";
++	vdd-0.8-cx-mx-supply = <&vreg_l1a_0p75>;
++	vdd-1.8-xo-supply = <&vreg_l7a_1p8>;
++	vdd-1.3-rfa-supply = <&vreg_l2c_1p3>;
++	vdd-3.3-ch0-supply = <&vreg_l11c_3p3>;
++};
++
++
++/* Everything below here is partially/fully broken */
++&remoteproc_slpi {
++	status = "okay";
++	firmware-name = "slpi.mdt";
++};
++
++// &&remoteproc_venus {
++// 	firmware-name = "qcom/sm8150/google/flame/venus.mdt";
++// 	status = "disabled";
++// };
++
++// When enabled the kernel crash
++// &usb_1_qmpphy {
++// 	status = "okay";
++// 	orientation-switch;
++// 	vdda-phy-supply = <&vreg_l3c_1p2>;
++// 	vdda-pll-supply = <&vreg_l5a_0p88>;
++// };
++
++// &usb_1_qmpphy_out {
++// 	remote-endpoint = <&pm8150b_typec_mux_in>;
++// };
++
++/*
++ * v28: Wireless Charging (IDT P9221 on i2c0@0x61) & Stereo Audio
++ *      (QDSP6 ADSP + Dual Cirrus CS35L36 on i2c15@0x40/0x41 with 4.5V/1600mA safety clamp)
++ */
++
++&tlmm {
++	p9221_det_int: p9221-det-int-state {
++		pins = "gpio150";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++
++	cs35l36_reset_top: cs35l36-reset-top-state {
++		pins = "gpio35";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cs35l36_irq_top: cs35l36-irq-top-state {
++		pins = "gpio36";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
++
++	cs35l36_reset_bottom: cs35l36-reset-bottom-state {
++		pins = "gpio148";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cs35l36_irq_bottom: cs35l36-irq-bottom-state {
++		pins = "gpio132";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
++
++	tert_mi2s_active: tert-mi2s-active-state {
++		/* Floral TERT TDM needs SD0 (135) and SD1 (131) as well as
++		 * both clock pins. GPIO132 is the bottom amplifier IRQ.
++		 */
++		pins = "gpio131", "gpio133", "gpio134", "gpio135";
++		function = "ter_mi2s";
++		drive-strength = <8>;
++		bias-disable;
++	};
++};
++
++&pm8150b_gpios {
++	p9221_int_default: p9221-int-default-state {
++		pins = "gpio2";
++		function = "normal";
++		power-source = <0>;
++		drive-open-drain;
++		input-enable;
++		bias-pull-up;
++	};
++
++	gpio_qien_default: gpio-qien-default-state {
++		pins = "gpio12";
++		function = "normal";
++		power-source = <0>;
++		bias-disable;
++		output-low;
++	};
++};
++
++&i2c0 {
++	p9221: wireless-charger@61 {
++		compatible = "idt,p9221";
++		reg = <0x61>;
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&gpio_qien_default &p9221_int_default &p9221_det_int>;
++
++		idt,irq-gpios = <&pm8150b_gpios 2 GPIO_ACTIVE_LOW>;
++		idt,det-gpios = <&tlmm 150 GPIO_ACTIVE_HIGH>;
++		idt,qien-gpios = <&pm8150b_gpios 12 GPIO_ACTIVE_LOW>;
++		idt,slct-gpios = <&tlmm 149 GPIO_ACTIVE_HIGH>;
++		idt,gpio_slct_value = <1>;
++		max_vout_mv = <9000>;
++	};
++};
++
++&i2c15 {
++	cs35l36_bottom: speaker-amp@40 {
++		compatible = "cirrus,cs35l36";
++		reg = <0x40>;
++		#sound-dai-cells = <0>;
++		sound-name-prefix = "Bottom";
++		VA-supply = <&vreg_s4a_1p8>;
++		VP-supply = <&vph_pwr>;
++		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
++		interrupt-parent = <&tlmm>;
++		interrupts = <132 IRQ_TYPE_LEVEL_LOW>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cs35l36_reset_bottom &cs35l36_irq_bottom>;
++		cirrus,boost-ind-nanohenry = <1000>;
++		cirrus,boost-ctl-select = <0x01>;
++		cirrus,boost-ctl-millivolt = <4500>;
++		cirrus,boost-peak-milliamp = <1600>;
++		cirrus,temp-warn-threshold = <0x01>;
++		cirrus,multi-amp-mode;
++		cirrus,safe-volume-clamp;
++	};
++
++	cs35l36_top: speaker-amp@41 {
++		compatible = "cirrus,cs35l36";
++		reg = <0x41>;
++		#sound-dai-cells = <0>;
++		sound-name-prefix = "Top";
++		VA-supply = <&vreg_s4a_1p8>;
++		VP-supply = <&vph_pwr>;
++		reset-gpios = <&tlmm 35 GPIO_ACTIVE_HIGH>;
++		interrupt-parent = <&tlmm>;
++		interrupts = <36 IRQ_TYPE_LEVEL_LOW>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cs35l36_reset_top &cs35l36_irq_top>;
++		cirrus,boost-ind-nanohenry = <1000>;
++		cirrus,boost-ctl-select = <0x01>;
++		cirrus,boost-ctl-millivolt = <4500>;
++		cirrus,boost-peak-milliamp = <1600>;
++		cirrus,temp-warn-threshold = <0x01>;
++		cirrus,multi-amp-mode;
++		cirrus,safe-volume-clamp;
++	};
++};
++
++&remoteproc_adsp {
++	glink-edge {
++		apr {
++			compatible = "qcom,apr-v2";
++			qcom,glink-channels = "apr_audio_svc";
++			qcom,domain = <APR_DOMAIN_ADSP>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			flame_avcs_core: service@3 {
++				reg = <APR_SVC_ADSP_CORE>;
++				compatible = "qcom,q6core";
++				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
++			};
++
++			q6afe: service@4 {
++				compatible = "qcom,q6afe";
++				reg = <APR_SVC_AFE>;
++				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
++
++				q6afedai: dais {
++					compatible = "qcom,q6afe-dais";
++					#address-cells = <1>;
++					#size-cells = <0>;
++					#sound-dai-cells = <1>;
++
++					dai@38 {
++						reg = <TERTIARY_TDM_RX_0>;
++						qcom,tdm-sync-mode = <0>;
++						qcom,tdm-sync-src = <1>;
++						qcom,tdm-data-out = <0>;
++						qcom,tdm-invert-sync = <0>;
++						qcom,tdm-data-delay = <1>;
++						qcom,tdm-data-align = <0>;
++					};
++
++					dai@39 {
++						reg = <TERTIARY_TDM_TX_0>;
++						qcom,tdm-sync-mode = <0>;
++						qcom,tdm-sync-src = <1>;
++						qcom,tdm-data-out = <0>;
++						qcom,tdm-invert-sync = <0>;
++						qcom,tdm-data-delay = <1>;
++						qcom,tdm-data-align = <0>;
++					};
++				};
++
++				q6afecc: clock-controller {
++					compatible = "qcom,q6afe-clocks";
++					#clock-cells = <2>;
++				};
++			};
++
++			q6asm: service@7 {
++				compatible = "qcom,q6asm";
++				reg = <APR_SVC_ASM>;
++				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
++
++				q6asmdai: dais {
++					compatible = "qcom,q6asm-dais";
++					#address-cells = <1>;
++					#size-cells = <0>;
++					#sound-dai-cells = <1>;
++					iommus = <&apps_smmu 0x1801 0x0>;
++
++					dai@0 {
++						reg = <0>;
++					};
++
++					dai@1 {
++						reg = <1>;
++					};
++
++					dai@2 {
++				reg = <2>;
++			};
++
++			dai@3 {
++				reg = <3>;
++			};
++
++			dai@4 {
++						reg = <MSM_FRONTEND_DAI_MULTIMEDIA5>;
++						direction = <Q6ASM_DAI_RX>;
++					};
++				};
++			};
++
++			q6adm: service@8 {
++				compatible = "qcom,q6adm";
++				reg = <APR_SVC_ADM>;
++				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
++
++				q6routing: routing {
++					compatible = "qcom,q6adm-routing";
++					#sound-dai-cells = <0>;
++				};
++			};
++
++			/* Normal stock MVM service; read-only VSS_IVERSION GET. */
++			service@9 {
++				reg = <APR_SVC_ADSP_MVM>;
++				compatible = "qcom,q6mvm-version";
++				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
++			};
++		};
++	};
++};
++
++/ {
++	flame_audio_cal_owner: audio-calibration {
++		compatible = "google,flame-audio-calibration";
++		iommus = <&apps_smmu 0x1b21 0>;
++		google,apr-core = <&flame_avcs_core>;
++		status = "okay";
++	};
++
++	sound {
++		compatible = "qcom,sm8150-sndcard";
++		model = "Google-Pixel-4";
++		google,calibration-owner = <&flame_audio_cal_owner>;
++		widgets = "Speaker", "Bottom Speaker", "Speaker", "Top Speaker";
++		pin-switches = "Bottom Speaker", "Top Speaker";
++		audio-routing = "Bottom Speaker", "Bottom SPK",
++				"Top Speaker", "Top SPK";
++		pinctrl-names = "default";
++		pinctrl-0 = <&tert_mi2s_active>;
++
++		mm1-dai-link {
++			link-name = "MultiMedia1";
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
++			};
++		};
++
++		mm2-dai-link {
++			link-name = "MultiMedia2";
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
++			};
++		};
++
++		mm5-dai-link {
++			link-name = "MultiMedia5";
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA5>;
++			};
++		};
++
++		speaker-dai-link {
++			link-name = "Flame Speakers";
++			cpu {
++				sound-dai = <&q6afedai TERTIARY_TDM_RX_0>;
++			};
++			platform {
++				sound-dai = <&q6routing>;
++			};
++			codec {
++				sound-dai = <&cs35l36_top>, <&cs35l36_bottom>;
++			};
++		};
++	};
++};
++
++/* === Flame 6.18 v29: Venus Hardware Video Codec + CS40L25A DSP Boot Fix === */
++&floral_cs40l25a {
++	cirrus,dyn-f0-disable;
++	/* Pixel 4 stock DSP firmware uses the original fixed wavetable. */
++	cirrus,open-wt-disable;
++};
++
++/* SLPI FastRPC 34-bit SDSP remote heap & sleepstate */
++/ {
++	smp2p-slpi {
++		sleepstate {
++			qcom,entry-name = "sleepstate";
++			#qcom,smem-state-cells = <1>;
++		};
++	};
++
++	reserved-memory {
++		flame_fastrpc_mem: fastrpc {
++			compatible = "shared-dma-pool";
++			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
++			alignment = <0x0 0x400000>;
++			size = <0x0 0x1000000>;
++			reusable;
++		};
++	};
++};
++
++&remoteproc_slpi {
++	glink-edge {
++		fastrpc {
++			qcom,vmids = <QCOM_SCM_VMID_HLOS QCOM_SCM_VMID_SSC_Q6
++				      QCOM_SCM_VMID_ADSP_Q6>;
++			memory-region = <&flame_fastrpc_mem>;
++
++			compute-cb@1 {
++				dma-coherent;
++			};
++			compute-cb@2 {
++				dma-coherent;
++			};
++			compute-cb@3 {
++				dma-coherent;
++			};
++		};
++	};
++};
++
++
++/*
++ * Stock Flame rear RGB camera uses CCI device 1, master 0.
++ * Bring up only that empty controller bus first: no sensor is declared
++ * before its address and CSI graph are independently verified.
++ */
++&cci1 {
++	status = "okay";
++	pinctrl-0 = <&cci1_i2c0_default>;
++	pinctrl-1 = <&cci1_i2c0_sleep>;
++};
++
++&cci1_i2c0 {
++	clock-frequency = <400000>;
++	status = "okay";
++};
++
++&cci1_i2c1 {
++	status = "disabled";
++};
++// SPDX-License-Identifier: GPL-2.0-only
++// Google floral sm8150-floral-citadel.dtsi, SE6, active high IRQ and reset.
++&spi6 {
++    citadel@0 {
++        compatible = "google,citadel";
++        reg = <0>;
++        spi-max-frequency = <1200000>;
++        irq-gpios = <&tlmm 119 0>;
++        reset-gpios = <&tlmm 59 0>;
++    };
++};
++// SPDX-License-Identifier: GPL-2.0-only
++// Google kernel/msm 6ef2550 sm8150.dtsi plus sm8150-floral-memory.dtsi.
++// Keep the existing no-map carveout; do not allocate a second pool.
++&qseecom_mem {
++    compatible = "shared-dma-pool";
++};
++
++/ {
++    reserved-memory {
++        flame_ta: flame-ta {
++            compatible = "shared-dma-pool";
++            reusable;
++            size = <0 0x01000000>;
++            alignment = <0 0x00400000>;
++            alloc-ranges = <0 0 0 0xffffffff>;
++        };
++    };
++    flame-qseecom {
++        compatible = "google,flame-qseecom";
++        memory-region = <&qseecom_mem>, <&flame_ta>;
++        qcom,hlos-num-ce-hw-instances = <1>;
++        qcom,hlos-ce-hw-instance = <0>;
++        qcom,qsee-ce-hw-instance = <0>;
++        qcom,disk-encrypt-pipe-pair = <2>;
++        qcom,support-fde;
++        qcom,no-clock-support;
++        qcom,fde-key-size;
++        qcom,appsbl-qseecom-support;
++        qcom,commonlib64-loaded-by-uefi;
++        qcom,qsee-reentrancy-support = <2>;
++    };
++};
++
++// Read-only stock PM8150B USB input status. No SMB5 charger configuration.
++&spmi_bus {
++	pmic@2 {
++		flame_usbin_status: usb-in-status@1300 {
++			compatible = "google,flame-pm8150b-usbin-status";
++			reg = <0x1300>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/qcom/sm8150.dtsi b/arch/arm64/boot/dts/qcom/sm8150.dtsi
+--- a/arch/arm64/boot/dts/qcom/sm8150.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8150.dtsi
+@@ -2172,9 +2172,9 @@
+ 			reg = <0x0 0x01f60000 0x0 0x20000>;
+ 		};
+ 
+-		remoteproc_slpi: remoteproc@2400000 {
++		remoteproc_slpi: remoteproc@5c00000 {
+ 			compatible = "qcom,sm8150-slpi-pas";
+-			reg = <0x0 0x02400000 0x0 0x4040>;
++			reg = <0x0 0x05c00000 0x0 0x4000>;
+ 
+ 			interrupts-extended = <&intc GIC_SPI 494 IRQ_TYPE_EDGE_RISING>,
+ 					      <&slpi_smp2p_in 0 IRQ_TYPE_EDGE_RISING>,
+@@ -2723,6 +2723,86 @@
+ 					bias-pull-up;
+ 				};
+ 			};
++
++			cci0_default: cci0-default-state {
++				cci0_i2c0_default: cci0-i2c0-default-pins {
++					/* CLK, DATA */
++					pins = "gpio17", "gpio18";
++					function = "cci_i2c";
++
++					bias-pull-up;
++					drive-strength = <2>; /* 2 mA */
++				};
++
++				cci0_i2c1_default: cci0-i2c1-default-pins {
++					/* CLK, DATA */
++					pins = "gpio19", "gpio20";
++					function = "cci_i2c";
++
++					bias-pull-up;
++					drive-strength = <2>; /* 2 mA */
++				};
++			};
++
++			cci0_sleep: cci0-sleep-state {
++				cci0_i2c0_sleep: cci0-i2c0-sleep-pins {
++					/* CLK, DATA */
++					pins = "gpio17", "gpio18";
++					function = "cci_i2c";
++
++					drive-strength = <2>; /* 2 mA */
++					bias-pull-down;
++				};
++
++				cci0_i2c1_sleep: cci0-i2c1-sleep-pins {
++					/* CLK, DATA */
++					pins = "gpio19", "gpio20";
++					function = "cci_i2c";
++
++					drive-strength = <2>; /* 2 mA */
++					bias-pull-down;
++				};
++			};
++
++			cci1_default: cci1-default-state {
++				cci1_i2c0_default: cci1-i2c0-default-pins {
++					/* CLK, DATA */
++					pins = "gpio31", "gpio32";
++					function = "cci_i2c";
++
++					bias-pull-up;
++					drive-strength = <2>; /* 2 mA */
++				};
++
++				cci1_i2c1_default: cci1-i2c1-default-pins {
++					/* CLK, DATA */
++					pins = "gpio33", "gpio34";
++					function = "cci_i2c";
++
++					bias-pull-up;
++					drive-strength = <2>; /* 2 mA */
++				};
++			};
++
++			cci1_sleep: cci1-sleep-state {
++				cci1_i2c0_sleep: cci1-i2c0-sleep-pins {
++					/* CLK, DATA */
++					pins = "gpio31", "gpio32";
++					function = "cci_i2c";
++
++					bias-pull-down;
++					drive-strength = <2>; /* 2 mA */
++				};
++
++				cci1_i2c1_sleep: cci1-i2c1-sleep-pins {
++					/* CLK, DATA */
++					pins = "gpio33", "gpio34";
++					function = "cci_i2c";
++
++					bias-pull-down;
++					drive-strength = <2>; /* 2 mA */
++				};
++			};
+ 		};
+ 
+ 		remoteproc_mpss: remoteproc@4080000 {
+@@ -3763,6 +3843,246 @@
+ 			qcom,bcm-voters = <&apps_bcm_voter>;
+ 		};
+ 
++		cci0: cci@ac4a000 {
++			compatible = "qcom,sm8150-cci", "qcom,msm8996-cci";
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			reg = <0 0xac4a000 0 0x1000>;
++			interrupts = <GIC_SPI 460 IRQ_TYPE_EDGE_RISING>;
++			power-domains = <&camcc TITAN_TOP_GDSC>;
++
++			clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
++				 <&camcc CAM_CC_SLOW_AHB_CLK_SRC>,
++				 <&camcc CAM_CC_CPAS_AHB_CLK>,
++				 <&camcc CAM_CC_CCI_0_CLK>,
++				 <&camcc CAM_CC_CCI_0_CLK_SRC>;
++			clock-names = "camnoc_axi",
++				      "slow_ahb_src",
++				      "cpas_ahb",
++				      "cci",
++				      "cci_src";
++
++			pinctrl-0 = <&cci0_default>;
++			pinctrl-1 = <&cci0_sleep>;
++			pinctrl-names = "default", "sleep";
++
++			status = "disabled";
++
++			cci0_i2c0: i2c-bus@0 {
++				reg = <0>;
++				clock-frequency = <1000000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++
++			cci0_i2c1: i2c-bus@1 {
++				reg = <1>;
++				clock-frequency = <1000000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++		};
++
++		cci1: cci@ac4b000 {
++			compatible = "qcom,sm8150-cci", "qcom,msm8996-cci";
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			reg = <0 0xac4b000 0 0x1000>;
++			interrupts = <GIC_SPI 271 IRQ_TYPE_EDGE_RISING>;
++			power-domains = <&camcc TITAN_TOP_GDSC>;
++
++			clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
++				 <&camcc CAM_CC_SLOW_AHB_CLK_SRC>,
++				 <&camcc CAM_CC_CPAS_AHB_CLK>,
++				 <&camcc CAM_CC_CCI_1_CLK>,
++				 <&camcc CAM_CC_CCI_1_CLK_SRC>;
++			clock-names = "camnoc_axi",
++				      "slow_ahb_src",
++				      "cpas_ahb",
++				      "cci",
++				      "cci_src";
++
++			pinctrl-0 = <&cci1_default>;
++			pinctrl-1 = <&cci1_sleep>;
++			pinctrl-names = "default", "sleep";
++
++			status = "disabled";
++
++			cci1_i2c0: i2c-bus@0 {
++				reg = <0>;
++				clock-frequency = <1000000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++
++			cci1_i2c1: i2c-bus@1 {
++				reg = <1>;
++				clock-frequency = <1000000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++		};
++
++		camss: camss@ac65000 {
++			compatible = "qcom,sm8150-camss";
++			status = "disabled";
++
++			reg = <0 0xac65000 0 0x1000>,
++			      <0 0xac66000 0 0x1000>,
++			      <0 0xac67000 0 0x1000>,
++			      <0 0xac68000 0 0x1000>,
++			      <0 0xacaf000 0 0x4000>,
++			      <0 0xacb3000 0 0x1000>,
++			      <0 0xacb6000 0 0x4000>,
++			      <0 0xacba000 0 0x1000>,
++			      <0 0xacc4000 0 0x4000>,
++			      <0 0xacc8000 0 0x1000>,
++			      <0 0xaccb000 0 0x4000>,
++			      <0 0xaccf000 0 0x1000>;
++
++			reg-names = "csiphy0",
++				    "csiphy1",
++				    "csiphy2",
++				    "csiphy3",
++				    "vfe0",
++				    "csid0",
++				    "vfe1",
++				    "csid1",
++				    "vfe_lite0",
++				    "csid_lite0",
++				    "vfe_lite1",
++				    "csid_lite1";
++
++			interrupts = <GIC_SPI 477 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 478 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 479 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 448 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 465 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 464 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 467 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 466 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 469 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 468 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 360 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 359 IRQ_TYPE_EDGE_RISING>;
++
++			interrupt-names = "csiphy0",
++					  "csiphy1",
++					  "csiphy2",
++					  "csiphy3",
++					  "vfe0",
++					  "csid0",
++					  "vfe1",
++					  "csid1",
++					  "vfe_lite0",
++					  "csid_lite0",
++					  "vfe_lite1",
++					  "csid_lite1";
++
++			power-domains = <&camcc IFE_0_GDSC>,
++					<&camcc IFE_1_GDSC>,
++					<&camcc TITAN_TOP_GDSC>;
++			power-domain-names = "ife0",
++					     "ife1",
++					     "top";
++
++			clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
++				 <&camcc CAM_CC_CPAS_AHB_CLK>,
++				 <&camcc CAM_CC_CSIPHY0_CLK>,
++				 <&camcc CAM_CC_CSI0PHYTIMER_CLK>,
++				 <&camcc CAM_CC_CSIPHY1_CLK>,
++				 <&camcc CAM_CC_CSI1PHYTIMER_CLK>,
++				 <&camcc CAM_CC_CSIPHY2_CLK>,
++				 <&camcc CAM_CC_CSI2PHYTIMER_CLK>,
++				 <&camcc CAM_CC_CSIPHY3_CLK>,
++				 <&camcc CAM_CC_CSI3PHYTIMER_CLK>,
++				 <&camcc CAM_CC_IFE_0_AXI_CLK>,
++				 <&camcc CAM_CC_IFE_0_CLK>,
++				 <&camcc CAM_CC_IFE_0_CPHY_RX_CLK>,
++				 <&camcc CAM_CC_IFE_0_CSID_CLK>,
++				 <&camcc CAM_CC_IFE_1_AXI_CLK>,
++				 <&camcc CAM_CC_IFE_1_CLK>,
++				 <&camcc CAM_CC_IFE_1_CPHY_RX_CLK>,
++				 <&camcc CAM_CC_IFE_1_CSID_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_0_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_0_CPHY_RX_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_0_CSID_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_1_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_1_CPHY_RX_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_1_CSID_CLK>,
++				 <&gcc GCC_CAMERA_AHB_CLK>,
++				 <&gcc GCC_CAMERA_HF_AXI_CLK>,
++				 <&gcc GCC_CAMERA_SF_AXI_CLK>;
++			clock-names = "camnoc_axi",
++				      "cpas_ahb",
++				      "csiphy0",
++				      "csiphy0_timer",
++				      "csiphy1",
++				      "csiphy1_timer",
++				      "csiphy2",
++				      "csiphy2_timer",
++				      "csiphy3",
++				      "csiphy3_timer",
++				      "vfe0_axi",
++				      "vfe0",
++				      "vfe0_cphy_rx",
++				      "vfe0_csid",
++				      "vfe1_axi",
++				      "vfe1",
++				      "vfe1_cphy_rx",
++				      "vfe1_csid",
++				      "vfe_lite0",
++				      "vfe_lite0_cphy_rx",
++				      "vfe_lite0_csid",
++				      "vfe_lite1",
++				      "vfe_lite1_cphy_rx",
++				      "vfe_lite1_csid",
++				      "gcc_ahb",
++				      "gcc_axi_hf",
++				      "gcc_axi_sf";
++
++			iommus = <&apps_smmu 0x840 0x620>,
++				 <&apps_smmu 0x860 0x620>,
++				 <&apps_smmu 0xA40 0x620>,
++				 <&apps_smmu 0xA60 0x620>,
++				 <&apps_smmu 0xC40 0x620>,
++				 <&apps_smmu 0xC60 0x620>,
++				 <&apps_smmu 0xE40 0x620>,
++				 <&apps_smmu 0xE60 0x620>;
++
++			interconnects = <&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_CAMERA_CFG 0>,
++					<&mmss_noc MASTER_CAMNOC_HF0 0 &mc_virt SLAVE_EBI_CH0 0>,
++					<&mmss_noc MASTER_CAMNOC_HF1 0 &mc_virt SLAVE_EBI_CH0 0>,
++					<&mmss_noc MASTER_CAMNOC_SF 0 &mc_virt SLAVE_EBI_CH0 0>;
++			interconnect-names = "cam_ahb",
++					     "cam_hf_0_mnoc",
++					     "cam_hf_1_mnoc",
++					     "cam_sf_0_mnoc";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@0 {
++					reg = <0>;
++				};
++
++				port@1 {
++					reg = <1>;
++				};
++
++				port@2 {
++					reg = <2>;
++				};
++
++				port@3 {
++					reg = <3>;
++				};
++			};
++		};
++
+ 		camcc: clock-controller@ad00000 {
+ 			compatible = "qcom,sm8150-camcc";
+ 			reg = <0 0x0ad00000 0 0x10000>;
+diff --git a/drivers/base/firmware_loader/fallback.c b/drivers/base/firmware_loader/fallback.c
+--- a/drivers/base/firmware_loader/fallback.c
++++ b/drivers/base/firmware_loader/fallback.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ 
+ #include <linux/types.h>
++#include <linux/kernel.h>
+ #include <linux/kconfig.h>
+ #include <linux/list.h>
+ #include <linux/security.h>
+@@ -192,6 +193,13 @@
+ {
+ 	int ret;
+ 
++	/*
++	 * Never stall do_initcalls() for the 60s usermode helper timeout
++	 * before /init and ueventd can possibly exist.
++	 */
++	if (system_state < SYSTEM_RUNNING)
++		return false;
++
+ 	if (fw_fallback_config.ignore_sysfs_fallback) {
+ 		pr_info_once("Ignoring firmware sysfs fallback due to sysctl knob\n");
+ 		return false;
+diff --git a/drivers/dma-buf/heaps/system_heap.c b/drivers/dma-buf/heaps/system_heap.c
+--- a/drivers/dma-buf/heaps/system_heap.c
++++ b/drivers/dma-buf/heaps/system_heap.c
+@@ -26,6 +26,9 @@
+ #include <linux/vmalloc.h>
+ 
+ #include "recycle_helper.h"
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++#include <linux/flame-audio-heap-identity.h>
++#endif
+ 
+ struct system_heap_buffer {
+ 	struct dma_heap *heap;
+@@ -371,6 +374,32 @@
+ 	.release = system_heap_dma_buf_release,
+ };
+ 
++/* Read-only identity for the separate ordinary audio typed provider. Do not
++ * change flame_is_system_buffer() or any QSEE/heap allocation behavior.
++ * System heap's genuine exporter and private immutable allocation fields
++ * provide the identity, never the user-supplied DMA-BUF name/FD number.
++ */
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++bool flame_audio_system_uncached_buffer(const struct dma_buf *buf, size_t *extent)
++{
++	const struct system_heap_buffer *buffer;
++
++	if (!extent)
++		return false;
++	*extent = 0;
++	if (!buf || buf->ops != &system_heap_buf_ops || !buf->priv)
++		return false;
++	buffer = buf->priv;
++	if (!buffer->uncached || !buffer->heap || !buffer->len ||
++	    buffer->len != buf->size ||
++	    strcmp(dma_heap_get_name(buffer->heap), "system-uncached"))
++		return false;
++	*extent = buf->size;
++	return true;
++}
++
++#endif /* CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH */
++
+ static struct page *alloc_largest_available(unsigned long size,
+ 					    unsigned int max_order)
+ {
+@@ -768,3 +797,9 @@
+ MODULE_LICENSE("GPL v2");
+ MODULE_IMPORT_NS("DMA_BUF");
+ MODULE_IMPORT_NS("DMA_BUF_HEAP");
++
++bool flame_is_system_buffer(const struct dma_buf *buf);
++bool flame_is_system_buffer(const struct dma_buf *buf)
++{
++    return buf && buf->ops == &system_heap_buf_ops;
++}
+diff --git a/drivers/firmware/qcom/qcom_scm-smc.c b/drivers/firmware/qcom/qcom_scm-smc.c
+--- a/drivers/firmware/qcom/qcom_scm-smc.c
++++ b/drivers/firmware/qcom/qcom_scm-smc.c
+@@ -118,7 +118,7 @@
+ }
+ 
+ static int __scm_smc_do(struct device *dev, struct arm_smccc_args *smc,
+-			struct arm_smccc_res *res, bool atomic)
++			struct arm_smccc_res *res, bool atomic, bool retry_busy)
+ {
+ 	int ret, retry_count = 0;
+ 
+@@ -137,6 +137,8 @@
+ 		if (ret)
+ 			return ret;
+ 
++		if (!retry_busy)
++			break;
+ 		if (res->a0 == QCOM_SCM_V2_EBUSY) {
+ 			if (retry_count++ > QCOM_SCM_EBUSY_MAX_RETRY)
+ 				break;
+@@ -148,9 +150,9 @@
+ }
+ 
+ 
+-int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
++static int flame_smc_policy(struct device *dev, const struct qcom_scm_desc *desc,
+ 		   enum qcom_scm_convention qcom_convention,
+-		   struct qcom_scm_res *res, bool atomic)
++		   struct qcom_scm_res *res, bool atomic, bool retry_busy)
+ {
+ 	int arglen = desc->arginfo & 0xf;
+ 	int i, ret;
+@@ -200,7 +202,7 @@
+ 		smc.args[SCM_SMC_LAST_REG_IDX] = qcom_tzmem_to_phys(args_virt);
+ 	}
+ 
+-	ret = __scm_smc_do(dev, &smc, &smc_res, atomic);
++	ret = __scm_smc_do(dev, &smc, &smc_res, atomic, retry_busy);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -213,3 +215,18 @@
+ 	return (long)smc_res.a0 ? qcom_scm_remap_error(smc_res.a0) : 0;
+ 
+ }
++
++int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
++		   enum qcom_scm_convention qcom_convention,
++		   struct qcom_scm_res *res, bool atomic)
++{
++    return flame_smc_policy(dev, desc, qcom_convention, res, atomic, true);
++}
++
++#include "qseecom_scm.h"
++int flame_call_once(struct device *, const struct qcom_scm_desc *, struct qcom_scm_res *);
++int flame_call_once(struct device *dev, const struct qcom_scm_desc *desc,
++                    struct qcom_scm_res *res)
++{
++    return flame_smc_policy(dev, desc, qcom_scm_convention, res, false, false);
++}
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -2489,3 +2489,46 @@
+ 
+ MODULE_DESCRIPTION("Qualcomm Technologies, Inc. SCM driver");
+ MODULE_LICENSE("GPL v2");
++
++#include "qseecom_scm.h"
++int flame_call_once(struct device *, const struct qcom_scm_desc *, struct qcom_scm_res *);
++int qcom_scm_qseecom_call(u32 cmd_id, struct qseecom_scm_desc *desc, bool retry)
++{
++    int ret;
++    struct device *dev = __scm ? __scm->dev : NULL;
++    struct qcom_scm_desc _desc = {
++        .svc = (cmd_id & 0xff00) >> 8,
++        .cmd = (cmd_id & 0xff),
++        .owner = (cmd_id & 0x3f000000) >> 24,
++        .args[0] = desc->args[0],
++        .args[1] = desc->args[1],
++        .args[2] = desc->args[2],
++        .args[3] = desc->args[3],
++        .args[4] = desc->args[4],
++        .args[5] = desc->args[5],
++        .args[6] = desc->args[6],
++        .args[7] = desc->args[7],
++        .args[8] = desc->args[8],
++        .args[9] = desc->args[9],
++        .arginfo = desc->arginfo,
++    };
++    struct qcom_scm_res res = {};
++
++    if (!dev)
++        return -ENODEV;
++    if (__get_convention() != SMC_CONVENTION_ARM_64)
++        return -EOPNOTSUPP;
++    if ((desc->arginfo & 0xf) > ARRAY_SIZE(_desc.args))
++        return -EINVAL;
++
++    if (retry)
++        ret = qcom_scm_call(dev, &_desc, &res);
++    else
++        ret = flame_call_once(dev, &_desc, &res);
++
++    desc->ret[0] = res.result[0];
++    desc->ret[1] = res.result[1];
++    desc->ret[2] = res.result[2];
++
++    return ret;
++}
+diff --git a/drivers/firmware/qcom/qseecom_scm.h b/drivers/firmware/qcom/qseecom_scm.h
+--- /dev/null
++++ b/drivers/firmware/qcom/qseecom_scm.h
+@@ -0,0 +1,96 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (c) 2010-2020,2021 The Linux Foundation. All rights reserved.
++ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
++ */
++
++#ifndef __MACH_SCM_H
++#define __MACH_SCM_H
++
++#include <linux/types.h>
++
++#define SCM_SVC_BOOT			0x1
++#define SCM_SVC_PIL			0x2
++#define SCM_SVC_UTIL			0x3
++#define SCM_SVC_TZ			0x4
++#define SCM_SVC_IO			0x5
++#define SCM_SVC_INFO			0x6
++#define SCM_SVC_SSD			0x7
++#define SCM_SVC_FUSE			0x8
++#define SCM_SVC_PWR			0x9
++#define SCM_SVC_MP			0xC
++#define SCM_SVC_DCVS			0xD
++#define SCM_SVC_ES			0x10
++#define SCM_SVC_HDCP			0x11
++#define SCM_SVC_MDTP			0x12
++#define SCM_SVC_LMH			0x13
++#define SCM_SVC_SMMU_PROGRAM		0x15
++#define SCM_SVC_QDSS			0x16
++#define SCM_SVC_RTIC			0x19
++#define SCM_SVC_TZSCHEDULER		0xFC
++
++#define SCM_FUSE_READ			0x7
++#define SCM_CMD_HDCP			0x01
++
++/* SCM Features */
++#define SCM_SVC_SEC_CAMERA		0xD
++
++#define DEFINE_SCM_BUFFER(__n) \
++static char __n[PAGE_SIZE] __aligned(PAGE_SIZE)
++
++#define SCM_BUFFER_SIZE(__buf)	sizeof(__buf)
++
++#define SCM_BUFFER_PHYS(__buf)	virt_to_phys(__buf)
++
++#define SCM_SIP_FNID(s, c) (((((s) & 0xFF) << 8) | ((c) & 0xFF)) | 0x02000000)
++#define SCM_QSEEOS_FNID(s, c) (((((s) & 0xFF) << 8) | ((c) & 0xFF)) | \
++			      0x32000000)
++#define SCM_SVC_ID(s) (((s) & 0xFF00) >> 8)
++
++#define MAX_SCM_ARGS 10
++#define MAX_SCM_RETS 3
++
++enum scm_arg_types {
++	SCM_VAL,
++	SCM_RO,
++	SCM_RW,
++	SCM_BUFVAL,
++};
++
++#define SCM_ARGS_IMPL(num, a, b, c, d, e, f, g, h, i, j, ...) (\
++			(((a) & 0xff) << 4) | \
++			(((b) & 0xff) << 6) | \
++			(((c) & 0xff) << 8) | \
++			(((d) & 0xff) << 10) | \
++			(((e) & 0xff) << 12) | \
++			(((f) & 0xff) << 14) | \
++			(((g) & 0xff) << 16) | \
++			(((h) & 0xff) << 18) | \
++			(((i) & 0xff) << 20) | \
++			(((j) & 0xff) << 22) | \
++			(num & 0xffff))
++
++#define SCM_ARGS(...) SCM_ARGS_IMPL(__VA_ARGS__, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
++
++struct qseecom_scm_desc {
++	u32 arginfo;
++	u64 args[MAX_SCM_ARGS];
++	u64 ret[MAX_SCM_RETS];
++};
++
++#if IS_ENABLED(CONFIG_QCOM_SCM)
++
++int qcom_scm_qseecom_call(u32 cmd_id, struct qseecom_scm_desc *desc,
++			  bool retry);
++
++#else
++
++static inline int qcom_scm_qseecom_call(u32 cmd_id,
++					struct qseecom_scm_desc *desc,
++					bool retry)
++{
++	return -ENODEV;
++}
++
++#endif
++#endif
+diff --git a/drivers/of/platform.c b/drivers/of/platform.c
+--- a/drivers/of/platform.c
++++ b/drivers/of/platform.c
+@@ -129,6 +129,11 @@
+ 	device_set_node(&dev->dev, of_fwnode_handle(of_node_get(np)));
+ 	dev->dev.parent = parent ? : &platform_bus;
+ 
++	if (!bus_id && np->parent && !np->parent->parent &&
++	    of_node_name_eq(np, "soc") &&
++	    of_machine_is_compatible("google,floral-sm8150"))
++		bus_id = "soc";
++
+ 	if (bus_id)
+ 		dev_set_name(&dev->dev, "%s", bus_id);
+ 	else
+diff --git a/drivers/rpmsg/qcom_glink_native.c b/drivers/rpmsg/qcom_glink_native.c
+--- a/drivers/rpmsg/qcom_glink_native.c
++++ b/drivers/rpmsg/qcom_glink_native.c
+@@ -1421,7 +1421,7 @@
+ 
+ static int qcom_glink_request_intent(struct qcom_glink *glink,
+ 				     struct glink_channel *channel,
+-				     size_t size)
++				     size_t size, bool bounded)
+ {
+ 	struct {
+ 		u16 id;
+@@ -1431,7 +1431,12 @@
+ 
+ 	int ret;
+ 
+-	mutex_lock(&channel->intent_req_lock);
++	if (bounded) {
++		if (!mutex_trylock(&channel->intent_req_lock))
++			return -EBUSY;
++	} else {
++		mutex_lock(&channel->intent_req_lock);
++	}
+ 
+ 	WRITE_ONCE(channel->intent_req_result, -1);
+ 	WRITE_ONCE(channel->intent_received, false);
+@@ -1444,7 +1449,7 @@
+ 					      channel->lcid, channel->rcid,
+ 					      cmd.size);
+ 
+-	ret = qcom_glink_tx(glink, &cmd, sizeof(cmd), NULL, 0, true);
++	ret = qcom_glink_tx(glink, &cmd, sizeof(cmd), NULL, 0, !bounded);
+ 	if (ret)
+ 		goto unlock;
+ 
+@@ -1453,7 +1458,7 @@
+ 				 (READ_ONCE(channel->intent_req_result) > 0 &&
+ 				  READ_ONCE(channel->intent_received)) ||
+ 				 glink->abort_tx,
+-				 10 * HZ);
++				 bounded ? msecs_to_jiffies(1500) : 10 * HZ);
+ 	if (!ret) {
+ 		dev_err(glink->dev, "intent request timed out\n");
+ 		ret = -ETIMEDOUT;
+@@ -1468,6 +1473,55 @@
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++#include <linux/soc/qcom/flame-apr-space.h>
++/* A trysend cannot request a larger intent. Ask once before the single
++ * real APR send. No spinlock held while waiting. An intent may be taken
++ * by a concurrent sender: trysend will check ownership again or fail.
++ */
++static bool flame_available(struct glink_channel *channel, unsigned int bytes)
++{
++	struct glink_core_rx_intent *intent;
++	unsigned long flags;
++	bool found = false;
++	int id;
++
++	spin_lock_irqsave(&channel->intent_lock, flags);
++	idr_for_each_entry(&channel->riids, intent, id) {
++		if (!intent->in_use && intent->size >= bytes) {
++			found = true;
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&channel->intent_lock, flags);
++	return found;
++}
++
++int flame_glink_prepare(struct rpmsg_endpoint *ept, unsigned int bytes)
++{
++	struct glink_channel *channel;
++	struct qcom_glink *glink;
++	int ret;
++
++	if (!ept || ept->ops != &glink_endpoint_ops ||
++	    (bytes != 4200 && bytes != 1340 && bytes != 572))
++		return -EINVAL;
++	channel = to_glink_channel(ept);
++	glink = channel->glink;
++	if (!channel->name || strcmp(channel->name, "apr_audio_svc") ||
++	    READ_ONCE(glink->abort_tx))
++		return -ENODEV;
++	if (bytes + 16 >= glink->tx_pipe->length)
++		return -EMSGSIZE;
++	if (glink->intentless || flame_available(channel, bytes))
++		return 0;
++	ret = qcom_glink_request_intent(glink, channel, bytes, true);
++	if (ret)
++		return ret;
++	return flame_available(channel, bytes) ? 0 : -ENOBUFS;
++}
++#endif
++
+ static int __qcom_glink_send(struct glink_channel *channel,
+ 			     void *data, int len, bool wait)
+ {
+@@ -1509,7 +1563,7 @@
+ 			if (!wait)
+ 				return -EBUSY;
+ 
+-			ret = qcom_glink_request_intent(glink, channel, len);
++			ret = qcom_glink_request_intent(glink, channel, len, false);
+ 			if (ret < 0)
+ 				return ret;
+ 		}
+diff --git a/drivers/scsi/sg.c b/drivers/scsi/sg.c
+--- a/drivers/scsi/sg.c
++++ b/drivers/scsi/sg.c
+@@ -280,7 +280,7 @@
+ 
+ /* Returns 0 on success, else a negated errno value */
+ static int
+-sg_open(struct inode *inode, struct file *filp)
++sg_open_v20_impl(struct inode *inode, struct file *filp)
+ {
+ 	int dev = iminor(inode);
+ 	int flags = filp->f_flags;
+@@ -373,6 +373,23 @@
+ 	return retval;
+ }
+ 
++static int
++sg_open(struct inode *inode, struct file *file)
++{
++    static atomic_t seen = ATOMIC_INIT(0);
++    static atomic_t errors = ATOMIC_INIT(0);
++    long result = sg_open_v20_impl(inode, file);
++    if (0 && !strcmp(current->comm,"flame-kms"))
++        return result;
++    if (((result < 0) && atomic_inc_return(&errors) <= 32) ||
++        (result >= 0 && atomic_inc_return(&seen) <= 2)) {
++        pr_info("FL20DEV 7 %u %u\n", 0U,
++                result < 0 && result >= -4095 ? (unsigned int)-result : 0U);
++    }
++    return result;
++}
++
++
+ /* Release resources associated with a successful sg_open()
+  * Returns 0 on success, else a negated errno value */
+ static int
+@@ -1144,7 +1161,7 @@
+ }
+ 
+ static long
+-sg_ioctl(struct file *filp, unsigned int cmd_in, unsigned long arg)
++sg_ioctl_v20_impl(struct file *filp, unsigned int cmd_in, unsigned long arg)
+ {
+ 	void __user *p = (void __user *)arg;
+ 	Sg_device *sdp;
+@@ -1160,6 +1177,23 @@
+ 	return scsi_ioctl(sdp->device, filp->f_mode & FMODE_WRITE, cmd_in, p);
+ }
+ 
++static long
++sg_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++    static atomic_t seen = ATOMIC_INIT(0);
++    static atomic_t errors = ATOMIC_INIT(0);
++    long result = sg_ioctl_v20_impl(file, cmd, arg);
++    if (0 && !strcmp(current->comm,"flame-kms"))
++        return result;
++    if (((result < 0) && atomic_inc_return(&errors) <= 32) ||
++        (result >= 0 && atomic_inc_return(&seen) <= 2)) {
++        pr_info("FL20DEV 8 %u %u\n", ((cmd == SG_IO || cmd == SG_GET_KEEP_ORPHAN || cmd == 0x5388U) ? cmd : 0U),
++                result < 0 && result >= -4095 ? (unsigned int)-result : 0U);
++    }
++    return result;
++}
++
++
+ static __poll_t
+ sg_poll(struct file *filp, poll_table * wait)
+ {
+diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
+--- a/drivers/soc/qcom/apr.c
++++ b/drivers/soc/qcom/apr.c
+@@ -6,6 +6,7 @@
+ #include <linux/module.h>
+ #include <linux/device.h>
+ #include <linux/spinlock.h>
++#include <linux/mutex.h>
+ #include <linux/idr.h>
+ #include <linux/slab.h>
+ #include <linux/workqueue.h>
+@@ -29,6 +30,8 @@
+ 	struct device *dev;
+ 	spinlock_t svcs_lock;
+ 	spinlock_t rx_lock;
++	struct mutex apr_rx_dispatch_lock; /* APR callback vs driver unbind */
++	bool rx_stopping;
+ 	struct idr svcs_idr;
+ 	int dest_domain_id;
+ 	int type;
+@@ -74,6 +77,22 @@
+ }
+ EXPORT_SYMBOL_GPL(apr_send_pkt);
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++#include <linux/soc/qcom/flame-apr-space.h>
++int flame_apr_prepare(const struct apr_device *svc, unsigned int bytes)
++{
++	struct packet_router *router;
++
++	if (!svc || !svc->dev.parent)
++		return -ENODEV;
++	router = dev_get_drvdata(svc->dev.parent);
++	if (!router || router != svc->svc.pr || router->type != PR_TYPE_APR ||
++	    READ_ONCE(router->rx_stopping))
++		return -ENODEV;
++	return flame_glink_prepare(router->ch, bytes);
++}
++#endif
++
+ void gpr_free_port(gpr_port_t *port)
+ {
+ 	struct packet_router *gpr = port->pr;
+@@ -165,6 +184,8 @@
+ 	struct apr_rx_buf *abuf;
+ 	unsigned long flags;
+ 
++	if (!apr)
++		return -ENODEV;
+ 	if (len <= APR_HDR_SIZE) {
+ 		dev_err(apr->dev, "APR: Improper apr pkt received:%p %d\n",
+ 			buf, len);
+@@ -179,10 +200,14 @@
+ 	memcpy(abuf->buf, buf, len);
+ 
+ 	spin_lock_irqsave(&apr->rx_lock, flags);
++	if (apr->rx_stopping) {
++		spin_unlock_irqrestore(&apr->rx_lock, flags);
++		kfree(abuf);
++		return -ENODEV;
++	}
+ 	list_add_tail(&abuf->node, &apr->rx_list);
+-	spin_unlock_irqrestore(&apr->rx_lock, flags);
+-
+ 	queue_work(apr->rxwq, &apr->rx_work);
++	spin_unlock_irqrestore(&apr->rx_lock, flags);
+ 
+ 	return 0;
+ }
+@@ -191,9 +216,9 @@
+ {
+ 	uint16_t hdr_size, msg_type, ver, svc_id;
+ 	struct pkt_router_svc *svc;
+-	struct apr_device *adev;
++	struct apr_device *adev = NULL;
+ 	struct apr_driver *adrv = NULL;
+-	struct apr_resp_pkt resp;
++	struct apr_resp_pkt resp = {};
+ 	struct apr_hdr *hdr;
+ 	unsigned long flags;
+ 	void *buf = abuf->buf;
+@@ -205,7 +230,7 @@
+ 		return -EINVAL;
+ 
+ 	hdr_size = APR_HDR_FIELD_SIZE_BYTES(hdr->hdr_field);
+-	if (hdr_size < APR_HDR_SIZE) {
++	if (hdr_size < APR_HDR_SIZE || hdr_size > len) {
+ 		dev_err(apr->dev, "APR: Wrong hdr size:%d\n", hdr_size);
+ 		return -EINVAL;
+ 	}
+@@ -230,18 +255,24 @@
+ 	}
+ 
+ 	svc_id = hdr->dest_svc;
++	/* The router's single receive worker must not borrow a driver pointer
++	 * past APR service unbind. The bus remove path closes admission and
++	 * drains this mutex BEFORE invoking the service's actual remove.
++	 * Do not take device_lock here: consumer teardown may wait for ACKs.
++	 */
++	mutex_lock(&apr->apr_rx_dispatch_lock);
+ 	spin_lock_irqsave(&apr->svcs_lock, flags);
+ 	svc = idr_find(&apr->svcs_idr, svc_id);
+-	if (svc && svc->dev->driver) {
++	if (svc) {
+ 		adev = svc_to_apr_device(svc);
+-		adrv = to_apr_driver(adev->dev.driver);
++		if (adev->dev.driver && dev_get_drvdata(&adev->dev))
++			adrv = to_apr_driver(adev->dev.driver);
+ 	}
+ 	spin_unlock_irqrestore(&apr->svcs_lock, flags);
+ 
+-	if (!adrv || !adev) {
+-		dev_err(apr->dev, "APR: service is not registered (%d)\n",
+-			svc_id);
+-		return -EINVAL;
++	if (!adrv || !adrv->callback) {
++		mutex_unlock(&apr->apr_rx_dispatch_lock);
++		return -ENODEV;
+ 	}
+ 
+ 	resp.hdr = *hdr;
+@@ -255,6 +286,7 @@
+ 		resp.payload = buf + hdr_size;
+ 
+ 	adrv->callback(adev, &resp);
++	mutex_unlock(&apr->apr_rx_dispatch_lock);
+ 
+ 	return 0;
+ }
+@@ -315,26 +347,29 @@
+ static void apr_rxwq(struct work_struct *work)
+ {
+ 	struct packet_router *apr = container_of(work, struct packet_router, rx_work);
+-	struct apr_rx_buf *abuf, *b;
++	struct apr_rx_buf *abuf;
+ 	unsigned long flags;
+ 
+-	if (!list_empty(&apr->rx_list)) {
+-		list_for_each_entry_safe(abuf, b, &apr->rx_list, node) {
+-			switch (apr->type) {
+-			case PR_TYPE_APR:
+-				apr_do_rx_callback(apr, abuf);
+-				break;
+-			case PR_TYPE_GPR:
+-				gpr_do_rx_callback(apr, abuf);
+-				break;
+-			default:
+-				break;
+-			}
+-			spin_lock_irqsave(&apr->rx_lock, flags);
+-			list_del(&abuf->node);
++	for (;;) {
++		spin_lock_irqsave(&apr->rx_lock, flags);
++		if (list_empty(&apr->rx_list)) {
+ 			spin_unlock_irqrestore(&apr->rx_lock, flags);
+-			kfree(abuf);
++			break;
++		}
++		abuf = list_first_entry(&apr->rx_list, struct apr_rx_buf, node);
++		list_del(&abuf->node);
++		spin_unlock_irqrestore(&apr->rx_lock, flags);
++		switch (apr->type) {
++		case PR_TYPE_APR:
++			apr_do_rx_callback(apr, abuf);
++			break;
++		case PR_TYPE_GPR:
++			gpr_do_rx_callback(apr, abuf);
++			break;
++		default:
++			break;
+ 		}
++		kfree(abuf);
+ 	}
+ }
+ 
+@@ -361,15 +396,54 @@
+ 	return 0;
+ }
+ 
++static void apr_unpublish_service(struct packet_router *apr, struct apr_device *adev)
++{
++	mutex_lock(&apr->apr_rx_dispatch_lock);
++	spin_lock(&apr->svcs_lock);
++	if (idr_find(&apr->svcs_idr, adev->svc.id) == &adev->svc)
++		idr_remove(&apr->svcs_idr, adev->svc.id);
++	spin_unlock(&apr->svcs_lock);
++	mutex_unlock(&apr->apr_rx_dispatch_lock);
++}
++
++static int apr_republish_service(struct packet_router *apr, struct apr_device *adev)
++{
++	struct pkt_router_svc *svc;
++	int ret = 0;
++
++	mutex_lock(&apr->apr_rx_dispatch_lock);
++	spin_lock(&apr->svcs_lock);
++	svc = idr_find(&apr->svcs_idr, adev->svc.id);
++	if (!svc) {
++		ret = idr_alloc(&apr->svcs_idr, &adev->svc, adev->svc.id,
++				adev->svc.id + 1, GFP_ATOMIC);
++		if (ret >= 0)
++			ret = 0;
++	} else if (svc != &adev->svc) {
++		ret = -EBUSY;
++	}
++	spin_unlock(&apr->svcs_lock);
++	mutex_unlock(&apr->apr_rx_dispatch_lock);
++	return ret;
++}
++
+ static int apr_device_probe(struct device *dev)
+ {
+ 	struct apr_device *adev = to_apr_device(dev);
+ 	struct apr_driver *adrv = to_apr_driver(dev->driver);
++	struct packet_router *apr = dev_get_drvdata(adev->dev.parent);
+ 	int ret;
+ 
++	if (apr->type == PR_TYPE_APR) {
++		ret = apr_republish_service(apr, adev);
++		if (ret)
++			return ret;
++	}
+ 	ret = adrv->probe(adev);
+ 	if (!ret)
+ 		adev->svc.callback = adrv->gpr_callback;
++	else if (apr->type == PR_TYPE_APR)
++		apr_unpublish_service(apr, adev);
+ 
+ 	return ret;
+ }
+@@ -380,11 +454,20 @@
+ 	struct apr_driver *adrv = to_apr_driver(dev->driver);
+ 	struct packet_router *apr = dev_get_drvdata(adev->dev.parent);
+ 
++	/* Device links already unbound consumers before bus remove. Ordinary
++	 * consumers were able to receive ACKs during their teardown. Only
++	 * now close APR receive admission and drain the last callback before
++	 * the client releases its drvdata. GPR follows its existing path.
++	 */
++	if (apr->type == PR_TYPE_APR)
++		apr_unpublish_service(apr, adev);
+ 	if (adrv->remove)
+ 		adrv->remove(adev);
+-	spin_lock(&apr->svcs_lock);
+-	idr_remove(&apr->svcs_idr, adev->svc.id);
+-	spin_unlock(&apr->svcs_lock);
++	if (apr->type != PR_TYPE_APR) {
++		spin_lock(&apr->svcs_lock);
++		idr_remove(&apr->svcs_idr, adev->svc.id);
++		spin_unlock(&apr->svcs_lock);
++	}
+ }
+ 
+ static int apr_uevent(const struct device *dev, struct kobj_uevent_env *env)
+@@ -420,6 +503,8 @@
+ 	if (!adev)
+ 		return -ENOMEM;
+ 
++	device_initialize(&adev->dev);
++	adev->dev.release = apr_dev_release;
+ 	adev->svc_id = svc_id;
+ 	svc = &adev->svc;
+ 
+@@ -436,48 +521,56 @@
+ 
+ 	switch (apr->type) {
+ 	case PR_TYPE_APR:
+-		dev_set_name(&adev->dev, "aprsvc:%s:%x:%x", adev->name,
+-			     domain_id, svc_id);
++		ret = dev_set_name(&adev->dev, "aprsvc:%s:%x:%x", adev->name,
++				   domain_id, svc_id);
+ 		break;
+ 	case PR_TYPE_GPR:
+-		dev_set_name(&adev->dev, "gprsvc:%s:%x:%x", adev->name,
+-			     domain_id, svc_id);
++		ret = dev_set_name(&adev->dev, "gprsvc:%s:%x:%x", adev->name,
++				   domain_id, svc_id);
+ 		break;
+ 	default:
++		ret = -EINVAL;
+ 		break;
+ 	}
++	if (ret)
++		goto out_put;
+ 
+ 	adev->dev.bus = &aprbus;
+ 	adev->dev.parent = dev;
+ 	adev->dev.of_node = np;
+-	adev->dev.release = apr_dev_release;
+ 	adev->dev.driver = NULL;
+ 
+-	spin_lock(&apr->svcs_lock);
+-	ret = idr_alloc(&apr->svcs_idr, svc, svc_id, svc_id + 1, GFP_ATOMIC);
+-	spin_unlock(&apr->svcs_lock);
+-	if (ret < 0) {
+-		dev_err(dev, "idr_alloc failed: %d\n", ret);
+-		goto out;
+-	}
+-
+ 	/* Protection domain is optional, it does not exist on older platforms */
+ 	ret = of_property_read_string_index(np, "qcom,protection-domain",
+ 					    1, &adev->service_path);
+ 	if (ret < 0 && ret != -EINVAL) {
+ 		dev_err(dev, "Failed to read second value of qcom,protection-domain\n");
+-		goto out;
++		goto out_put;
++	}
++	spin_lock(&apr->svcs_lock);
++	ret = idr_alloc(&apr->svcs_idr, svc, svc_id, svc_id + 1, GFP_ATOMIC);
++	spin_unlock(&apr->svcs_lock);
++	if (ret < 0) {
++		dev_err(dev, "idr_alloc failed: %d\n", ret);
++		goto out_put;
+ 	}
+ 
+ 	dev_info(dev, "Adding APR/GPR dev: %s\n", dev_name(&adev->dev));
+ 
+-	ret = device_register(&adev->dev);
+-	if (ret) {
+-		dev_err(dev, "device_register failed: %d\n", ret);
+-		put_device(&adev->dev);
+-	}
++	ret = device_add(&adev->dev);
++	if (!ret)
++		return 0;
+ 
+-out:
++	dev_err(dev, "device_add failed: %d\n", ret);
++	if (apr->type == PR_TYPE_APR) {
++		apr_unpublish_service(apr, adev);
++	} else {
++		spin_lock(&apr->svcs_lock);
++		idr_remove(&apr->svcs_idr, svc_id);
++		spin_unlock(&apr->svcs_lock);
++	}
++out_put:
++	put_device(&adev->dev);
+ 	return ret;
+ }
+ 
+@@ -560,17 +653,54 @@
+ 	}
+ }
+ 
+-static int apr_remove_device(struct device *dev, void *svc_path)
++static bool apr_matches_service_path(const struct apr_device *adev, const char *path)
++{
++	return !path || (adev->service_path && !strcmp(adev->service_path, path));
++}
++
++static int apr_notify_service_lost(struct device *dev, void *svc_path)
+ {
+ 	struct apr_device *adev = to_apr_device(dev);
++	struct packet_router *apr = dev_get_drvdata(dev->parent);
++	struct apr_driver *adrv;
+ 
+-	if (svc_path && adev->service_path) {
+-		if (!strcmp(adev->service_path, (char *)svc_path))
+-			device_unregister(&adev->dev);
+-	} else {
+-		device_unregister(&adev->dev);
+-	}
++	if (apr->type != PR_TYPE_APR || !apr_matches_service_path(adev, svc_path))
++		return 0;
++	/* Signal every affected supplier before removing ANY supplier, since
++	 * one consumer can depend on both CORE and AFE. No fabricated ACK or
++	 * resource release is performed in this notification. */
++	/* Do not wait for device_lock: driver-core may be holding that lock
++	 * while a linked consumer waits for the very request we must wake.
++	 * The receive-admission mutex pins the published service against its
++	 * bus remove path without taking a driver-core lock. */
++	mutex_lock(&apr->apr_rx_dispatch_lock);
++	spin_lock(&apr->svcs_lock);
++	adrv = NULL;
++	if (idr_find(&apr->svcs_idr, adev->svc.id) == &adev->svc &&
++	    dev->driver && dev_get_drvdata(dev))
++		adrv = to_apr_driver(dev->driver);
++	spin_unlock(&apr->svcs_lock);
++	if (adrv && adrv->service_lost)
++		adrv->service_lost(adev);
++	mutex_unlock(&apr->apr_rx_dispatch_lock);
++	return 0;
++}
+ 
++static int apr_remove_device(struct device *dev, void *svc_path)
++{
++	struct apr_device *adev = to_apr_device(dev);
++	struct packet_router *apr = dev_get_drvdata(dev->parent);
++
++	if (!apr_matches_service_path(adev, svc_path))
++		return 0;
++	/* An unbound APR child has no bus remove callback. Keep its device
++	 * reference through unregister and final exact IDR withdrawal too;
++	 * bound children already withdrew it before their client remove. */
++	get_device(dev);
++	device_unregister(dev);
++	if (apr->type == PR_TYPE_APR)
++		apr_unpublish_service(apr, adev);
++	put_device(dev);
+ 	return 0;
+ }
+ 
+@@ -583,11 +713,21 @@
+ 		of_register_apr_devices(apr->dev, svc_path);
+ 		break;
+ 	case SERVREG_SERVICE_STATE_DOWN:
++		device_for_each_child(apr->dev, svc_path, apr_notify_service_lost);
+ 		device_for_each_child(apr->dev, svc_path, apr_remove_device);
+ 		break;
+ 	}
+ }
+ 
++static void apr_stop_rx(struct packet_router *apr)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&apr->rx_lock, flags);
++	apr->rx_stopping = true;
++	spin_unlock_irqrestore(&apr->rx_lock, flags);
++}
++
+ static int apr_probe(struct rpmsg_device *rpdev)
+ {
+ 	struct device *dev = &rpdev->dev;
+@@ -614,7 +754,6 @@
+ 		return ret;
+ 	}
+ 
+-	dev_set_drvdata(dev, apr);
+ 	apr->ch = rpdev->ept;
+ 	apr->dev = dev;
+ 	apr->rxwq = create_singlethread_workqueue("qcom_apr_rx");
+@@ -623,6 +762,14 @@
+ 		return -ENOMEM;
+ 	}
+ 	INIT_WORK(&apr->rx_work, apr_rxwq);
++	INIT_LIST_HEAD(&apr->rx_list);
++	spin_lock_init(&apr->rx_lock);
++	spin_lock_init(&apr->svcs_lock);
++	mutex_init(&apr->apr_rx_dispatch_lock);
++	idr_init(&apr->svcs_idr);
++	/* Receive may start at any time after publication, so all queue and
++	 * callback admission state must already exist. */
++	dev_set_drvdata(dev, apr);
+ 
+ 	apr->pdr = pdr_handle_alloc(apr_pd_status, apr);
+ 	if (IS_ERR(apr->pdr)) {
+@@ -631,11 +778,6 @@
+ 		goto destroy_wq;
+ 	}
+ 
+-	INIT_LIST_HEAD(&apr->rx_list);
+-	spin_lock_init(&apr->rx_lock);
+-	spin_lock_init(&apr->svcs_lock);
+-	idr_init(&apr->svcs_idr);
+-
+ 	ret = of_apr_add_pd_lookups(dev);
+ 	if (ret)
+ 		goto handle_release;
+@@ -645,8 +787,12 @@
+ 	return 0;
+ 
+ handle_release:
++	apr_stop_rx(apr);
+ 	pdr_handle_release(apr->pdr);
++	device_for_each_child(dev, NULL, apr_notify_service_lost);
++	device_for_each_child(dev, NULL, apr_remove_device);
+ destroy_wq:
++	apr_stop_rx(apr);
+ 	destroy_workqueue(apr->rxwq);
+ 	return ret;
+ }
+@@ -655,7 +801,9 @@
+ {
+ 	struct packet_router *apr = dev_get_drvdata(&rpdev->dev);
+ 
++	apr_stop_rx(apr);
+ 	pdr_handle_release(apr->pdr);
++	device_for_each_child(&rpdev->dev, NULL, apr_notify_service_lost);
+ 	device_for_each_child(&rpdev->dev, NULL, apr_remove_device);
+ 	destroy_workqueue(apr->rxwq);
+ }
+diff --git a/drivers/soc/qcom/socinfo.c b/drivers/soc/qcom/socinfo.c
+--- a/drivers/soc/qcom/socinfo.c
++++ b/drivers/soc/qcom/socinfo.c
+@@ -174,6 +174,10 @@
+ struct qcom_socinfo {
+ 	struct soc_device *soc_dev;
+ 	struct soc_device_attribute attr;
++	struct device_attribute hw_platform_attr;
++	struct attribute *hw_platform_attrs[2];
++	struct attribute_group hw_platform_group;
++	const char *hw_platform_name;
+ #ifdef CONFIG_DEBUG_FS
+ 	struct dentry *dbg_root;
+ 	struct socinfo_params info;
+@@ -783,6 +787,82 @@
+ static void socinfo_debugfs_exit(struct qcom_socinfo *qcom_socinfo) {  }
+ #endif /* CONFIG_DEBUG_FS */
+ 
++/* The downstream Qualcomm hw_platform ABI exposes the original SMEM board
++ * class, not the DT model or the audio card name.  Keep unknown values absent.
++ * IDs and spelling match the Google/Qualcomm socinfo ABI (SM8xxx era).
++ */
++static const char *const socinfo_hw_platform_names[] = {
++	[0] = "Unknown",
++	[1] = "Surf",
++	[2] = "FFA",
++	[3] = "Fluid",
++	[4] = "SVLTE_FFA",
++	[5] = "OEM",
++	[7] = "MDM_MTP_NO_DISPLAY",
++	[8] = "MTP",
++	[9] = "Liquid",
++	[10] = "Dragon",
++	[11] = "QRD",
++	[13] = "HRD",
++	[14] = "DTV",
++	[21] = "RCM",
++	[23] = "STP",
++	[24] = "SBC",
++	[25] = "ADP",
++	[31] = "HDK",
++	[32] = "IOT",
++	[34] = "IDP",
++};
++
++static const char *socinfo_hw_platform_name(const struct socinfo *info,
++					    size_t item_size)
++{
++	u32 fmt, platform;
++
++	/* The hardware_platform field first appears in SMEM format 0.3. */
++	if (item_size < offsetofend(struct socinfo, hw_plat))
++		return NULL;
++	fmt = le32_to_cpu(info->fmt);
++	if (SOCINFO_MAJOR(fmt) || SOCINFO_MINOR(fmt) < 3)
++		return NULL;
++
++	platform = le32_to_cpu(info->hw_plat);
++	if (platform >= ARRAY_SIZE(socinfo_hw_platform_names))
++		return NULL;
++	return socinfo_hw_platform_names[platform];
++}
++
++static ssize_t socinfo_hw_platform_show(struct device *dev,
++					struct device_attribute *attr, char *buf)
++{
++	struct qcom_socinfo *qs = container_of(attr, struct qcom_socinfo,
++					      hw_platform_attr);
++
++	/* Immutable per-probe snapshot; no fallback or writable override. */
++	if (!qs->hw_platform_name)
++		return -ENODATA;
++	return sysfs_emit(buf, "%s\n", qs->hw_platform_name);
++}
++
++static void socinfo_hw_platform_init(struct qcom_socinfo *qs,
++				     const struct socinfo *info, size_t item_size)
++{
++	qs->hw_platform_name = socinfo_hw_platform_name(info, item_size);
++	if (!qs->hw_platform_name)
++		return;
++
++	/* The per-instance group exists before soc_device_register() and is
++	 * removed by soc_device_unregister() before qs's devm lifetime ends.
++	 */
++	sysfs_attr_init(&qs->hw_platform_attr.attr);
++	qs->hw_platform_attr.attr.name = "hw_platform";
++	qs->hw_platform_attr.attr.mode = 0444;
++	qs->hw_platform_attr.show = socinfo_hw_platform_show;
++	qs->hw_platform_attrs[0] = &qs->hw_platform_attr.attr;
++	qs->hw_platform_group.attrs = qs->hw_platform_attrs;
++	qs->attr.custom_attr_group = &qs->hw_platform_group;
++}
++
+ static int qcom_socinfo_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_socinfo *qs;
+@@ -819,6 +899,8 @@
+ 			return -ENOMEM;
+ 	}
+ 
++	socinfo_hw_platform_init(qs, info, item_size);
++
+ 	qs->soc_dev = soc_device_register(&qs->attr);
+ 	if (IS_ERR(qs->soc_dev))
+ 		return PTR_ERR(qs->soc_dev);
+diff --git a/drivers/spi/spi-geni-qcom.c b/drivers/spi/spi-geni-qcom.c
+--- a/drivers/spi/spi-geni-qcom.c
++++ b/drivers/spi/spi-geni-qcom.c
+@@ -498,10 +498,12 @@
+ 		return ret;
+ 	}
+ 
+-	if (!xfer->cs_change) {
+-		if (!list_is_last(&xfer->transfer_list, &spi->cur_msg->transfers))
+-			peripheral.fragmentation = FRAGMENTATION;
+-	}
++	/*
++	 * Keep CS across middle transfers by default, and after the final
++	 * transfer only when requested (e.g. Citadel header and wait phases).
++	 */
++	peripheral.fragmentation = list_is_last(&xfer->transfer_list, &spi->cur_msg->transfers) ?
++				   xfer->cs_change : !xfer->cs_change;
+ 
+ 	if (peripheral.cmd & SPI_RX) {
+ 		dmaengine_slave_config(mas->rx, &config);
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -9516,7 +9516,114 @@
+ 	.ondemand_data.downdifferential	= 5,
+ };
+ 
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Flame vendor UFS_QUERY ABI, descriptor reads only. */
++#include <linux/uaccess.h>
++#include <linux/of.h>
++struct flame_query_header {
++    __u32 opcode;
++    __u8 idn, pad;
++    __u16 capacity;
++};
++static_assert(sizeof(struct flame_query_header) == 8);
++
++static int flame_desc_read(struct scsi_device *sdev, void __user *arg,
++                           unsigned int *kind)
++{
++    struct ufs_hba *hba = shost_priv(sdev->host);
++    struct flame_query_header q;
++    u8 index = 0, *data;
++    struct device *wlun = NULL;
++    unsigned long flags;
++    int rc, len = QUERY_DESC_MAX_SIZE;
++
++    if (copy_from_user(&q, arg, sizeof(q)))
++        return -EFAULT;
++    if (q.opcode != UPIU_QUERY_OPCODE_READ_DESC)
++        return -EOPNOTSUPP;
++    if (q.capacity < QUERY_DESC_MIN_SIZE)
++        return -EINVAL;
++    switch (q.idn) {
++    case QUERY_DESC_IDN_DEVICE:
++        *kind = 1;
++        break;
++    case QUERY_DESC_IDN_GEOMETRY:
++        *kind = 2;
++        break;
++    case QUERY_DESC_IDN_UNIT:
++        *kind = 3;
++        index = ufshcd_scsi_to_upiu_lun(sdev->lun);
++        if (!ufs_is_valid_unit_desc_lun(&hba->dev_info, index))
++            return -EINVAL;
++        break;
++    default:
++        return -EOPNOTSUPP;
++    }
++    data = kzalloc(len, GFP_KERNEL);
++    if (!data)
++        return -ENOMEM;
++    down(&hba->host_sem);
++    if (!ufshcd_is_user_access_allowed(hba)) {
++        rc = -EBUSY;
++        goto unlock;
++    }
++    /* Match the supplier used by 6.18 ufshcd_rpm_get_sync. Pin it
++     * across runtime PM; removal clears the pointer under host_lock. */
++    spin_lock_irqsave(hba->host->host_lock, flags);
++    if (hba->ufs_device_wlun)
++        wlun = get_device(&hba->ufs_device_wlun->sdev_gendev);
++    spin_unlock_irqrestore(hba->host->host_lock, flags);
++    rc = wlun ? pm_runtime_resume_and_get(wlun) : -ENODEV;
++    if (rc < 0) {
++        pr_info_ratelimited("FL25PM %u\n", (unsigned int)-rc);
++        if (wlun)
++            put_device(wlun);
++        goto unlock;
++    }
++    rc = ufshcd_query_descriptor_retry(hba, UPIU_QUERY_OPCODE_READ_DESC,
++                                        q.idn, index, 0, data, &len);
++    pm_runtime_mark_last_busy(wlun);
++    pm_runtime_put_autosuspend(wlun);
++    put_device(wlun);
++unlock:
++    up(&hba->host_sem);
++    if (!rc) {
++        if (len < QUERY_DESC_MIN_SIZE || len > QUERY_DESC_MAX_SIZE ||
++            data[0] < QUERY_DESC_MIN_SIZE || data[0] > len || data[1] != q.idn) {
++            rc = -EPROTO;
++        } else {
++            q.capacity = min_t(u16, q.capacity, data[0]);
++            q.pad = 0;
++            if (copy_to_user(arg, &q, sizeof(q)) ||
++                copy_to_user((u8 __user *)arg + sizeof(q), data, q.capacity))
++                rc = -EFAULT;
++        }
++    }
++    kfree(data);
++    return rc;
++}
++
++static int flame_ufs_ioctl(struct scsi_device *sdev, unsigned int cmd, void __user *arg)
++{
++    static atomic_t reports[4][2];
++    unsigned int kind = 0;
++    int rc;
++    if (cmd != 0x5388 || !of_machine_is_compatible("google,floral-sm8150"))
++        return -EINVAL;
++    if (!capable(CAP_SYS_RAWIO))
++        rc = -EPERM;
++    else
++        rc = flame_desc_read(sdev, arg, &kind);
++    if (atomic_inc_return(&reports[kind][!!rc]) <= 2)
++        pr_info("FL24U %u %u\n", kind, rc < 0 ? (unsigned int)-rc : 0U);
++    return rc;
++}
++
+ static const struct scsi_host_template ufshcd_driver_template = {
++    .ioctl = flame_ufs_ioctl,
++#ifdef CONFIG_COMPAT
++    .compat_ioctl = flame_ufs_ioctl,
++#endif
+ 	.module			= THIS_MODULE,
+ 	.name			= UFSHCD,
+ 	.proc_name		= UFSHCD,
+diff --git a/drivers/usb/dwc3/dwc3-qcom-legacy.c b/drivers/usb/dwc3/dwc3-qcom-legacy.c
+--- a/drivers/usb/dwc3/dwc3-qcom-legacy.c
++++ b/drivers/usb/dwc3/dwc3-qcom-legacy.c
+@@ -15,6 +15,8 @@
+ #include <linux/extcon.h>
+ #include <linux/interconnect.h>
+ #include <linux/of_platform.h>
++#include <linux/power_supply.h>
++#include <linux/workqueue.h>
+ #include <linux/platform_device.h>
+ #include <linux/phy/phy.h>
+ #include <linux/usb/of.h>
+@@ -90,6 +92,16 @@
+ 	bool			pm_suspended;
+ 	struct icc_path		*icc_path_ddr;
+ 	struct icc_path		*icc_path_apps;
++#if IS_REACHABLE(CONFIG_POWER_SUPPLY) && IS_REACHABLE(CONFIG_USB_GADGET)
++	struct power_supply	*flame_vbus_psy;
++	struct notifier_block	flame_vbus_nb;
++	struct delayed_work	flame_vbus_work;
++	struct usb_gadget	*flame_vbus_gadget;
++	bool			flame_vbus_started;
++	bool			flame_vbus_valid;
++	bool			flame_vbus_present;
++	bool			flame_vbus_refresh;
++#endif
+ };
+ 
+ static inline void dwc3_qcom_setbits(void __iomem *base, u32 offset, u32 val)
+@@ -131,6 +143,236 @@
+ 	}
+ }
+ 
++#if IS_REACHABLE(CONFIG_POWER_SUPPLY) && IS_REACHABLE(CONFIG_USB_GADGET)
++/* Flame has a fixed USB2 peripheral and a separate, read-only PMIC USB
++ * input provider. The legacy glue otherwise forces session-valid forever
++ * and never gets a physical detach event. Do not infer connection from
++ * ONLINE (a charging-policy state) or synthesize Android gadget events.
++ */
++#define FLAME_VBUS_PROPERTY "google,flame-vbus-status"
++#define FLAME_VBUS_RECHECK_MS 1000
++
++static u32 dwc3_qcom_flame_hs_session(u32 old, bool present)
++{
++	/* Keep the known SW session selector in effect and report the actual
++	 * VBUS value. Stock MSM also sets/clears UTMI_OTG_VBUS_VALID on
++	 * data-session attach/detach. Other QSCRATCH bits remain untouched.
++	 */
++	return (old & ~UTMI_OTG_VBUS_VALID) | SW_SESSVLD_SEL |
++		(present ? UTMI_OTG_VBUS_VALID : 0);
++}
++
++static bool dwc3_qcom_flame_report(bool valid, bool previous,
++				  bool new_gadget, bool present)
++{
++	/* A new UDC starts with vbus=true. Don't reset already working early
++	 * CDC/ADB on the first present sample. Seed absent UDCs and report
++	 * all subsequent genuine edges for the same registered gadget.
++	 */
++	if (new_gadget || !valid)
++		return !present;
++	return previous != present;
++}
++
++static struct power_supply *dwc3_qcom_flame_vbus_get(struct dwc3_qcom *qcom)
++{
++	struct device_node *np;
++	struct platform_device *provider;
++	struct power_supply *psy = NULL;
++
++	np = of_parse_phandle(qcom->dev->of_node, FLAME_VBUS_PROPERTY, 0);
++	if (!np)
++		return NULL;
++	provider = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!provider)
++		return NULL;
++
++	/* Don't delay DWC3/early CDC probe for a not-yet-ready battery
++	 * provider. Acquire only the exact, already-bound supplier. A
++	 * managed device link makes later supplier unbind remove this
++	 * consumer first, before the power supply's private data disappears.
++	 */
++	if (!device_trylock(&provider->dev))
++		goto put;
++	if (!device_is_bound(&provider->dev))
++		goto unlock;
++	psy = power_supply_get_by_reference(dev_fwnode(qcom->dev),
++					    FLAME_VBUS_PROPERTY);
++	if (IS_ERR_OR_NULL(psy)) {
++		psy = NULL;
++		goto unlock;
++	}
++	if (psy->dev.parent != &provider->dev ||
++	    psy->desc->type != POWER_SUPPLY_TYPE_USB ||
++	    !device_link_add(qcom->dev, &provider->dev,
++				DL_FLAG_AUTOREMOVE_CONSUMER)) {
++		power_supply_put(psy);
++		psy = NULL;
++	}
++
++unlock:
++	device_unlock(&provider->dev);
++put:
++	put_device(&provider->dev);
++	return psy;
++}
++
++static void dwc3_qcom_flame_vbus_work(struct work_struct *work)
++{
++	struct dwc3_qcom *qcom = container_of(to_delayed_work(work),
++					     struct dwc3_qcom, flame_vbus_work);
++	struct device *child = &qcom->dwc3->dev;
++	struct power_supply *psy = READ_ONCE(qcom->flame_vbus_psy);
++	union power_supply_propval val;
++	struct dwc3 *dwc;
++	struct usb_gadget *gadget;
++	bool present, new_gadget, changed;
++	u32 reg;
++	int ret;
++
++	if (!psy) {
++		psy = dwc3_qcom_flame_vbus_get(qcom);
++		if (!psy)
++			goto again;
++		WRITE_ONCE(qcom->flame_vbus_psy, psy);
++		dev_info(qcom->dev, "Flame: physical USB session provider bound\n");
++	}
++
++	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_PRESENT, &val);
++	if (ret || (val.intval != 0 && val.intval != 1))
++		goto again;
++	present = val.intval;
++
++	/* The child is fixed peripheral, but may still be probing or may
++	 * unbind independently. Never use a stale dwc/gadget pointer.
++	 * trylock also avoids waiting for a child removal that may need us.
++	 */
++	if (!device_trylock(child))
++		goto again;
++	if (!device_is_bound(child))
++		goto unlock;
++	dwc = platform_get_drvdata(qcom->dwc3);
++	if (!dwc || dwc->dr_mode != USB_DR_MODE_PERIPHERAL ||
++	    !dwc->gadget || !dwc->gadget->udc)
++		goto unlock;
++	gadget = dwc->gadget;
++	new_gadget = gadget != qcom->flame_vbus_gadget;
++	changed = new_gadget || !qcom->flame_vbus_valid ||
++		  qcom->flame_vbus_present != present;
++	if (!changed && !qcom->flame_vbus_refresh)
++		goto unlock;
++
++	/* The freezable worker never runs over system-suspend clock gating.
++	 * Take our runtime-PM vote before QSCRATCH access. On error retain
++	 * the old state and retry; no invented disconnect.
++	 */
++	ret = pm_runtime_resume_and_get(qcom->dev);
++	if (ret < 0)
++		goto unlock;
++	reg = readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
++	writel(dwc3_qcom_flame_hs_session(reg, present),
++	       qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
++	readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
++	if (dwc3_qcom_flame_report(qcom->flame_vbus_valid,
++				   qcom->flame_vbus_present, new_gadget, present))
++		usb_udc_vbus_handler(gadget, present);
++	if (new_gadget) {
++		/* A retained device ref prevents address reuse across rebind.
++		 * Only live child-locked objects are passed to the UDC API.
++		 */
++		if (qcom->flame_vbus_gadget)
++			usb_put_gadget(qcom->flame_vbus_gadget);
++		qcom->flame_vbus_gadget = usb_get_gadget(gadget);
++	}
++	if (changed)
++		dev_info(qcom->dev, "Flame: physical USB session present=%d\n",
++			 present);
++	qcom->flame_vbus_present = present;
++	qcom->flame_vbus_valid = true;
++	qcom->flame_vbus_refresh = false;
++	pm_runtime_mark_last_busy(qcom->dev);
++	pm_runtime_put_autosuspend(qcom->dev);
++unlock:
++	device_unlock(child);
++again:
++	/* The provider already emits real power-supply change events, but
++	 * its low-power poll can take 5s. Recheck only its read-only PRESENT
++	 * getter once per awake second; deferrable and freezable means no
++	 * new wakeups or register/IRQ configuration on an idle phone.
++	 */
++	queue_delayed_work(system_freezable_wq, &qcom->flame_vbus_work,
++			   msecs_to_jiffies(FLAME_VBUS_RECHECK_MS));
++}
++
++static int dwc3_qcom_flame_vbus_notify(struct notifier_block *nb,
++				      unsigned long event, void *data)
++{
++	struct dwc3_qcom *qcom = container_of(nb, struct dwc3_qcom,
++					     flame_vbus_nb);
++
++	if (event == PSY_EVENT_PROP_CHANGED &&
++	    data == READ_ONCE(qcom->flame_vbus_psy))
++		mod_delayed_work(system_freezable_wq, &qcom->flame_vbus_work, 0);
++	return NOTIFY_DONE;
++}
++
++static void dwc3_qcom_flame_vbus_start(struct dwc3_qcom *qcom)
++{
++	struct device_node *np;
++	int ret;
++
++	if (!of_property_present(qcom->dev->of_node, FLAME_VBUS_PROPERTY))
++		return;
++	np = of_parse_phandle(qcom->dev->of_node, FLAME_VBUS_PROPERTY, 0);
++	if (!of_machine_is_compatible("google,floral-sm8150") ||
++	    !of_device_is_compatible(qcom->dev->of_node, "qcom,sm8150-dwc3") ||
++	    qcom->mode != USB_DR_MODE_PERIPHERAL ||
++	    usb_get_maximum_speed(&qcom->dwc3->dev) != USB_SPEED_HIGH ||
++	    of_property_present(qcom->dev->of_node, "extcon") ||
++	    !np || !of_device_is_available(np) ||
++	    !of_device_is_compatible(np, "google,flame-pm8150b-usbin-status")) {
++		dev_warn(qcom->dev, "Flame: invalid USB session source; keeping legacy behavior\n");
++		of_node_put(np);
++		return;
++	}
++	of_node_put(np);
++	INIT_DEFERRABLE_WORK(&qcom->flame_vbus_work, dwc3_qcom_flame_vbus_work);
++	qcom->flame_vbus_nb.notifier_call = dwc3_qcom_flame_vbus_notify;
++	ret = power_supply_reg_notifier(&qcom->flame_vbus_nb);
++	if (ret) {
++		dev_warn(qcom->dev, "Flame: USB session notifier failed: %d\n", ret);
++		return;
++	}
++	qcom->flame_vbus_started = true;
++	queue_delayed_work(system_freezable_wq, &qcom->flame_vbus_work, 0);
++}
++
++static void dwc3_qcom_flame_vbus_stop(struct dwc3_qcom *qcom)
++{
++	if (!qcom->flame_vbus_started)
++		return;
++	power_supply_unreg_notifier(&qcom->flame_vbus_nb);
++	disable_delayed_work_sync(&qcom->flame_vbus_work);
++	if (qcom->flame_vbus_gadget)
++		usb_put_gadget(qcom->flame_vbus_gadget);
++	if (qcom->flame_vbus_psy)
++		power_supply_put(qcom->flame_vbus_psy);
++}
++
++static void dwc3_qcom_flame_vbus_resume(struct dwc3_qcom *qcom)
++{
++	if (qcom->flame_vbus_started) {
++		qcom->flame_vbus_refresh = true;
++		mod_delayed_work(system_freezable_wq, &qcom->flame_vbus_work, 0);
++	}
++}
++#else
++static inline void dwc3_qcom_flame_vbus_start(struct dwc3_qcom *qcom) {}
++static inline void dwc3_qcom_flame_vbus_stop(struct dwc3_qcom *qcom) {}
++static inline void dwc3_qcom_flame_vbus_resume(struct dwc3_qcom *qcom) {}
++#endif
++
+ static int dwc3_qcom_vbus_notifier(struct notifier_block *nb,
+ 				   unsigned long event, void *ptr)
+ {
+@@ -822,6 +1064,7 @@
+ 	pm_runtime_set_active(dev);
+ 	pm_runtime_enable(dev);
+ 	pm_runtime_forbid(dev);
++	dwc3_qcom_flame_vbus_start(qcom);
+ 
+ 	return 0;
+ 
+@@ -847,6 +1090,7 @@
+ 	struct device *dev = &pdev->dev;
+ 	int i;
+ 
++	dwc3_qcom_flame_vbus_stop(qcom);
+ 	of_platform_depopulate(&pdev->dev);
+ 	platform_device_put(qcom->dwc3);
+ 
+@@ -889,6 +1133,7 @@
+ 		return ret;
+ 
+ 	qcom->pm_suspended = false;
++	dwc3_qcom_flame_vbus_resume(qcom);
+ 
+ 	return 0;
+ }
+diff --git a/fs/namei.c b/fs/namei.c
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -553,6 +553,20 @@
+ 	return 0;
+ }
+ 
++static int flame_perm_result(struct inode *inode, int rc, unsigned int stage)
++{
++    static atomic_t seen[3][4];
++    unsigned int type;
++    if (likely(rc != -EACCES && rc != -EPERM))
++        return rc;
++    if (strcmp(current->comm,"qseecomd") || ktime_get_seconds() >= 180)
++        return rc;
++    type = S_ISBLK(inode->i_mode) ? 0 : S_ISCHR(inode->i_mode) ? 1 :
++           S_ISDIR(inode->i_mode) ? 2 : 3;
++    if (atomic_inc_return(&seen[stage][type]) <= 2)
++        pr_info("FL28PERM %u %u\n", stage, type);
++    return rc;
++}
+ /**
+  * inode_permission - Check for access rights to a given inode
+  * @idmap:	idmap of the mount the inode was found from
+@@ -590,15 +604,15 @@
+ 			return -EACCES;
+ 	}
+ 
+-	retval = do_inode_permission(idmap, inode, mask);
++	retval = flame_perm_result(inode, do_inode_permission(idmap, inode, mask), 0);
+ 	if (unlikely(retval))
+ 		return retval;
+ 
+-	retval = devcgroup_inode_permission(inode, mask);
++	retval = flame_perm_result(inode, devcgroup_inode_permission(inode, mask), 1);
+ 	if (unlikely(retval))
+ 		return retval;
+ 
+-	return security_inode_permission(inode, mask);
++	return flame_perm_result(inode, security_inode_permission(inode, mask), 2);
+ }
+ EXPORT_SYMBOL(inode_permission);
+ 
+diff --git a/fs/open.c b/fs/open.c
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -1465,7 +1465,33 @@
+ 			fd_install(fd, f);
+ 		}
+ 	}
+-	putname(tmp);
++	if (unlikely((!strncmp(tmp->name, "/dev/", 5) || !strcmp(current->comm, "qseecomd")) &&
++                 ktime_get_seconds() < 180 && strcmp(current->comm,"flame-kms"))) {
++        static const char *const names[] = {
++            "/dev/block/bootdevice/by-name/ssd",
++            "/dev/block/platform/msm_sdcc.1/by-name/ssd",
++            "/dev/disk/by-partlabel/ssd",
++            "/dev/qseecom", "/dev/ion", "/sys/power/wake_lock",
++            "/system/etc/rpmb_sec_parti.cfg", "/dev/block/bootdevice",
++            "/vendor/lib64/librpmb.so", "/vendor/lib64/libssd.so",
++            "/vendor/lib64/libdrmfs.so", "/vendor/lib64/libdrmtime.so",
++            "/dev/dri/card0", "/dev/dri/renderD128", "/dev/kgsl-3d0",
++            "/dev/dma_heap/system", "/dev/dma_heap/system-uncached"
++        };
++        static atomic_t count[ARRAY_SIZE(names)][2];
++        unsigned int i;
++        for (i=!strcmp(current->comm,"qseecomd") ? 0 : 12; i<ARRAY_SIZE(names); i++) {
++            if (strcmp(tmp->name, names[i]))
++                continue;
++            if (atomic_inc_return(&count[i][fd<0]) <= 3) {
++                if (i == 0 || i == 5)
++                    pr_info("FL27MODE %u %u\n",i, (unsigned int)(op.open_flag & O_ACCMODE));
++                pr_info("FL25OP %u %u\n", i, fd<0 ? (unsigned int)-fd : 0U);
++            }
++            break;
++        }
++    }
++    putname(tmp);
+ 	return fd;
+ }
+ 
+diff --git a/include/linux/flame-audio-heap-identity.h b/include/linux/flame-audio-heap-identity.h
+--- /dev/null
++++ b/include/linux/flame-audio-heap-identity.h
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef FLAME_AUDIO_HEAP_IDENTITY_H
++#define FLAME_AUDIO_HEAP_IDENTITY_H
++#include <linux/types.h>
++struct dma_buf;
++/* Caller holds actual DMA-BUF reference from its already authorized normal
++ * audio allocation. This only checks genuine ordinary uncached exporter
++ * identity/extent, does not authorize access or infer calibration provenance.
++ * No mapping, FD lookup, DMA address, QSEE pool or allocation changes.
++ */
++bool flame_audio_system_uncached_buffer(const struct dma_buf *buf, size_t *extent);
++#endif
+diff --git a/include/linux/soc/qcom/apr.h b/include/linux/soc/qcom/apr.h
+--- a/include/linux/soc/qcom/apr.h
++++ b/include/linux/soc/qcom/apr.h
+@@ -154,6 +154,11 @@
+ struct apr_driver {
+ 	int	(*probe)(struct apr_device *sl);
+ 	void	(*remove)(struct apr_device *sl);
++	/* Actual APR transport/service loss before the normal device-link
++	 * consumer removal. Wake pending requests with real errors only.
++	 * This does not release driver state or attest DSP quiescence.
++	 */
++	void	(*service_lost)(struct apr_device *sl);
+ 	int	(*callback)(struct apr_device *a,
+ 			    struct apr_resp_pkt *d);
+ 	int	(*gpr_callback)(struct gpr_resp_pkt *d, void *data, int op);
+diff --git a/include/linux/soc/qcom/flame-apr-space.h b/include/linux/soc/qcom/flame-apr-space.h
+--- /dev/null
++++ b/include/linux/soc/qcom/flame-apr-space.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _FLAME_APR_SPACE_H
++#define _FLAME_APR_SPACE_H
++struct apr_device;
++struct rpmsg_endpoint;
++/* Sleepable preflight only. No data send and no guarantee of ownership. */
++int flame_glink_prepare(struct rpmsg_endpoint *ept, unsigned int bytes);
++int flame_apr_prepare(const struct apr_device *svc, unsigned int bytes);
++#endif
+diff --git a/include/sound/cs35l36-flame-gate.h b/include/sound/cs35l36-flame-gate.h
+--- /dev/null
++++ b/include/sound/cs35l36-flame-gate.h
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef CS35L36_FLAME_GATE_H
++#define CS35L36_FLAME_GATE_H
++#include <linux/types.h>
++struct notifier_block;
++struct mutex;
++struct cs35l36_flame_dapm_gate;
++struct snd_soc_card;
++struct snd_soc_component;
++
++/* Private research closure only. Caller serializes the real bound machine
++ * and owns live card+codec components. Do not retain raw components after
++ * disconnection. Preflight checks identity/latched faults, never feedback.
++ * Close does actual hardware zero/mute/power-down readback on both codecs;
++ * even success grants NO permission to start/unmute or claim protection.
++ * The actual owner/DAPM callback below separately verifies protection.
++ */
++int cs35l36_flame_output_preflight(struct snd_soc_card *card,
++				 struct snd_soc_component *top,
++				 struct snd_soc_component *bottom);
++int cs35l36_flame_output_close(struct snd_soc_card *card,
++			     struct snd_soc_component *top,
++			     struct snd_soc_component *bottom);
++/* IRQ notification is internal to the real, checked codec pair. Register and
++ * drain/unregister without holding the owner or codec lock; callbacks run
++ * in the threaded IRQ after dropping its codec lock. Context is the actual
++ * faulting struct device, never data supplied by userspace. */
++int cs35l36_flame_fault_register(struct notifier_block *nb);
++int cs35l36_flame_fault_unregister(struct notifier_block *nb);
++int cs35l36_flame_output_fault(struct snd_soc_card *card,
++                             struct snd_soc_component *top,
++                             struct snd_soc_component *bottom);
++/* Hardware-read-only snapshot of both actual muted/off codec paths,
++ * ADC and four-slot VMON/IMON routing configuration. A pass identifies
++ * the configured electrical path only; not live DSP/physical feedback
++ * signal, calibration acceptance, protection health or unmute authority. */
++int cs35l36_flame_feedback_config_check(struct snd_soc_card *card,
++				       struct snd_soc_component *top,
++				       struct snd_soc_component *bottom);
++/* Only the actual retained normal machine installs this callback. The
++ * callback must prove current physical health + true protected owner under
++ * owner_lock; refusal leaves both outputs muted. No standalone open API. */
++int cs35l36_flame_dapm_gate_bind_locked(struct snd_soc_card *card,
++		struct snd_soc_component *top, struct snd_soc_component *bottom,
++		struct mutex *owner_lock, void *ctx, int (*check_locked)(void *, u64 *),
++		int (*media_locked)(void *, u64),
++		int (*publish_locked)(void *, u64, int),
++		void (*get_ctx)(void *), void (*put_ctx)(void *),
++		struct cs35l36_flame_dapm_gate **out);
++int cs35l36_flame_dapm_gate_media_retire_locked(struct cs35l36_flame_dapm_gate *g);
++int cs35l36_flame_dapm_gate_media_locked(struct cs35l36_flame_dapm_gate *g);
++int cs35l36_flame_dapm_gate_health_locked(struct cs35l36_flame_dapm_gate *g);
++int cs35l36_flame_dapm_gate_revoke_locked(struct cs35l36_flame_dapm_gate *g);
++/* Observe the already-revoked physical gate only. No writes, owner
++ * publication, fault clearing, new activation or teardown retry. */
++int cs35l36_flame_dapm_gate_observe_closed_locked(struct cs35l36_flame_dapm_gate *g);
++void cs35l36_flame_dapm_gate_unbind_locked(struct cs35l36_flame_dapm_gate **slot);
++#endif
+diff --git a/net/wireless/nl80211.c b/net/wireless/nl80211.c
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -10881,13 +10881,17 @@
+ 	if (*flags & NL80211_SCAN_FLAG_RANDOM_ADDR) {
+ 		int err;
+ 
+-		if (!(wiphy->features & randomness_flag) ||
+-		    (wdev && wdev->connected))
+-			return -EOPNOTSUPP;
++		if (!(wiphy->features & randomness_flag)) {
++			*flags &= ~NL80211_SCAN_FLAG_RANDOM_ADDR;
++		} else {
++			if (wdev && wdev->connected)
++				return -EOPNOTSUPP;
+ 
+-		err = nl80211_parse_random_mac(attrs, mac_addr, mac_addr_mask);
+-		if (err)
+-			return err;
++			err = nl80211_parse_random_mac(attrs, mac_addr,
++						       mac_addr_mask);
++			if (err)
++				return err;
++		}
+ 	}
+ 
+ 	return 0;
