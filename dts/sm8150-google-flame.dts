@@ -1057,11 +1057,12 @@
 		compatible = "usb-c-connector";
 		
 		power-role = "sink";
-		data-role = "device";
+		data-role = "dual";
 		self-powered;
 		
 		sink-pdos = <PDO_FIXED(5000, 3000,
-		PDO_FIXED_USB_COMM)
+		PDO_FIXED_USB_COMM |
+		PDO_FIXED_DATA_SWAP)
 		PDO_FIXED(9000, 2200, 0)>;
 		
 		op-sink-microwatt = <2500000>;
@@ -1070,7 +1071,32 @@
 		IDH_PTYPE_DFP_HOST, 0, 0x18d1)
 		VDO_CERT(0x0)
 		VDO_PRODUCT(0x4ee1, 0x0)>;
-		
+
+		altmodes {
+			displayport {
+				svid = /bits/ 16 <0xff01>;
+				vdo = <0x00001c46>;
+			};
+		};
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				pm8150b_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				pm8150b_typec_mux_in: endpoint {
+					remote-endpoint = <&usb_1_qmpphy_out>;
+				};
+			};
+		};
 	};
 };
 
@@ -1152,12 +1178,12 @@
 
 &usb_1 {
 	status = "okay";
-	/* USB 2.0 only */
-	qcom,select-utmi-as-pipe-clk;
 };
 
 &usb_1_dwc3 {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	snps,disable-clk-gating;
 	snps,has-lpm-erratum;
 	snps,hird-threshold = /bits/ 8 <0x10>;
@@ -1165,12 +1191,10 @@
 	snps,dis-u1-entry-quirk;
 	snps,dis-u2-entry-quirk;
 	tx-fifo-resize;
+};
 
-
-	/* Remove USB3 phy */
-	phys = <&usb_1_hsphy>;
-	phy-names = "usb2-phy";
-	maximum-speed = "high-speed";
+&usb_1_dwc3_hs {
+	remote-endpoint = <&pm8150b_hs_in>;
 };
 
 
@@ -1301,6 +1325,14 @@
 
 &mdss_mdp {
 	status = "okay";
+};
+
+&mdss_dp {
+	status = "okay";
+};
+
+&mdss_dp_out {
+	data-lanes = <0 1 2 3>;
 };
 
 &gmu {
@@ -1646,17 +1678,16 @@
 // 	status = "disabled";
 // };
 
-// When enabled the kernel crash
-// &usb_1_qmpphy {
-// 	status = "okay";
-// 	orientation-switch;
-// 	vdda-phy-supply = <&vreg_l3c_1p2>;
-// 	vdda-pll-supply = <&vreg_l5a_0p88>;
-// };
+&usb_1_qmpphy {
+	status = "okay";
+	orientation-switch;
+	vdda-phy-supply = <&vreg_l3c_1p2>;
+	vdda-pll-supply = <&vreg_l5a_0p88>;
+};
 
-// &usb_1_qmpphy_out {
-// 	remote-endpoint = <&pm8150b_typec_mux_in>;
-// };
+&usb_1_qmpphy_out {
+	remote-endpoint = <&pm8150b_typec_mux_in>;
+};
 
 /*
  * v28: Wireless Charging (IDT P9221 on i2c0@0x61) & Stereo Audio
