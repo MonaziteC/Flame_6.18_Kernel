@@ -1,0 +1,152 @@
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -33,6 +33,7 @@
+ #include "q6afe-instance-id.h"
+ #include "flame-cirrus-real.h"
+ #include "flame-vi-report.h"
++#include <linux/soc/qcom/flame-apr-space.h>
+ #include <linux/unaligned.h>
+ #endif
+ #include "flame-provider-pair.h"
+@@ -1388,9 +1389,38 @@
+ 	afe->reply_pending = true;
+ 	spin_unlock_irqrestore(&afe->reply_lock, flags);
+ 
++#ifdef CONFIG_SND_SOC_QDSP6_FLAME_RESEARCH
++	{
++		int retries = 0;
++
++		for (;;) {
++			ret = apr_send_pkt(afe->apr, pkt);
++			if (ret != -EBUSY || retries >= 16)
++				break;
++			if (pkt->hdr.pkt_size <= 572)
++				flame_apr_prepare(afe->apr, 572);
++			retries++;
++			usleep_range(500, 1000);
++			spin_lock_irqsave(&afe->reply_lock, flags);
++			service_live = afe->service_live;
++			spin_unlock_irqrestore(&afe->reply_lock, flags);
++			if (!service_live) {
++				ret = -ENODEV;
++				break;
++			}
++		}
++		/* On Flame GLINK trysend, -EBUSY strictly precedes TX FIFO handoff
++		 * (no remote intent claimed, zero bytes transmitted). Any other
++		 * outcome, including short send or transport error, stays uncertain.
++		 */
++		if (sent && ret != -EBUSY && !(retries > 0 && ret == -ENODEV))
++			*sent = true;
++	}
++#else
+ 	if (sent)
+ 		*sent = true; /* Even a failed handoff stays uncertain. */
+ 	ret = apr_send_pkt(afe->apr, pkt);
++#endif
+ 	if (ret < 0 || (strict && ret != pkt->hdr.pkt_size)) {
+ 		dev_err(afe->dev, "packet handoff not confirmed (%d)\n", ret);
+ 		if (ret >= 0)
+--- a/sound/soc/qcom/qdsp6/flame-audio-owner.c
++++ b/sound/soc/qcom/qdsp6/flame-audio-owner.c
+@@ -872,12 +872,25 @@
+ 	s->route[i].snapshot = NULL;
+ 	return 0;
+ }
++static int flame_owner_playback_epoch_locked(struct flame_audio_owner *o,
++					     struct flame_audio_owner_session *s,
++					     struct snd_soc_card *card);
+ static int flame_owner_revalidate(void *ctx, void *session, const struct flame_audio_cal_registration *reg)
+ {
+ 	struct flame_audio_owner *o = ctx;
+ 	struct flame_audio_owner_session *s = session;
+ 	struct flame_audio_provider_view v;
++	struct snd_soc_card *card = NULL;
++	bool afe_common = reg->type == FLAME_AFE_COMMON_RX || reg->type == FLAME_AFE_COMMON_TX;
+ 	int i, ret;
++
++	if (afe_common) {
++		lockdep_assert_held(&o->endpoint.lock);
++		card = READ_ONCE(o->card);
++		if (!card)
++			return -ENODEV;
++		snd_soc_dpcm_mutex_lock(card);
++	}
+ 	mutex_lock(o->lock);
+ 	ret = flame_owner_view_locked(o, s, &v);
+ 	if (ret)
+@@ -909,11 +922,18 @@
+ 		ret = -EKEYREJECTED;
+ 		goto out;
+ 	}
++	if (!s->guard.live) {
++		ret = flame_owner_playback_epoch_locked(o, s, card);
++		if (ret)
++			goto out;
++	}
+ 	ret = flame_owner_abort_cached_locked(s, i);
+ 	if (!ret)
+ 		ret = flame_afe_lease_revalidate_registered(&s->afe, o, s->session_epoch, reg);
+ out:
+ 	mutex_unlock(o->lock);
++	if (card)
++		snd_soc_dpcm_mutex_unlock(card);
+ 	return ret;
+ }
+ #ifdef CONFIG_SND_SOC_QDSP6_FLAME_AVCS_V3_FACTORY
+@@ -1790,9 +1810,13 @@
+ 				  s->guard_generation, i, route->common.acdb_id,
+ 				  progress.stage, progress.sent, progress.acked, progress.nack, ret);
+ 		spin_unlock(&flame_set_lock);
+-		/* No APR handoff at all. Do not retire or synthesize a DSP ACK.
+-		 * The shared format retains its own conservative attempted flag. */
+-		if (!progress.sent && !progress.acked)
++		/* Clear the provisional port attempt only when nothing entered GLINK TX
++		 * or stage-1 topology SET received a matched terminal DSP rejection on
++		 * a still-quiescent port with zero ACKs. Any stage-2/postcheck failure,
++		 * timeout, handoff error or malformed response stays quarantined. */
++		if ((!progress.sent && !progress.acked) ||
++		    (progress.stage == 1 && !progress.acked && progress.nack &&
++		     q6afe_tdm_dai_is_quiescent(dai)))
+ 			s->afe.slot[i].attempted = false;
+ 	}
+ 	if (!ret) {
+@@ -2399,10 +2423,17 @@
+ 	struct flame_audio_owner *o = snd_kcontrol_chip(k);
+ 	struct flame_audio_provider_view v;
+ 	struct flame_audio_owner_session *s;
++	struct snd_soc_card *card = NULL;
+ 	unsigned int item = u->value.enumerated.item[0], side;
+ 	int ret = flame_audio_cal_normal_cred(current_cred());
+ 	if (ret)
+ 		return ret;
++	if (k->private_value == FLAME_SP_LOAD && item) {
++		card = READ_ONCE(o->card);
++		if (!card)
++			return -ENODEV;
++		snd_soc_dpcm_mutex_lock(card);
++	}
+ 	mutex_lock(o->lock);
+ 	ret = flame_owner_view_locked(o, NULL, &v);
+ 	if (ret)
+@@ -2422,6 +2453,11 @@
+ 	case FLAME_SP_LOAD:
+ 		if (!item) { ret = 0; break; } /* Actual stock Idle, no DSP claim. */
+ 		if (item > 2 || !s || !s->accepting) { ret = -EAGAIN; break; }
++		if (!s->guard.live) {
++			ret = flame_owner_playback_epoch_locked(o, s, card);
++			if (ret)
++				break;
++		}
+ 		side = item == 1 ? FLAME_CIRRUS_RX : FLAME_CIRRUS_TX;
+ 		if (s->factory[side].fw && s->factory[side].ticket == s->guard_generation && s->guard.live) {
+ 			ret = 0; /* Actual same-generation verified cache already exists. */
+@@ -2444,6 +2480,8 @@
+ 	}
+ out:
+ 	mutex_unlock(o->lock);
++	if (card)
++		snd_soc_dpcm_mutex_unlock(card);
+ 	return ret;
+ }
+ /* The original ACDB loader's local 'initialized' result cannot attest

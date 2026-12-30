@@ -1,0 +1,22 @@
+Banner: Linux version 6.18.39-4k-g3dd93d5f1d92-dirty (flame@audio) (Ubuntu clang version 18.1.3 (1ubuntu1), Ubuntu LLD 18.1.3) #1 SMP PREEMPT Wed Dec 30 11:59:03 UTC 2026
+.BTF 8864719 5894959
+.BTF_ids 4616 2692
+init_task: ffffffc0830f0240 0000000000001280 D init_task
+Ramdisk .ko CRC check: 420/420 across 8 modules (0 mismatches)
+DTB SHA-256: 9b76c97d9e04fd2d779a277366f46f7ac03cef50af27bba8d1abd81923df637b (exact F15 match=True)
+2-ram.img: 24334336 bytes sha256=6e880eb918ae6744e6da30f373c8aa43c7752ce86b59b02722776549a371cc21 boot_v2_sha1=8e70ce5b35105fd6852d4513363f8833ba1cfe09
+Flame-R23-F18-RAM.zip: 24594673 bytes sha256=a4b539f40425fd95abb223046d2d5ee931ae265f7abc95eeb13db7f7040807ff
+ffffffc08123ff70 00000000000004b8 t afe_apr_send_tracked_locked
+ffffffc080bfa0a8 00000000000000b8 T dpu_flame_rr
+ffffffc080a48150 000000000000005c T flame_apr_prepare
+ffffffc08127969c 00000000000001b8 t flame_machine_observe_aborted_locked
+ffffffc0812663c0 0000000000000234 t flame_native_claim
+ffffffc081260120 00000000000003a0 t flame_owner_revalidate
+ffffffc080ba10e0 00000000000002ac t flame_rr
+ffffffc08123c8d0 0000000000000278 t flame_send_set_locked
+ffffffc081263cb8 0000000000000060 t flame_set_get
+ffffffc081265d20 0000000000000244 t flame_sp_put
+ffffffc0830f0240 0000000000001280 D init_task
+ffffffc080c2f4c4 0000000000000028 T msm_dsi_host_flame_set_vrefresh
+ffffffc080c3e43c 0000000000000194 t nt37280_apply_refresh_dcs
+QEMU smoke test: PASS (booted to VFS root check, 0 Oops/BUG/Internal error)
