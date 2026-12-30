@@ -1,0 +1,785 @@
+# R23-F14c/F14d Non-Audio Kernel Changes (CS35L36 + Seamless 60/90Hz DRM/DSI/DPU/Panel)
+
+=== sound/soc/codecs/cs35l36.c (lines 40-60) ===
+   40: 
+   41: /*
+   42:  * Some fields take zero as a valid value so use a high bit flag that won't
+   43:  * get written to the device to mark those.
+   44:  */
+   45: #define CS35L36_VALID_PDATA 0x80000000
+   46: /* Pixel 4 (flame) stock amp limits: 0.0 dB PCM, 10000 mV boost, 3700 mA peak. */
+   47: #define FLAME_SAFE_GAIN_MASK (0x1fU << 5)
+   48: #define FLAME_OEM_PCM_GAIN (17U << 5) /* OEM raw field, not dB */
+   49: #define CS35L36_SAFE_PCM_REG 0x000
+   50: #define CS35L36_SAFE_BST_VCTL ((((10000 - 2550) / 100) + 1) << 1)
+   51: #define CS35L36_SAFE_BST_IPK ((3700 - 1600) / 50)
+   52: 
+   53: static const char * const cs35l36_supplies[] = {
+   54: 	"VA",
+   55: 	"VP",
+   56: };
+   57: 
+   58: struct cs35l36_flame_dapm_gate;
+   59: 
+   60: struct  cs35l36_private {
+
+=== include/drm/msm_dsi.h (lines 1-15) ===
+    1: /* SPDX-License-Identifier: GPL-2.0-only */
+    2: #ifndef __DRM_MSM_DSI_H__
+    3: #define __DRM_MSM_DSI_H__
+    4: 
+    5: struct mipi_dsi_host;
+    6: 
+    7: /*
+    8:  * Return the refresh rate of the mode last set by the MSM DSI bridge.
+    9:  * Intended for panel prepare, after the host mode_set in a DRM commit;
+   10:  * returns 0 for other hosts or when no mode has been set.
+   11:  */
+   12: unsigned int msm_dsi_host_commit_vrefresh(struct mipi_dsi_host *host);
+   13: void msm_dsi_host_flame_set_vrefresh(struct mipi_dsi_host *host, unsigned int vrefresh);
+   14: 
+   15: #endif
+
+=== include/drm/drm_bridge_connector.h (lines 1-20) ===
+    1: /* SPDX-License-Identifier: GPL-2.0+ */
+    2: /*
+    3:  * Copyright (C) 2019 Laurent Pinchart <laurent.pinchart@ideasonboard.com>
+    4:  */
+    5: 
+    6: #ifndef __DRM_BRIDGE_CONNECTOR_H__
+    7: #define __DRM_BRIDGE_CONNECTOR_H__
+    8: 
+    9: struct drm_connector;
+   10: struct drm_device;
+   11: struct drm_encoder;
+   12: struct drm_atomic_state;
+   13: 
+   14: struct drm_connector *drm_bridge_connector_init(struct drm_device *drm,
+   15: 						struct drm_encoder *encoder);
+   16: 
+   17: void drm_bridge_connector_flame_lp_commit(struct drm_atomic_state *state);
+   18: void drm_bridge_connector_flame_try_seamless_rr(struct drm_atomic_state *state);
+   19: 
+   20: #endif /* __DRM_BRIDGE_CONNECTOR_H__ */
+
+=== drivers/gpu/drm/msm/dsi/dsi_host.c (lines 2605-2650) ===
+ 2605: 				  const struct drm_display_mode *mode)
+ 2606: {
+ 2607: 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 2608: 
+ 2609: 	if (msm_host->mode) {
+ 2610: 		drm_mode_destroy(msm_host->dev, msm_host->mode);
+ 2611: 		msm_host->mode = NULL;
+ 2612: 	}
+ 2613: 
+ 2614: 	WRITE_ONCE(msm_host->commit_vrefresh, 0);
+ 2615: 	msm_host->mode = drm_mode_duplicate(msm_host->dev, mode);
+ 2616: 	if (!msm_host->mode) {
+ 2617: 		pr_err("%s: cannot duplicate mode\n", __func__);
+ 2618: 		return -ENOMEM;
+ 2619: 	}
+ 2620: 
+ 2621: 	WRITE_ONCE(msm_host->commit_vrefresh, drm_mode_vrefresh(mode));
+ 2622: 	return 0;
+ 2623: }
+ 2624: 
+ 2625: /* The panel prepare callback follows the host mode_set in the same commit. */
+ 2626: unsigned int msm_dsi_host_commit_vrefresh(struct mipi_dsi_host *host)
+ 2627: {
+ 2628: 	if (!host || host->ops != &dsi_host_ops)
+ 2629: 		return 0;
+ 2630: 
+ 2631: 	return READ_ONCE(to_msm_dsi_host(host)->commit_vrefresh);
+ 2632: }
+ 2633: EXPORT_SYMBOL_GPL(msm_dsi_host_commit_vrefresh);
+ 2634: 
+ 2635: void msm_dsi_host_flame_set_vrefresh(struct mipi_dsi_host *host, unsigned int vrefresh)
+ 2636: {
+ 2637: 	if (!host || host->ops != &dsi_host_ops)
+ 2638: 		return;
+ 2639: 
+ 2640: 	WRITE_ONCE(to_msm_dsi_host(host)->commit_vrefresh, vrefresh);
+ 2641: }
+ 2642: 
+ 2643: enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,
+ 2644: 					    const struct drm_display_mode *mode)
+ 2645: {
+ 2646: 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 2647: 	struct drm_dsc_config *dsc = msm_host->dsc;
+ 2648: 	int pic_width = mode->hdisplay;
+ 2649: 	int pic_height = mode->vdisplay;
+ 2650: 
+
+=== drivers/gpu/drm/msm/msm_atomic.c (lines 205-220) ===
+  205: 
+  206: 	if (kms && kms->funcs && kms->funcs->check_mode_changed)
+  207: 		ret = kms->funcs->check_mode_changed(kms, state);
+  208: 	if (ret)
+  209: 		return ret;
+  210: 
+  211: 	ret = drm_atomic_helper_check(dev, state);
+  212: 	if (!ret) {
+  213: 		extern void drm_bridge_connector_flame_try_seamless_rr(struct drm_atomic_state *state);
+  214: 		drm_bridge_connector_flame_try_seamless_rr(state);
+  215: 	}
+  216: 	return ret;
+  217: }
+  218: 
+  219: void msm_atomic_commit_tail(struct drm_atomic_state *state)
+  220: {
+
+=== drivers/gpu/drm/msm/msm_atomic.c (lines 315-348) ===
+  315: 	trace_msm_atomic_wait_flush_start(crtc_mask);
+  316: 	kms->funcs->wait_flush(kms, crtc_mask);
+  317: 	trace_msm_atomic_wait_flush_finish(crtc_mask);
+  318: 
+  319: 	vblank_put(kms, crtc_mask);
+  320: 
+  321: 	lock_crtcs(kms, crtc_mask);
+  322: 	drm_bridge_connector_flame_lp_commit(state);
+  323: 	{
+  324: 		extern void dpu_encoder_flame_seamless_refresh(struct drm_encoder *drm_enc,
+  325: 							       const struct drm_display_mode *mode);
+  326: 		struct drm_crtc *rr_crtc;
+  327: 		struct drm_crtc_state *old_cs, *new_cs;
+  328: 		int rr_i;
+  329: 
+  330: 		for_each_oldnew_crtc_in_state(state, rr_crtc, old_cs, new_cs, rr_i) {
+  331: 			if (old_cs->active && new_cs->active &&
+  332: 			    !drm_atomic_crtc_needs_modeset(new_cs) &&
+  333: 			    drm_mode_vrefresh(&old_cs->adjusted_mode) !=
+  334: 			    drm_mode_vrefresh(&new_cs->adjusted_mode)) {
+  335: 				struct drm_encoder *rr_enc;
+  336: 
+  337: 				drm_calc_timestamping_constants(rr_crtc, &new_cs->adjusted_mode);
+  338: 				drm_for_each_encoder_mask(rr_enc, dev, new_cs->encoder_mask)
+  339: 					dpu_encoder_flame_seamless_refresh(rr_enc, &new_cs->adjusted_mode);
+  340: 			}
+  341: 		}
+  342: 	}
+  343: 	kms->funcs->complete_commit(kms, crtc_mask);
+  344: 	unlock_crtcs(kms, crtc_mask);
+  345: 	kms->funcs->disable_commit(kms);
+  346: 
+  347: 	drm_atomic_helper_commit_hw_done(state);
+  348: 	drm_atomic_helper_cleanup_planes(dev, state);
+
+=== drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h (lines 150-103) ===
+
+=== drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h (lines 130-175) ===
+  130:  */
+  131: enum dpu_intr_idx {
+  132: 	INTR_IDX_VSYNC,
+  133: 	INTR_IDX_PINGPONG,
+  134: 	INTR_IDX_UNDERRUN,
+  135: 	INTR_IDX_CTL_START,
+  136: 	INTR_IDX_RDPTR,
+  137: 	INTR_IDX_WB_DONE,
+  138: 	INTR_IDX_MAX,
+  139: };
+  140: 
+  141: /**
+  142:  * struct dpu_encoder_phys - physical encoder that drives a single INTF block
+  143:  *	tied to a specific panel / sub-panel. Abstract type, sub-classed by
+  144:  *	phys_vid or phys_cmd for video mode or command mode encs respectively.
+  145:  * @parent:		Pointer to the containing virtual encoder
+  146:  * @ops:		Operations exposed to the virtual encoder
+  147:  * @parent_ops:		Callbacks exposed by the parent to the phys_enc
+  148:  * @hw_mdptop:		Hardware interface to the top registers
+  149:  * @hw_ctl:		Hardware interface to the ctl registers
+  150:  * @hw_pp:		Hardware interface to the ping pong registers
+  151:  * @hw_intf:		Hardware interface to the intf registers
+  152:  * @hw_wb:		Hardware interface to the wb registers
+  153:  * @hw_cdm:		Hardware interface to the CDM registers
+  154:  * @dpu_kms:		Pointer to the dpu_kms top level
+  155:  * @cdm_cfg:		CDM block config needed to store WB/DP block's CDM configuration
+  156:  * @cached_mode:	DRM mode cached at mode_set time, acted on in enable
+  157:  * @vblank_ctl_lock:	Vblank ctl mutex lock to protect vblank_refcount
+  158:  * @enabled:		Whether the encoder has enabled and running a mode
+  159:  * @split_role:		Role to play in a split-panel configuration
+  160:  * @intf_mode:		Interface mode
+  161:  * @enc_spinlock:	Virtual-Encoder-Wide Spin Lock for IRQ purposes
+  162:  * @enable_state:	Enable state tracking
+  163:  * @vblank_refcount:	Reference count of vblank request
+  164:  * @vsync_cnt:		Vsync count for the physical encoder
+  165:  * @underrun_cnt:	Underrun count for the physical encoder
+  166:  * @pending_kickoff_cnt:	Atomic counter tracking the number of kickoffs
+  167:  *				vs. the number of done/vblank irqs. Should hover
+  168:  *				between 0-2 Incremented when a new kickoff is
+  169:  *				scheduled. Decremented in irq handler
+  170:  * @pending_ctlstart_cnt:	Atomic counter tracking the number of ctl start
+  171:  *                              pending.
+  172:  * @pending_kickoff_wq:		Wait queue for blocking until kickoff completes
+  173:  * @irq:			IRQ indices
+  174:  * @has_intf_te:		Interface TE configuration support
+  175:  */
+
+=== drivers/gpu/drm/panel/panel-lg-nt37280-lh568wf3-ed01.c (lines 178-262) ===
+  178: }
+  179: 
+  180: static int nt37280_apply_refresh_dcs(struct nt37280_lh568wf3_ed01 *ctx, bool is_60hz)
+  181: {
+  182: 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+  183: 
+  184: 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x2c);
+  185: 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
+  186: 	if (is_60hz) {
+  187: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb4,
+  188: 					     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  189: 					     0x00, 0x00, 0x00, 0x01, 0x56, 0x02, 0xb2,
+  190: 					     0x03, 0x36);
+  191: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5,
+  192: 					     0x03, 0x5a, 0x03, 0x5a, 0x03, 0x5a);
+  193: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb8,
+  194: 					     0x03, 0x5e, 0x03, 0x5e, 0x03, 0x5e, 0x03,
+  195: 					     0x5e, 0x03, 0x5e, 0x02, 0x08, 0x00, 0xac,
+  196: 					     0x00, 0x28);
+  197: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9,
+  198: 					     0x00, 0x04, 0x00, 0x04, 0x00, 0x04);
+  199: 	} else {
+  200: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb4,
+  201: 					     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  202: 					     0x00, 0x00, 0x00, 0x00, 0xe6, 0x01, 0xce,
+  203: 					     0x02, 0x26);
+  204: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5,
+  205: 					     0x02, 0x3a, 0x02, 0x3a, 0x02, 0x3a);
+  206: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb8,
+  207: 					     0x02, 0x40, 0x02, 0x40, 0x02, 0x40, 0x02,
+  208: 					     0x40, 0x02, 0x40, 0x01, 0x5a, 0x00, 0x72,
+  209: 					     0x00, 0x1a);
+  210: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9,
+  211: 					     0x00, 0x06, 0x00, 0x06, 0x00, 0x06);
+  212: 	}
+  213: 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x10);
+  214: 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
+  215: 	if (is_60hz) {
+  216: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbb, 0x10);
+  217: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_GAMMA_CURVE, 0x01);
+  218: 	} else {
+  219: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbb, 0x90);
+  220: 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_GAMMA_CURVE, 0x02);
+  221: 	}
+  222: 
+  223: 	return dsi_ctx.accum_err;
+  224: }
+  225: 
+  226: static int nt37280_lp_apply(struct drm_panel *panel, unsigned int request)
+  227: {
+  228: 	struct nt37280_lh568wf3_ed01 *ctx = to_nt37280_lh568wf3_ed01(panel);
+  229: 	enum flame_nt37280_phase want;
+  230: 	enum flame_nt37280_lp_bin bin;
+  231: 	unsigned int normal_brightness;
+  232: 	const struct flame_nt37280_lp_io io = {
+  233: 		.priv = ctx,
+  234: 		.write = nt37280_lp_write,
+  235: 		.wait_ms = nt37280_lp_wait,
+  236: 	};
+  237: 	enum flame_nt37280_phase old;
+  238: 	int ret;
+  239: 
+  240: 	if (request == 60 || request == 90) {
+  241: 		mutex_lock(&ctx->io_lock);
+  242: 		if (!ctx->io_ready || ctx->lp.phase != FLAME_NT37280_NORMAL) {
+  243: 			ret = -EIO;
+  244: 		} else if (ctx->initialized_hz == request) {
+  245: 			ret = 0;
+  246: 		} else {
+  247: 			ret = nt37280_apply_refresh_dcs(ctx, request == 60);
+  248: 			if (!ret) {
+  249: 				ctx->initialized_hz = request;
+  250: 				msm_dsi_host_flame_set_vrefresh(ctx->dsi->host, request);
+  251: 				dev_info(&ctx->dsi->dev, "[FLAME-RR] Seamless switch -> %u Hz\n", request);
+  252: 			}
+  253: 		}
+  254: 		mutex_unlock(&ctx->io_lock);
+  255: 		return ret;
+  256: 	}
+  257: 
+  258: 	if (request > DRM_FLAME_LP1_HIGH)
+  259: 		return -EINVAL;
+  260: 	want = request ? FLAME_NT37280_LP1 : FLAME_NT37280_NORMAL;
+  261: 	bin = request ? request - 1 : FLAME_NT37280_LP_OFF;
+  262: 
+
+=== drivers/gpu/drm/display/drm_bridge_connector.c (lines 139-567, matching flame_seamless) ===
+  139: };
+  140: 
+  141: struct drm_bridge_connector_state {
+  142: 	struct drm_connector_state base;
+  143: 	unsigned int flame_lp;
+  144: 	unsigned int flame_seamless_hz;
+  145: };
+  146: 
+  147: #define to_bridge_connector_state(x) \
+  148: 	container_of(x, struct drm_bridge_connector_state, base)
+  149: 
+  150: #define to_drm_bridge_connector(x) \
+  151: 	container_of(x, struct drm_bridge_connector, base)
+  152: 
+  153: /* -----------------------------------------------------------------------------
+  154:  * Bridge Connector Hot-Plug Handling
+  155:  */
+  156: 
+  157: static void drm_bridge_connector_hpd_notify(struct drm_connector *connector,
+  158: 					    enum drm_connector_status status)
+  159: {
+  160: 	struct drm_bridge_connector *bridge_connector =
+  161: 		to_drm_bridge_connector(connector);
+  162: 	struct drm_bridge *bridge;
+  163: 
+  164: 	/* Notify all bridges in the pipeline of hotplug events. */
+  165: 	drm_for_each_bridge_in_chain(bridge_connector->encoder, bridge) {
+  166: 		if (bridge->funcs->hpd_notify)
+  167: 			bridge->funcs->hpd_notify(bridge, status);
+  168: 	}
+  169: }
+  170: 
+  171: static void drm_bridge_connector_handle_hpd(struct drm_bridge_connector *drm_bridge_connector,
+  172: 					    enum drm_connector_status status)
+  173: {
+  174: 	struct drm_connector *connector = &drm_bridge_connector->base;
+  175: 	struct drm_device *dev = connector->dev;
+  176: 
+  177: 	mutex_lock(&dev->mode_config.mutex);
+  178: 	connector->status = status;
+  179: 	mutex_unlock(&dev->mode_config.mutex);
+  180: 
+  181: 	drm_bridge_connector_hpd_notify(connector, status);
+  182: 
+  183: 	drm_kms_helper_connector_hotplug_event(connector);
+  184: }
+  185: 
+  186: static void drm_bridge_connector_hpd_cb(void *cb_data,
+  187: 					enum drm_connector_status status)
+  188: {
+  189: 	drm_bridge_connector_handle_hpd(cb_data, status);
+  190: }
+  191: 
+  192: static void drm_bridge_connector_oob_hotplug_event(struct drm_connector *connector,
+  193: 						   enum drm_connector_status status)
+  194: {
+  195: 	struct drm_bridge_connector *bridge_connector =
+  196: 		to_drm_bridge_connector(connector);
+  197: 
+  198: 	drm_bridge_connector_handle_hpd(bridge_connector, status);
+  199: }
+  200: 
+  201: static void drm_bridge_connector_enable_hpd(struct drm_connector *connector)
+  202: {
+  203: 	struct drm_bridge_connector *bridge_connector =
+  204: 		to_drm_bridge_connector(connector);
+  205: 	struct drm_bridge *hpd = bridge_connector->bridge_hpd;
+  206: 
+  207: 	if (hpd)
+  208: 		drm_bridge_hpd_enable(hpd, drm_bridge_connector_hpd_cb,
+  209: 				      bridge_connector);
+  210: }
+  211: 
+  212: static void drm_bridge_connector_disable_hpd(struct drm_connector *connector)
+  213: {
+  214: 	struct drm_bridge_connector *bridge_connector =
+  215: 		to_drm_bridge_connector(connector);
+  216: 	struct drm_bridge *hpd = bridge_connector->bridge_hpd;
+  217: 
+  218: 	if (hpd)
+  219: 		drm_bridge_hpd_disable(hpd);
+  220: }
+  221: 
+  222: /* -----------------------------------------------------------------------------
+  223:  * Bridge Connector Functions
+  224:  */
+  225: 
+  226: static enum drm_connector_status
+  227: drm_bridge_connector_detect(struct drm_connector *connector, bool force)
+  228: {
+  229: 	struct drm_bridge_connector *bridge_connector =
+  230: 		to_drm_bridge_connector(connector);
+  231: 	struct drm_bridge *detect = bridge_connector->bridge_detect;
+  232: 	struct drm_bridge *hdmi = bridge_connector->bridge_hdmi;
+  233: 	enum drm_connector_status status;
+  234: 
+  235: 	if (detect) {
+  236: 		status = detect->funcs->detect(detect, connector);
+  237: 
+  238: 		if (hdmi)
+  239: 			drm_atomic_helper_connector_hdmi_hotplug(connector, status);
+  240: 
+  241: 		drm_bridge_connector_hpd_notify(connector, status);
+  242: 	} else {
+  243: 		switch (connector->connector_type) {
+  244: 		case DRM_MODE_CONNECTOR_DPI:
+  245: 		case DRM_MODE_CONNECTOR_LVDS:
+  246: 		case DRM_MODE_CONNECTOR_DSI:
+  247: 		case DRM_MODE_CONNECTOR_eDP:
+  248: 			status = connector_status_connected;
+  249: 			break;
+  250: 		default:
+  251: 			status = connector_status_unknown;
+  252: 			break;
+  253: 		}
+  254: 	}
+  255: 
+  256: 	return status;
+  257: }
+  258: 
+  259: static void drm_bridge_connector_force(struct drm_connector *connector)
+  260: {
+  261: 	struct drm_bridge_connector *bridge_connector =
+  262: 		to_drm_bridge_connector(connector);
+  263: 	struct drm_bridge *hdmi = bridge_connector->bridge_hdmi;
+  264: 
+  265: 	if (hdmi)
+  266: 		drm_atomic_helper_connector_hdmi_force(connector);
+  267: }
+  268: 
+  269: static void drm_bridge_connector_debugfs_init(struct drm_connector *connector,
+  270: 					      struct dentry *root)
+  271: {
+  272: 	struct drm_bridge_connector *bridge_connector =
+  273: 		to_drm_bridge_connector(connector);
+  274: 	struct drm_encoder *encoder = bridge_connector->encoder;
+  275: 	struct drm_bridge *bridge;
+  276: 
+  277: 	list_for_each_entry(bridge, &encoder->bridge_chain, chain_node) {
+  278: 		if (bridge->funcs->debugfs_init)
+  279: 			bridge->funcs->debugfs_init(bridge, root);
+  280: 	}
+  281: }
+  282: 
+  283: static void drm_bridge_connector_reset(struct drm_connector *connector)
+  284: {
+  285: 	struct drm_bridge_connector *bridge_connector =
+  286: 		to_drm_bridge_connector(connector);
+  287: 
+  288: 	struct drm_bridge_connector_state *state;
+  289: 
+  290: 	state = kzalloc(sizeof(*state), GFP_KERNEL);
+  291: 	if (connector->state)
+  292: 		__drm_atomic_helper_connector_destroy_state(connector->state);
+  293: 	kfree(connector->state);
+  294: 	__drm_atomic_helper_connector_reset(connector, state ? &state->base : NULL);
+  295: 	if (state && bridge_connector->bridge_hdmi)
+  296: 		__drm_atomic_helper_connector_hdmi_reset(connector,
+  297: 							 connector->state);
+  298: }
+  299: 
+  300: static const struct drm_connector_funcs drm_bridge_connector_funcs;
+  301: 
+  302: static struct drm_connector_state *
+  303: drm_bridge_connector_duplicate_state(struct drm_connector *connector)
+  304: {
+  305: 	struct drm_bridge_connector_state *state;
+  306: 
+  307: 	if (WARN_ON(!connector->state))
+  308: 		return NULL;
+  309: 	state = kzalloc(sizeof(*state), GFP_KERNEL);
+  310: 	if (!state)
+  311: 		return NULL;
+  312: 	__drm_atomic_helper_connector_duplicate_state(connector, &state->base);
+  313: 	state->flame_lp = to_bridge_connector_state(connector->state)->flame_lp;
+  314: 	return &state->base;
+  315: }
+  316: 
+  317: static int drm_bridge_connector_atomic_set_property(struct drm_connector *connector,
+  318: 		struct drm_connector_state *state, struct drm_property *property,
+  319: 		u64 value)
+  320: {
+  321: 	struct drm_bridge_connector *bc = to_drm_bridge_connector(connector);
+  322: 
+  323: 	if (property != bc->flame_lp_request || value > DRM_FLAME_LP1_HIGH)
+  324: 		return -EINVAL;
+  325: 	to_bridge_connector_state(state)->flame_lp = value;
+  326: 	return 0;
+  327: }
+  328: 
+  329: static int drm_bridge_connector_atomic_get_property(struct drm_connector *connector,
+  330: 		const struct drm_connector_state *state, struct drm_property *property,
+  331: 		u64 *value)
+  332: {
+  333: 	struct drm_bridge_connector *bc = to_drm_bridge_connector(connector);
+  334: 
+  335: 	if (property != bc->flame_lp_request)
+  336: 		return -EINVAL;
+  337: 	*value = to_bridge_connector_state(state)->flame_lp;
+  338: 	return 0;
+  339: }
+  340: 
+  341: static void flame_lp_attach(struct drm_connector *conn, struct drm_bridge *panel_bridge)
+  342: {
+  343: 	static const struct drm_prop_enum_list requested[] = {
+  344: 		{ DRM_FLAME_LP_NORMAL, "NORMAL" },
+  345: 		{ DRM_FLAME_LP1_BLACK, "LP1_BLACK" },
+  346: 		{ DRM_FLAME_LP1_LOW, "LP1_LOW" },
+  347: 		{ DRM_FLAME_LP1_HIGH, "LP1_HIGH" },
+  348: 	};
+  349: 	static const struct drm_prop_enum_list applied[] = {
+  350: 		{ DRM_FLAME_LP_NORMAL, "NORMAL" },
+  351: 		{ DRM_FLAME_LP1_BLACK, "LP1_BLACK" },
+  352: 		{ DRM_FLAME_LP1_LOW, "LP1_LOW" },
+  353: 		{ DRM_FLAME_LP1_HIGH, "LP1_HIGH" },
+  354: 		{ DRM_FLAME_LP_OFF, "OFF" },
+  355: 		{ DRM_FLAME_LP_UNCERTAIN, "UNCERTAIN" },
+  356: 	};
+  357: 	struct drm_bridge_connector *bc = to_drm_bridge_connector(conn);
+  358: 	struct drm_device *dev = conn->dev;
+  359: 	struct drm_property *req, *actual, *error;
+  360: 
+  361: 	if (!IS_ENABLED(CONFIG_DRM_PANEL_LG_NT37280_FLAME_AOD) ||
+  362: 	    !dev->driver->name || strcmp(dev->driver->name, "msm") ||
+  363: 	    conn->connector_type != DRM_MODE_CONNECTOR_DSI ||
+  364: 	    !drm_panel_bridge_has_flame_lp(panel_bridge))
+  365: 		return;
+  366: 
+  367: 	req = drm_property_create_enum(dev, DRM_MODE_PROP_ATOMIC,
+  368: 				       "FLAME_AOD_REQUEST_V1", requested, ARRAY_SIZE(requested));
+  369: 	if (!req)
+  370: 		return;
+  371: 	actual = drm_property_create_enum(dev, DRM_MODE_PROP_IMMUTABLE,
+  372: 					  "FLAME_AOD_APPLIED_V1", applied, ARRAY_SIZE(applied));
+  373: 	if (!actual) {
+  374: 		drm_property_destroy(dev, req);
+  375: 		return;
+  376: 	}
+  377: 	error = drm_property_create_range(dev, DRM_MODE_PROP_IMMUTABLE,
+  378: 					  "FLAME_AOD_ERRNO_V1", 0, 4095);
+  379: 	if (!error) {
+  380: 		drm_property_destroy(dev, actual);
+  381: 		drm_property_destroy(dev, req);
+  382: 		return;
+  383: 	}
+  384: 	bc->flame_lp_bridge = panel_bridge;
+  385: 	bc->flame_lp_request = req;
+  386: 	bc->flame_lp_applied = actual;
+  387: 	bc->flame_lp_errno = error;
+  388: 	bc->flame_last_applied = DRM_FLAME_LP_OFF;
+  389: 	drm_object_attach_property(&conn->base, req, DRM_FLAME_LP_NORMAL);
+  390: 	drm_object_attach_property(&conn->base, actual, DRM_FLAME_LP_OFF);
+  391: 	drm_object_attach_property(&conn->base, error, 0);
+  392: }
+  393: 
+  394: static bool flame_lp_exact_60(const struct drm_display_mode *m)
+  395: {
+  396: 	return m->clock == 159235 && m->hdisplay == 1080 &&
+  397: 	       m->hsync_start == 1116 && m->hsync_end == 1124 && m->htotal == 1140 &&
+  398: 	       m->vdisplay == 2280 && m->vsync_start == 2296 && m->vsync_end == 2300 &&
+  399: 	       m->vtotal == 2328 && drm_mode_vrefresh(m) == 60;
+  400: }
+  401: 
+  402: static bool flame_rr_exact_90(const struct drm_display_mode *m)
+  403: {
+  404: 	return m->clock == 238852 && m->hdisplay == 1080 &&
+  405: 	       m->hsync_start == 1116 && m->hsync_end == 1124 && m->htotal == 1140 &&
+  406: 	       m->vdisplay == 2280 && m->vsync_start == 2296 && m->vsync_end == 2300 &&
+  407: 	       m->vtotal == 2328 && drm_mode_vrefresh(m) == 90;
+  408: }
+  409: 
+  410: void drm_bridge_connector_flame_try_seamless_rr(struct drm_atomic_state *state)
+  411: {
+  412: 	struct drm_connector_state *old, *new;
+  413: 	struct drm_connector *conn;
+  414: 	int i;
+  415: 
+  416: 	if (!IS_ENABLED(CONFIG_DRM_PANEL_LG_NT37280_FLAME_AOD))
+  417: 		return;
+  418: 	for_each_oldnew_connector_in_state(state, conn, old, new, i) {
+  419: 		struct drm_bridge_connector *bc;
+  420: 		struct drm_crtc_state *old_crtc, *new_crtc;
+  421: 		bool old_60, new_60, old_90, new_90;
+  422: 
+  423: 		if (conn->funcs != &drm_bridge_connector_funcs)
+  424: 			continue;
+  425: 		bc = to_drm_bridge_connector(conn);
+  426: 		if (!bc->flame_lp_bridge || !old->crtc || old->crtc != new->crtc)
+  427: 			continue;
+  428: 		old_crtc = drm_atomic_get_old_crtc_state(state, old->crtc);
+  429: 		new_crtc = drm_atomic_get_new_crtc_state(state, new->crtc);
+  430: 		if (!old_crtc || !new_crtc || !old_crtc->active || !new_crtc->active)
+  431: 			continue;
+  432: 		if (new_crtc->active_changed || new_crtc->connectors_changed ||
+  433: 		    !new_crtc->mode_changed)
+  434: 			continue;
+  435: 		if (to_bridge_connector_state(old)->flame_lp != DRM_FLAME_LP_NORMAL ||
+  436: 		    to_bridge_connector_state(new)->flame_lp != DRM_FLAME_LP_NORMAL)
+  437: 			continue;
+  438: 		old_60 = flame_lp_exact_60(&old_crtc->mode);
+  439: 		new_60 = flame_lp_exact_60(&new_crtc->mode);
+  440: 		old_90 = flame_rr_exact_90(&old_crtc->mode);
+  441: 		new_90 = flame_rr_exact_90(&new_crtc->mode);
+  442: 		if ((old_90 && new_60) || (old_60 && new_90)) {
+  443: 			new_crtc->mode_changed = false;
+  444: 			to_bridge_connector_state(new)->flame_seamless_hz = new_60 ? 60 : 90;
+  445: 		}
+  446: 	}
+  447: }
+  448: 
+  449: static int flame_lp_atomic_check(struct drm_connector *conn, struct drm_atomic_state *state)
+  450: {
+  451: 	struct drm_bridge_connector *bc = to_drm_bridge_connector(conn);
+  452: 	struct drm_connector_state *old, *new;
+  453: 	struct drm_crtc_state *old_crtc = NULL, *new_crtc = NULL;
+  454: 	unsigned int applied;
+  455: 
+  456: 	if (!bc->flame_lp_request)
+  457: 		return 0;
+  458: 	old = drm_atomic_get_old_connector_state(state, conn);
+  459: 	new = drm_atomic_get_new_connector_state(state, conn);
+  460: 	if (!old || !new)
+  461: 		return -EINVAL;
+  462: 	/* Old HWC never selects LP. Keep its normal atomic validation on
+  463: 	 * the original connector path, without extra CRTC state or LP checks. */
+  464: 	if (drm_flame_lp_normal_only(to_bridge_connector_state(old)->flame_lp,
+  465: 				     to_bridge_connector_state(new)->flame_lp))
+  466: 		return 0;
+  467: 	if (old->crtc)
+  468: 		old_crtc = drm_atomic_get_old_crtc_state(state, old->crtc);
+  469: 	if (new->crtc) {
+  470: 		new_crtc = drm_atomic_get_crtc_state(state, new->crtc);
+  471: 		if (IS_ERR(new_crtc))
+  472: 			return PTR_ERR(new_crtc);
+  473: 	}
+  474: 	applied = READ_ONCE(bc->flame_last_applied);
+  475: 	/*
+  476: 	 * LP2 and suspend retention are not qualified. If DRM restores a
+  477: 	 * duplicated suspend snapshot, re-enable in NORMAL, never replay
+  478: 	 * a stale LP request behind HWC. HWC must re-observe actual state.
+  479: 	 */
+  480: 	if (state->duplicated && new_crtc && new_crtc->active &&
+  481: 	    (!old_crtc || !old_crtc->active))
+  482: 		to_bridge_connector_state(new)->flame_lp = DRM_FLAME_LP_NORMAL;
+  483: 	return drm_flame_lp_validate(to_bridge_connector_state(old)->flame_lp,
+  484: 			&to_bridge_connector_state(new)->flame_lp, applied,
+  485: 			old_crtc && old_crtc->active,
+  486: 			new_crtc && new_crtc->active,
+  487: 			new_crtc && drm_atomic_crtc_needs_modeset(new_crtc),
+  488: 			old->crtc && old->crtc == new->crtc,
+  489: 			new_crtc && flame_lp_exact_60(&new_crtc->mode));
+  490: }
+  491: 
+  492: /*
+  493:  * Invoked only by MSM's synchronous tail, after actual flush completion and
+  494:  * while the CRTC commit lock and runtime PM reference are held. Never invoke
+  495:  * the panel on TEST_ONLY. Atomic swap is already done; separate immutable
+  496:  * applied/errno properties report the actual completion to blocking HWC.
+  497:  */
+  498: void drm_bridge_connector_flame_lp_commit(struct drm_atomic_state *state)
+  499: {
+  500: 	struct drm_connector_state *old, *new;
+  501: 	struct drm_connector *conn;
+  502: 	int i;
+  503: 
+  504: 	if (!IS_ENABLED(CONFIG_DRM_PANEL_LG_NT37280_FLAME_AOD))
+  505: 		return;
+  506: 	for_each_oldnew_connector_in_state(state, conn, old, new, i) {
+  507: 		struct drm_bridge_connector *bc;
+  508: 		struct drm_crtc_state *crtc;
+  509: 		unsigned int old_req, req, applied;
+  510: 		int ret = 0;
+  511: 
+  512: 		if (conn->funcs != &drm_bridge_connector_funcs)
+  513: 			continue;
+  514: 		bc = to_drm_bridge_connector(conn);
+  515: 		if (!bc->flame_lp_request)
+  516: 			continue;
+  517: 		old_req = to_bridge_connector_state(old)->flame_lp;
+  518: 		req = to_bridge_connector_state(new)->flame_lp;
+  519: 		crtc = new->crtc ? drm_atomic_get_new_crtc_state(state, new->crtc) : NULL;
+  520: 		if (crtc && crtc->active &&
+  521: 		    (to_bridge_connector_state(new)->flame_seamless_hz == 60 ||
+  522: 		     to_bridge_connector_state(new)->flame_seamless_hz == 90)) {
+  523: 			unsigned int hz = to_bridge_connector_state(new)->flame_seamless_hz;
+  524: 			int rr_ret = drm_panel_bridge_apply_flame_lp(bc->flame_lp_bridge, hz);
+  525: 			if (rr_ret)
+  526: 				drm_err(conn->dev, "[FLAME-RR] Seamless switch -> %u Hz failed: %d\n", hz, rr_ret);
+  527: 		}
+  528: 		/* Do not serialize ordinary unchanged normal scanout with
+  529: 		 * the panel brightness/DSI lock.  Initial modeset, reset/off
+  530: 		 * and any genuine LP change still observe actual panel phase. */
+  531: 		if (drm_flame_lp_skip_normal_observation(old_req, req,
+  532: 				new->crtc != NULL, crtc != NULL,
+  533: 				crtc && crtc->active,
+  534: 				crtc && drm_atomic_crtc_needs_modeset(crtc),
+  535: 				READ_ONCE(bc->flame_last_applied),
+  536: 				READ_ONCE(bc->flame_last_errno)))
+  537: 			continue;
+  538: 		if (crtc && crtc->active && old_req != req) {
+  539: 			if (!flame_lp_exact_60(&crtc->adjusted_mode) ||
+  540: 			    drm_atomic_crtc_needs_modeset(crtc))
+  541: 				ret = -EINVAL;
+  542: 			else
+  543: 				ret = drm_panel_bridge_apply_flame_lp(bc->flame_lp_bridge, req);
+  544: 		}
+  545: 		applied = drm_panel_bridge_get_flame_lp(bc->flame_lp_bridge);
+  546: 		if (crtc && crtc->active && applied != req && !ret)
+  547: 			ret = -EIO;
+  548: 		if ((!crtc || !crtc->active) && applied != DRM_FLAME_LP_OFF && !ret)
+  549: 			ret = -EIO;
+  550: 		if (ret < 0)
+  551: 			bc->flame_last_errno = -ret;
+  552: 		else if (old_req != req || applied == DRM_FLAME_LP_OFF ||
+  553: 			 applied == DRM_FLAME_LP_NORMAL)
+  554: 			bc->flame_last_errno = 0;
+  555: 		WRITE_ONCE(bc->flame_last_applied, applied);
+  556: 		drm_object_property_set_value(&conn->base, bc->flame_lp_applied, applied);
+  557: 		drm_object_property_set_value(&conn->base, bc->flame_lp_errno,
+  558: 					      bc->flame_last_errno);
+  559: 		if (old_req != req || ret)
+  560: 			drm_info(conn->dev, "[FLAME-AOD] connector=%s requested=%u applied=%u errno=%u\n",
+  561: 				 conn->name, req, applied, bc->flame_last_errno);
+  562: 	}
+  563: }
+  564: EXPORT_SYMBOL_GPL(drm_bridge_connector_flame_lp_commit);
+  565: 
+  566: static const struct drm_connector_funcs drm_bridge_connector_funcs = {
+  567: 	.reset = drm_bridge_connector_reset,
+
+=== drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c (lines 803-852, matching dpu_encoder_flame_seamless_refresh) ===
+  803: 			phys_enc->hw_intf->ops.vsync_sel(phys_enc->hw_intf,
+  804: 							 &vsync_cfg);
+  805: 	}
+  806: }
+  807: 
+  808: void dpu_encoder_flame_seamless_refresh(struct drm_encoder *drm_enc,
+  809: 					const struct drm_display_mode *mode)
+  810: {
+  811: 	struct dpu_encoder_virt *dpu_enc;
+  812: 	int i;
+  813: 
+  814: 	if (!drm_enc || !mode)
+  815: 		return;
+  816: 	dpu_enc = to_dpu_encoder_virt(drm_enc);
+  817: 	for (i = 0; i < dpu_enc->num_phys_encs; i++) {
+  818: 		struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
+  819: 
+  820: 		phys->cached_mode = *mode;
+  821: 		if (phys->intf_mode == INTF_MODE_CMD)
+  822: 			dpu_encoder_phys_cmd_tearcheck_config(phys);
+  823: 	}
+  824: 	if (dpu_enc->disp_info.intf_type == INTF_DSI && dpu_enc->base.crtc &&
+  825: 	    dpu_enc->base.crtc->state)
+  826: 		_dpu_encoder_update_vsync_source(dpu_enc, &dpu_enc->disp_info);
+  827: }
+  828: 
+  829: static void _dpu_encoder_irq_enable(struct drm_encoder *drm_enc)
+  830: {
+  831: 	struct dpu_encoder_virt *dpu_enc;
+  832: 	int i;
+  833: 
+  834: 	if (!drm_enc) {
+  835: 		DPU_ERROR("invalid encoder\n");
+  836: 		return;
+  837: 	}
+  838: 
+  839: 	dpu_enc = to_dpu_encoder_virt(drm_enc);
+  840: 
+  841: 	DPU_DEBUG_ENC(dpu_enc, "\n");
+  842: 	for (i = 0; i < dpu_enc->num_phys_encs; i++) {
+  843: 		struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
+  844: 
+  845: 		phys->ops.irq_enable(phys);
+  846: 	}
+  847: }
+  848: 
+  849: static void _dpu_encoder_irq_disable(struct drm_encoder *drm_enc)
+  850: {
+  851: 	struct dpu_encoder_virt *dpu_enc;
+  852: 	int i;

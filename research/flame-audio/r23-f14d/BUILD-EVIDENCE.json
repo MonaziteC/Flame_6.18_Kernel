@@ -1,0 +1,32 @@
+{
+  "release": "R23-F14d-ColdAudio + Vendor R23-F10",
+  "date": "2026-12-30",
+  "device": "flame (Pixel 4, SM8150, slot b)",
+  "os": "PixelOS_flame-17.0-20261213-2010",
+  "kernel_release": "6.18.39-4k-g3dd93d5f1d92-dirty",
+  "linux_banner": "Linux version 6.18.39-4k-g3dd93d5f1d92-dirty (spark@ace) (Debian clang version 19.1.7 (3~deb12u1), Debian LLD 19.1.7) #4 SMP PREEMPT Tue Dec 29 20:46:40 UTC 2026",
+  "abi_verification": {
+    "init_task_size_hex": "0x1280",
+    "init_task_size_bytes": 4736,
+    "btf_size_bytes": 8889502,
+    "btf_ids_size_bytes": 4616,
+    "btf_ids_nonzero_bytes": 2687,
+    "image_size_bytes": 54368768,
+    "image_gz_size_bytes": 21169332,
+    "ktime_get_boottime_seconds_in_flame_audio_owner": false
+  },
+  "artifacts": {
+    "Flame-R23-F14d-ColdAudio-RAM.zip": {
+      "size": 24535534,
+      "sha256": "65b94741db62d2140e8b4668ea49bf96bb5f252ba1981e7182d78e9f7fd856c0"
+    },
+    "kit/2-ram.img": {
+      "size": 24260608,
+      "sha256": "1ed4e722790a3594ac2a30e83bce185ed3c83dc7374059f4b076881c03ad57b0"
+    },
+    "vendor_Flame_R23-F10.img": {
+      "size": 941215744,
+      "sha256": "ece2d2ac95a6d48f1e2d7bdf2832f9608f7c8ff4d684303118f5fd323943190b"
+    }
+  }
+}
