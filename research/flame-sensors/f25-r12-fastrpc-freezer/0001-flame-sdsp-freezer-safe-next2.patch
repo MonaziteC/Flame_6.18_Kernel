@@ -1,0 +1,180 @@
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -3,6 +3,9 @@
+ // Copyright (c) 2018, Linaro Limited
+ 
+ #include <linux/completion.h>
++#include <linux/cred.h>
++#include <linux/sched/signal.h>
++#include <linux/user_namespace.h>
+ #include <linux/device.h>
+ #include <linux/dma-buf.h>
+ #include <linux/dma-mapping.h>
+@@ -102,6 +105,12 @@
+ #define USER_PD		(1)
+ #define SENSORS_PD	(2)
+ 
++/* Pinned Qualcomm adsp_listener(_1)_next2 RPC wire selectors. */
++#define FLAME_REVERSE_LISTENER_HANDLE	3
++#define FLAME_REVERSE_LISTENER_SC	0x04020200U
++#define FLAME_REVERSE_LISTENER1_HANDLE	7
++#define FLAME_REVERSE_LISTENER1_SC	0x06020200U
++
+ #define miscdev_to_fdevice(d) container_of(d, struct fastrpc_device, miscdev)
+ 
+ struct fastrpc_phy_page {
+@@ -279,6 +288,7 @@
+ 	bool unsigned_support;
+ 	u64 dma_mask;
+ 	bool sdsp_dma_quirk;
++	bool flame_freezable_listener;
+ };
+ 
+ struct fastrpc_device {
+@@ -1240,6 +1250,58 @@
+ 
+ }
+ 
++/*
++ * The stock listener performs long-lived reverse next2 RPCs. Freezer fake
++ * signals must not return -ERESTARTSYS from their already-sent invocation:
++ * ACK 6.18 would allocate and send another context on the restarted ioctl.
++ *
++ * Scope the freezable (but fatal-signal killable) completion specifically to
++ * the actual system-UID SensorDSP next2 wire transactions, not all
++ * FastRPC calls or DSPs. The freezer can freeze this sleeping task directly;
++ * a real response while frozen remains in the original completion, so thaw
++ * resumes that exact context. No wake lock, message, ref or DMA change.
++ */
++static bool fastrpc_flame_reverse_listener(struct fastrpc_user *fl,
++					 u32 kernel, u32 handle, u32 sc,
++					 const struct fastrpc_invoke_args *args)
++{
++	return IS_ENABLED(CONFIG_FREEZER) && !kernel &&
++		fl->cctx->flame_freezable_listener &&
++		fl->cctx->sdsp_dma_quirk &&
++		fl->cctx->domain_id == SDSP_DOMAIN_ID &&
++		fl->pd == SENSORS_PD && current_user_ns() == &init_user_ns &&
++		uid_eq(current_uid(), KUIDT_INIT(1000)) &&
++		uid_eq(current_euid(), KUIDT_INIT(1000)) &&
++		uid_eq(current_fsuid(), KUIDT_INIT(1000)) &&
++		((handle == FLAME_REVERSE_LISTENER_HANDLE &&
++		  sc == FLAME_REVERSE_LISTENER_SC) ||
++		 (handle == FLAME_REVERSE_LISTENER1_HANDLE &&
++		  sc == FLAME_REVERSE_LISTENER1_SC)) && args &&
++		args[0].ptr && args[0].length == 16 &&
++		args[0].fd == -1 && !args[0].attr &&
++		args[2].ptr && args[2].length == 16 &&
++		args[2].fd == -1 && !args[2].attr;
++}
++
++static int fastrpc_wait_invoke(struct fastrpc_user *fl,
++			       struct fastrpc_invoke_ctx *ctx, u32 kernel,
++			       u32 handle, u32 sc,
++			       const struct fastrpc_invoke_args *args)
++{
++	if (kernel) {
++		if (!wait_for_completion_timeout(&ctx->work, 10 * HZ))
++			return -ETIMEDOUT;
++		return 0;
++	}
++	if (fastrpc_flame_reverse_listener(fl, kernel, handle, sc, args)) {
++		pr_info_once("fastrpc: Flame SDSP next2 freezer-safe completion enabled handle=%u sc=%#x\n",
++			     handle, sc);
++		return wait_for_completion_state(&ctx->work,
++						 TASK_KILLABLE | TASK_FREEZABLE);
++	}
++	return wait_for_completion_interruptible(&ctx->work);
++}
++
+ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
+ 				   u32 handle, u32 sc,
+ 				   struct fastrpc_invoke_args *args)
+@@ -1275,12 +1337,7 @@
+ 	if (err)
+ 		goto bail;
+ 
+-	if (kernel) {
+-		if (!wait_for_completion_timeout(&ctx->work, 10 * HZ))
+-			err = -ETIMEDOUT;
+-	} else {
+-		err = wait_for_completion_interruptible(&ctx->work);
+-	}
++	err = fastrpc_wait_invoke(fl, ctx, kernel, handle, sc, args);
+ 
+ 	if (err)
+ 		goto bail;
+@@ -2403,6 +2460,64 @@
+ 	return err;
+ }
+ 
++/* Match only the physical Pixel 4 SLPI, not Coral, a tunneled DSP, or
++ * general SM8150 devices. The immutable DT hierarchy and RPMSG channel
++ * must agree with the domain already resolved by probe.
++ */
++static bool fastrpc_flame_sdsp_listener(struct rpmsg_device *rpdev)
++{
++	struct device_node *root, *edge, *rproc, *physical;
++	const char *model, *label;
++	u32 board[2], msm[2], remote_pid;
++	bool match = false;
++
++	if (!of_machine_is_compatible("google,floral-sm8150") ||
++	    strcmp(rpdev->id.name, "fastrpcglink-apps-dsp") ||
++	    !rpdev->dev.of_node || !rpdev->dev.parent)
++		return false;
++
++	root = of_find_node_by_path("/");
++	if (!root)
++		return false;
++	if (of_property_read_string(root, "model", &model) ||
++	    strcmp(model, "Google Pixel 4") ||
++	    of_property_read_u32_array(root, "qcom,board-id", board, 2) ||
++	    board[0] != 0x61e05 || board[1] ||
++	    of_property_read_u32_array(root, "qcom,msm-id", msm, 2) ||
++	    msm[0] != 339 || msm[1] != 0x20000)
++		goto out_root;
++
++	if (!of_device_is_compatible(rpdev->dev.of_node, "qcom,fastrpc") ||
++	    of_property_read_string(rpdev->dev.of_node, "label", &label) ||
++	    strcmp(label, "sdsp") ||
++	    !of_property_read_bool(rpdev->dev.of_node, "qcom,non-secure-domain"))
++		goto out_root;
++
++	edge = of_get_parent(rpdev->dev.of_node);
++	if (!edge)
++		goto out_root;
++	if (edge != rpdev->dev.parent->of_node ||
++	    !of_node_name_eq(edge, "glink-edge") ||
++	    of_property_read_string(edge, "label", &label) ||
++	    strcmp(label, "dsps") ||
++	    of_property_read_u32(edge, "qcom,remote-pid", &remote_pid) ||
++	    remote_pid != 3)
++		goto out_edge;
++
++	rproc = of_get_parent(edge);
++	physical = of_find_node_by_path("/soc@0/remoteproc@5c00000");
++	if (rproc && physical && rproc == physical &&
++	    of_device_is_compatible(rproc, "qcom,sm8150-slpi-pas"))
++		match = true;
++	of_node_put(physical);
++	of_node_put(rproc);
++out_edge:
++	of_node_put(edge);
++out_root:
++	of_node_put(root);
++	return match;
++}
++
+ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
+ {
+ 	struct device *rdev = &rpdev->dev;
+@@ -2449,6 +2564,8 @@
+ 
+ 	data->sdsp_dma_quirk = domain_id == SDSP_DOMAIN_ID &&
+ 			       of_machine_is_compatible("qcom,sm8150");
++	data->flame_freezable_listener = data->sdsp_dma_quirk &&
++					fastrpc_flame_sdsp_listener(rpdev);
+ 	if (domain_id == SDSP_DOMAIN_ID) {
+ 		struct resource res;
+ 		u64 src_perms = BIT(QCOM_SCM_VMID_HLOS);
