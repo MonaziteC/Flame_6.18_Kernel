@@ -1,0 +1,9 @@
+; CHRE candidate ONLY. Existing SSC rules and sensor registry are untouched.
+; Do not install if merged strict/effective review rejects these permissions.
+(allow chre vendor_flame_sdsp_rpc_device (chr_file (getattr open read ioctl)))
+(allowx chre vendor_flame_sdsp_rpc_device (ioctl chr_file (0x5203 0x5208 0x520a 0x520b 0x520d)))
+(allow chre dmabuf_system_heap_device_202604 (chr_file (getattr open read ioctl)))
+(allowx chre dmabuf_system_heap_device_202604 (ioctl chr_file (0x4800)))
+(allow chre vendor_flame_sensor_gate_prop (file (read getattr map open)))
+(allow chre vendor_flame_ssc_ready_prop (file (read getattr map open)))
+(allow chre vendor_flame_listener_reg_prop (file (read getattr map open)))

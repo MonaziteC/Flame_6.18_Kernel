@@ -1,0 +1,37 @@
+[
+  {
+    "path": "/bin/chre_daemon_msm",
+    "expected_old": "9ca0448b7d7f9abf385b5b18b636d564a59c026e560331a637d48998fad2837a",
+    "sha256": "438bc7c56beca1a080dccd74a149279eb664353a80b8f6daf3658c8f54208910"
+  },
+  {
+    "path": "/etc/init/chre_daemon_msm.rc",
+    "expected_old": "62bf8694710061d8ee22919877052b2b76b7f6137ab0136070dc3a0a958312a3",
+    "sha256": "32b33c2c0508d7606bc54f8dc0ae81d2e9aeeafd10d4280f777c495325bbb9f7"
+  },
+  {
+    "path": "/etc/ueventd.rc",
+    "expected_old": "f16215b9ff09fcfabce1fbc8f5b8c0ac3d0c37e87fd680d2187faf35c7d5e4c0",
+    "sha256": "4c8d240873115951867692b575c19973abb874d504eee24412ba3ec7f14d54a4"
+  },
+  {
+    "path": "/etc/selinux/vendor_sepolicy.cil",
+    "expected_old": "206c88d36f2bd478fc9afa0f7043e2132a9a34f74935fdbb69c31af4282e897f",
+    "sha256": "e568892ce12f6787d5b269c41395852c32c7af572860c65cd12f58413e0f964d"
+  },
+  {
+    "path": "/bin/flame_ssc_gate",
+    "expected_old": "7f2d23d2aeb1fb492e4f503d112a9e04af1ddaadf70015090db718f026a38880",
+    "sha256": "209991975ff0124285d89ad0baaf8a5f1e769b239a4e3880d05efa7afda41d12"
+  },
+  {
+    "path": "/lib64/libflmchre.so",
+    "expected_old": null,
+    "sha256": "a819836be8711cac6203e7a6960a46957927f5b6794c6441d878d04fcebbf004",
+    "mode": "0644",
+    "uid": 0,
+    "gid": 0,
+    "selinux": "u:object_r:vendor_file:s0",
+    "new_only": true
+  }
+]

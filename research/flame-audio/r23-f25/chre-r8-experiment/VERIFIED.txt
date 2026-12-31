@@ -1,0 +1,58 @@
+Final independent stage only, not an R8 released boot package.
+R7 successful gate old SHA:
+7f2d23d2aeb1fb492e4f503d112a9e04af1ddaadf70015090db718f026a38880
+R7 existing listener unchanged:
+992ddad87cf120d8c1d163536950f88537ab9badd89986d6573071805dfac184
+R7 existing real SSC library unchanged:
+e08dcf7bae7e41f74cda44e74c82e13460092bb4c908b723bebc2bf0dbea89d9
+
+R8 final2 unstripped provider SHA:
+897ed9e8afb51517eba066ff8d7c40a3423f35d7fcbf062e8a144653668cb791
+R8 final2 stripped provider 417528 bytes SHA:
+a819836be8711cac6203e7a6960a46957927f5b6794c6441d878d04fcebbf004
+R8 gate 19096B SHA:
+209991975ff0124285d89ad0baaf8a5f1e769b239a4e3880d05efa7afda41d12
+Stock daemon 271160B original SHA:
+9ca0448b7d7f9abf385b5b18b636d564a59c026e560331a637d48998fad2837a
+Rebound stock daemon SHA:
+438bc7c56beca1a080dccd74a149279eb664353a80b8f6daf3658c8f54208910
+Sole equal-length DT_NEEDED dynstr at 0x2bf1. All other bytes, ordered
+dependencies, original exports and imports preserve identity. Wrong-hash
+negative test passes. The proprietary daemon never part of source release.
+
+AArch64 provider exact 3 exported AP ABI functions, 160 imports (159 strong,
+1 weak), exact NDK r28c API34 version/name/type match, RELRO/NX/NOW.
+Only libdl.so, liblog.so, libm.so, libc.so DT_NEEDED. Actual vendor available
+transitive dependency graph no old libsdsprpc dependency; six absent platform
+provider files not audited, live Android linker unverified.
+
+Actual generated ID34/36 C fixtures (partial read/EINTR, short read,
+empty/oversize, failed FD/map/alloc, successful map then allocation failure
+unmap/free, relative domain success, guarded absolute path) passed.
+Actual Linux openat2 fixture positive real DSP file read+stat known dirs,
+negative nonmatching prefix, registry/config/sysfs/traversal/symlink, write,
+mkdir/rmdir/delete/rename, bad env/empty delimiter passed.
+CHRE boundary mock real delegation/identity/strict DAC+label/same opened fd,
+ready SUID and service stopped negatives, wrong module/scalar/length,
+native failures and 12s startup/6s sync alarm handling passed.
+R7 gate 21 separate wire/timeout/rejection cases reproduce exact behavior.
+
+Exact baseline split policy and narrow unchanged candidate CIL compiled
+again with v35 compiler; baseline rc255 / 14 assertions / 19 concrete rule
+pairs, candidate rc255 / exact same pairs, no additional strict failure.
+NOT STRICT CLEAN; baseline historical failures remain. Offline scratch AV
+comparisons assert exact CHRE node/heap grants, SSC unchanged, other HALs
+deny native open, all checked roles deny device write, no registry writes or
+status property sets. Real factory adsprpcd_file and RFSA/vendor configs
+filesystem dir/search/read and file open/read/map remain already allowed
+and write denied. Vendor-default init service property already readable.
+No policy was loaded or deployed; no permissive transition.
+
+Current scope 6 independent candidate vendor files, 1 genuinely new
+libflmchre.so (0644 root:root u:object_r:vendor_file:s0). Existing file
+ownership/mode/SELinux xattr must preserve exact ext4 metadata; chre daemon
+0755 root:shell chre_exec:s0; service rc/ueventd/vendor policy original labels.
+No actual ext4 image mutation or hardware run of these candidates.
+Remaining: independent review of exact stage, new-file ext4 labels, boot
+ordering/actual second attach, genuine HubInfo/preload/gesture and ordinary
+R7 sensor regression.
