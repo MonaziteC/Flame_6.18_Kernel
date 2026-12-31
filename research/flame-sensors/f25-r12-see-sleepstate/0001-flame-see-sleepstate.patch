@@ -1,0 +1,334 @@
+diff -ruN base/Documentation/devicetree/bindings/soc/qcom/qcom,smp2p.yaml work/Documentation/devicetree/bindings/soc/qcom/qcom,smp2p.yaml
+--- base/Documentation/devicetree/bindings/soc/qcom/qcom,smp2p.yaml	2026-12-31 10:33:14.722351833 -0800
++++ work/Documentation/devicetree/bindings/soc/qcom/qcom,smp2p.yaml	2026-12-31 10:35:09.355916044 -0800
+@@ -43,6 +43,14 @@
+       remote end of the smp2p edge.
+     deprecated: true
+ 
++  qcom,flame-see-sleepstate:
++    type: boolean
++    description:
++      Google Pixel 4 SM8150 AP-to-SLPI (local PID 0, remote PID 3)
++      stock SEE sleep-state companion. The sleepstate outbound entry uses
++      PROC_AWAKE bit 12; sleepstate-see inbound entry uses rising bit 0
++      for remote wake events. This enables wakeup on this parent IRQ.
++
+   qcom,local-pid:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     description:
+@@ -60,7 +68,7 @@
+       Two identifiers of the inbound and outbound smem items used for this edge.
+ 
+ patternProperties:
+-  "^master-kernel|slave-kernel|ipa-ap-to-modem|ipa-modem-to-ap|wlan-ap-to-wpss|wlan-wpss-to-ap$":
++  "^master-kernel|slave-kernel|ipa-ap-to-modem|ipa-modem-to-ap|wlan-ap-to-wpss|wlan-wpss-to-ap$|^sleepstate(-see)?$":
+     type: object
+     description:
+       Each SMP2P pair contain a set of inbound and outbound entries, these are
+diff -ruN base/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts work/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+--- base/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts	2026-12-31 10:33:14.702150867 -0800
++++ work/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts	2026-12-31 10:33:58.429318893 -0800
+@@ -1966,10 +1966,19 @@
+ /* SLPI FastRPC 34-bit SDSP remote heap & sleepstate */
+ / {
+ 	smp2p-slpi {
++		/* Stock SEE AP-sleep notification, only on this physical board. */
++		qcom,flame-see-sleepstate;
++
+ 		sleepstate {
+ 			qcom,entry-name = "sleepstate";
+ 			#qcom,smem-state-cells = <1>;
+ 		};
++
++		sleepstate-see {
++			qcom,entry-name = "sleepstate_see";
++			interrupt-controller;
++			#interrupt-cells = <2>;
++		};
+ 	};
+ 
+ 	reserved-memory {
+diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
+--- base/drivers/soc/qcom/smp2p.c	2026-12-31 10:33:14.687650577 -0800
++++ work/drivers/soc/qcom/smp2p.c	2026-12-31 10:33:58.425953867 -0800
+@@ -15,6 +15,8 @@
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_wakeirq.h>
++#include <linux/suspend.h>
++#include <linux/delay.h>
+ #include <linux/regmap.h>
+ #include <linux/seq_file.h>
+ #include <linux/soc/qcom/smem.h>
+@@ -48,6 +50,11 @@
+ #define SMP2P_MAGIC 0x504d5324
+ #define SMP2P_ALL_FEATURES	SMP2P_FEATURE_SSR_ACK
+ 
++/* Stock SM8150 SEE: AP PROC_AWAKE bit 12, SEE notify bit 0. */
++#define FLAME_SEE_AWAKE BIT(12)
++#define FLAME_SEE_NOTIFY BIT(0)
++#define FLAME_SEE_WAKE_MS 200
++
+ /**
+  * struct smp2p_smem_item - in memory communication structure
+  * @magic:		magic number
+@@ -159,6 +166,14 @@
+ 
+ 	struct list_head inbound;
+ 	struct list_head outbound;
++
++	/* Optional Flame SLPI SEE sleep-state companion, same provider lifetime. */
++	bool flame_see;
++	int flame_irq;
++	struct smp2p_entry *flame_sleep_out;
++	struct smp2p_entry *flame_sleep_in;
++	struct notifier_block flame_sleep_nb;
++	struct wakeup_source *flame_see_ws;
+ };
+ 
+ #define CREATE_TRACE_POINTS
+@@ -222,6 +237,37 @@
+ 	}
+ }
+ 
++static bool flame_sleepstate_match(bool opted, bool floral, const char *model,
++				   bool slpi_node, unsigned local_pid,
++				   unsigned remote_pid, unsigned smem_in,
++				   unsigned smem_out)
++{
++	return opted && floral && model && !strcmp(model, "Google Pixel 4") &&
++	       slpi_node && local_pid == 0 && remote_pid == 3 &&
++	       smem_in == 481 && smem_out == 430;
++}
++
++static void flame_sleepstate_in_event(struct qcom_smp2p *smp2p,
++				     struct smp2p_entry *entry, u32 status,
++				     u32 val)
++{
++	if (smp2p->flame_see && entry == smp2p->flame_sleep_in &&
++	    (status & val & FLAME_SEE_NOTIFY)) {
++		/* A real rising edge on the named remote-owned SMEM entry only. */
++		__pm_wakeup_event(smp2p->flame_see_ws, FLAME_SEE_WAKE_MS);
++		dev_info_ratelimited(smp2p->dev, "Flame SEE sleepstate_see bit0 rise\n");
++	}
++}
++
++static irqreturn_t flame_sleepstate_parent_irq(int irq, void *data)
++{
++	struct qcom_smp2p *smp2p = data;
++
++	/* Stock parent holds its wake source only until threaded dispatch. */
++	pm_stay_awake(smp2p->dev);
++	return IRQ_WAKE_THREAD;
++}
++
+ static void qcom_smp2p_notify_in(struct qcom_smp2p *smp2p)
+ {
+ 	struct smp2p_smem_item *in;
+@@ -258,6 +304,7 @@
+ 		entry->last_value = val;
+ 
+ 		trace_smp2p_notify_in(entry, status, val);
++		flame_sleepstate_in_event(smp2p, entry, status, val);
+ 
+ 		/* No changes of this entry? */
+ 		if (!status)
+@@ -321,6 +368,8 @@
+ 	}
+ 
+ out:
++	if (smp2p->flame_see)
++		pm_relax(smp2p->dev);
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -430,6 +479,87 @@
+ 	return 0;
+ }
+ 
++static int flame_sleepstate_write(struct qcom_smp2p *smp2p, bool awake)
++{
++	return smp2p_update_bits(smp2p->flame_sleep_out, FLAME_SEE_AWAKE,
++				 awake ? FLAME_SEE_AWAKE : 0);
++}
++
++static int flame_sleepstate_pm_notifier(struct notifier_block *nb,
++				       unsigned long event, void *unused)
++{
++	struct qcom_smp2p *smp2p = container_of(nb, struct qcom_smp2p,
++					     flame_sleep_nb);
++	int ret;
++
++	switch (event) {
++	case PM_SUSPEND_PREPARE:
++		ret = flame_sleepstate_write(smp2p, false);
++		if (ret) {
++			dev_err(smp2p->dev, "Flame SEE sleepstate clear failed: %d\n", ret);
++			return notifier_from_errno(ret);
++		}
++		dev_info_ratelimited(smp2p->dev, "Flame SEE sleepstate PREPARE awake=0\n");
++		/* Stock 4.14 notification lead time; before userspace freezer. */
++		usleep_range(10000, 10500);
++		break;
++	case PM_POST_SUSPEND:
++		/* Also runs on aborted/failed suspend via PM notifier rollback. */
++		ret = flame_sleepstate_write(smp2p, true);
++		if (ret)
++			dev_err(smp2p->dev, "Flame SEE sleepstate set failed: %d\n", ret);
++		else
++			dev_info_ratelimited(smp2p->dev, "Flame SEE sleepstate POST awake=1\n");
++		break;
++	}
++	return NOTIFY_DONE;
++}
++
++static int flame_sleepstate_setup(struct qcom_smp2p *smp2p)
++{
++	struct smp2p_entry *entry;
++	int ret;
++
++	/* Reject missing or duplicate named entries before registering IRQ/PM. */
++	list_for_each_entry(entry, &smp2p->outbound, node) {
++		if (!strcmp(entry->name, "sleepstate")) {
++			if (smp2p->flame_sleep_out)
++				return -EINVAL;
++			smp2p->flame_sleep_out = entry;
++		}
++	}
++	list_for_each_entry(entry, &smp2p->inbound, node) {
++		if (!strcmp(entry->name, "sleepstate_see")) {
++			if (smp2p->flame_sleep_in)
++				return -EINVAL;
++			smp2p->flame_sleep_in = entry;
++		}
++	}
++	if (!smp2p->flame_sleep_out || !smp2p->flame_sleep_in ||
++	    !IS_ENABLED(CONFIG_PM_SLEEP))
++		return -EINVAL;
++
++	/* Separate source: parent relax must not cancel SEE's 200ms event. */
++	smp2p->flame_see_ws = wakeup_source_register(smp2p->dev, "smp2p-sleepstate");
++	if (!smp2p->flame_see_ws)
++		return -ENOMEM;
++	ret = device_init_wakeup(smp2p->dev, true);
++	if (ret)
++		return ret;
++
++	/* Publish awake before the existing initial outgoing-doorbell kick. */
++	return flame_sleepstate_write(smp2p, true);
++}
++
++static void flame_sleepstate_destroy(struct qcom_smp2p *smp2p)
++{
++	if (!smp2p->flame_see_ws)
++		return;
++	device_init_wakeup(smp2p->dev, false);
++	wakeup_source_unregister(smp2p->flame_see_ws);
++	smp2p->flame_see_ws = NULL;
++}
++
+ static const struct qcom_smem_state_ops smp2p_state_ops = {
+ 	.update_bits = smp2p_update_bits,
+ };
+@@ -537,7 +667,7 @@
+ {
+ 	struct smp2p_entry *entry;
+ 	struct qcom_smp2p *smp2p;
+-	const char *key;
++	const char *key, *model = NULL;
+ 	int irq;
+ 	int ret;
+ 
+@@ -567,6 +697,19 @@
+ 	if (ret)
+ 		goto report_read_failure;
+ 
++	if (of_property_read_bool(pdev->dev.of_node, "qcom,flame-see-sleepstate")) {
++		of_property_read_string(of_root, "model", &model);
++		if (!flame_sleepstate_match(true,
++				of_machine_is_compatible("google,floral-sm8150"),
++				model, of_node_name_eq(pdev->dev.of_node, "smp2p-slpi"),
++				smp2p->local_pid, smp2p->remote_pid,
++				smp2p->smem_items[SMP2P_INBOUND],
++				smp2p->smem_items[SMP2P_OUTBOUND]))
++			return dev_err_probe(&pdev->dev, -EINVAL,
++					     "invalid Flame SEE sleepstate scope\n");
++		smp2p->flame_see = true;
++	}
++
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+ 		return irq;
+@@ -618,11 +761,19 @@
+ 		}
+ 	}
+ 
++	if (smp2p->flame_see) {
++		ret = flame_sleepstate_setup(smp2p);
++		if (ret)
++			goto unwind_interfaces;
++		smp2p->flame_irq = irq;
++	}
++
+ 	/* Kick the outgoing edge after allocating entries */
+ 	qcom_smp2p_kick(smp2p);
+ 
+ 	ret = devm_request_threaded_irq(&pdev->dev, irq,
+-					NULL, qcom_smp2p_intr,
++					smp2p->flame_see ? flame_sleepstate_parent_irq : NULL,
++					qcom_smp2p_intr,
+ 					IRQF_ONESHOT,
+ 					NULL, (void *)smp2p);
+ 	if (ret) {
+@@ -639,18 +790,33 @@
+ 	 * do not have proper autosleep feature may want to handle it with
+ 	 * other wakeup events (e.g. Power button) instead waking up immediately.
+ 	 */
+-	device_set_wakeup_capable(&pdev->dev, true);
++	if (!smp2p->flame_see)
++		device_set_wakeup_capable(&pdev->dev, true);
+ 
+ 	ret = dev_pm_set_wake_irq(&pdev->dev, irq);
+ 	if (ret)
+ 		goto set_wake_irq_fail;
+ 
++	if (smp2p->flame_see) {
++		smp2p->flame_sleep_nb.notifier_call = flame_sleepstate_pm_notifier;
++		smp2p->flame_sleep_nb.priority = INT_MAX;
++		ret = register_pm_notifier(&smp2p->flame_sleep_nb);
++		if (ret)
++			goto set_wake_irq_fail;
++		dev_info(&pdev->dev,
++			 "Flame SEE sleepstate ready: AP bit12 awake=1, SEE bit0 rise/200ms, parent wake enabled (no DSP ACK)\n");
++	}
++
+ 	return 0;
+ 
+ set_wake_irq_fail:
+ 	dev_pm_clear_wake_irq(&pdev->dev);
++	if (smp2p->flame_see)
++		devm_free_irq(&pdev->dev, irq, smp2p);
+ 
+ unwind_interfaces:
++	if (smp2p->flame_see)
++		flame_sleepstate_destroy(smp2p);
+ 	list_for_each_entry(entry, &smp2p->inbound, node)
+ 		irq_domain_remove(entry->domain);
+ 
+@@ -674,7 +840,16 @@
+ 	struct qcom_smp2p *smp2p = platform_get_drvdata(pdev);
+ 	struct smp2p_entry *entry;
+ 
++	if (smp2p->flame_see) {
++		unregister_pm_notifier(&smp2p->flame_sleep_nb);
++		/* Leave the AP slot awake if the companion is torn down. */
++		flame_sleepstate_write(smp2p, true);
++	}
+ 	dev_pm_clear_wake_irq(&pdev->dev);
++	if (smp2p->flame_see) {
++		devm_free_irq(&pdev->dev, smp2p->flame_irq, smp2p);
++		flame_sleepstate_destroy(smp2p);
++	}
+ 
+ 	list_for_each_entry(entry, &smp2p->inbound, node)
+ 		irq_domain_remove(entry->domain);

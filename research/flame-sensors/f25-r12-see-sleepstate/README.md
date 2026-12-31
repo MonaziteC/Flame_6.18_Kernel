@@ -1,0 +1,7 @@
+# R12 independent SSC SEE sleepstate compatibility candidate
+
+Source-only candidate against the exact R11 ACK tree. The original Pixel 4 SM8150 downstream protocol has AP awake bit 12 in the outbound sleepstate entry (clear before suspend, 10–10.5ms prepare delay, restore on post including abort), and a real inbound sleepstate_see rising bit 0 wake event lasting 200ms. The R11 tree has only the unused outbound entry, so this restores that board-specific AP↔SEE handshake with explicit device-tree opt-in. Other remote edges unchanged. No fake wake, forced SSR, permanent wakelock, or Android changes.
+
+Apply patch with `patch -p1` against R11 source. For the host fixture, place patched source under `work/drivers/soc/qcom/smp2p.c` adjacent to fixture.py and fixture.c, then execute python3 fixture.py. ASan/UBSan real extracted routines: 100 prepare/post pairs and scope/edge negatives, 9 source ordering checks passed; actual target ARM64 SMP2P object SHA256 54dad18b96f789e900ed15e33ef7438f1a20d82b15fa6ac1fe0e5fab6f8c5e6b and Flame DTB SHA256 a83215d75a1b865e1a81814544a32bef753b7adaec238f88e6bafde5644dbba3 compiled in isolation. Decompiled DTB difference confined to board opt-in and real sleepstate-see child. Independently reviewed against stock source, notifier ordering, wake ownership and removal lifetime.
+
+Patch SHA256 b15b90ec89bc769e55396b861c56e65d9e33ec1b0dfbf03ed25db973f6c1b749. Not yet integrated into a full kernel or tested on a device; this is companion compatibility, not proof that the core FastRPC/freezer failure has been fixed.
