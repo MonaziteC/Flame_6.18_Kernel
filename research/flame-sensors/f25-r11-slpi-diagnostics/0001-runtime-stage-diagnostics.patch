@@ -1,0 +1,184 @@
+--- a/recovery_gate.inc
++++ b/recovery_gate.inc
+@@ -5,7 +5,10 @@
+  */
+ #include "flame_ssc_recovery_contract.h"
+ #include "inventory_probe.h"
++#include "recovery_diagnostic.h"
+ #define RP_BASE "vendor.flame.sensor."
++#define RP_DIAG RP_BASE "recovery_diag"
++#include "recovery_diag_sink.h"
+ #define RP_BOOT_EPOCH RP_BASE "boot_epoch"
+ #define RP_LISTENER_EPOCH RP_BASE "listener_epoch"
+ #define RP_ATTEMPT_EPOCH RP_BASE "listener_attempt_epoch"
+@@ -84,10 +87,17 @@
+ /* 1 physical current proof, 0 still rebuilding, -1 malformed/forbidden.
+  * Numeric QRTR node/port may be reused after SSR: the kernel crash count
+  * is checked independently before and after the actual lookup. */
+-static int rp_physical(struct ctx*c,struct flame_epoch *epoch,int64_t end) {
++static void rp_diag_note(struct rp_diag*d,enum rp_diag_stage stage,enum rp_diag_outcome outcome,int raw_error);
++static int rp_physical(struct ctx*c,struct flame_epoch *epoch,int64_t end,struct rp_diag *diag) {
+  if(!rp_prerequisites())return -1;
+  struct flame_epoch a=rp_kernel_epoch(c);
+  if(a.state!=FLAME_EPOCH_VALID)return -1;
++ /* Report the already-read kernel count once per observed change. This is
++  * a raw observation; actual running/native device/endpoint proof below
++  * remains necessary. Never use the diagnostic state in decision logic. */
++ if(diag&&!flame_epoch_eq(diag->physical,a)){
++  diag->physical=a;rp_diag_note(diag,RP_D_PHYSICAL,RP_D_ENTER,0);
++ }
+  /* The normal state() treats crashed as a startup refusal; here wait for
+   * the real kernel's own recovery, NOT a command to restart the SLPI. */
+  if(state(c)!=1)return 0;
+@@ -102,7 +112,7 @@
+ static bool rp_link_current(struct ctx*c,struct flame_epoch target,
+                             struct sockaddr_qrtr ep,int64_t end){
+  struct flame_epoch now={FLAME_EPOCH_INVALID,0};
+- return rp_physical(c,&now,end)==1&&flame_epoch_eq(target,now)&&
++ return rp_physical(c,&now,end,NULL)==1&&flame_epoch_eq(target,now)&&
+         rp_same_endpoint(ep,c->endpoint);
+ }
+ static bool rp_listener_current(struct flame_epoch e,bool reattached){
+@@ -112,14 +122,62 @@
+  return flame_epoch_eq(e,rp_prop_epoch(RP_ATTEMPT_EPOCH))&&
+         prop_is(RP_RPC_FAILED,"0");
+ }
++/* Snapshot only. Exact existing gate domain sets this nonpersistent property;
++ * no init action consumes it. Diagnostic publication is best-effort, never
++ * a prerequisite; preserve errno and never retry. Nothing is added to the
++ * cold startup path. */
++static uint32_t rp_diag_mask(void){
++ uint32_t b=0;
++ if(paired())b|=RP_D_PAIRED;
++ if(prop_is(SEED_PROP,"1"))b|=RP_D_SEED;
++ if(prop_is(SSC_READY_PROP,"1"))b|=RP_D_SSC;
++ if(prop_is(HAL_RELEASE_PROP,"1"))b|=RP_D_RELEASE;
++ if(prop_is(RP_FIRST_STARTED,"1"))b|=RP_D_STARTED;
++ if(prop_is(RP_ARM,"1"))b|=RP_D_ARMED;
++ if(prop_is(HAL_SVC,"stopped"))b|=RP_D_HAL_STOPPED;
++ if(prop_is("sys.boot_completed","1"))b|=RP_D_BOOT_COMPLETE;
++ if(prop_is(RP_PHASE,"idle"))b|=RP_D_IDLE;
++ if(prop_is(LISTENER_SVC,"running"))b|=RP_D_LISTENER_RUNNING;
++ if(prop_is(LISTENER_PROP,"1"))b|=RP_D_LISTENER_ACK;
++ if(prop_is(RP_RPC_FAILED,"0"))b|=RP_D_RPC_OK;
++ if(prop_is(LISTENER_SVC,"stopped"))b|=RP_D_LISTENER_STOPPED;
++ return b;
++}
++static void rp_diag_note(struct rp_diag*d,enum rp_diag_stage stage,enum rp_diag_outcome outcome,int raw_error){
++ int saved=errno;char b[PROP_VALUE_MAX]={0};d->stage=stage;d->outcome=outcome;
++ if(rp_diag_format(b,sizeof b,d,outcome,raw_error,monotonic_ms(NULL))>0)
++  rp_diag_submit(b);
++ errno=saved;
++}
++static void rp_inventory_diag(void *opaque,enum flame_inventory_stage stage,
++                              enum flame_inventory_event event,int observed_errno){
++ if(!opaque||(unsigned)stage>=FLAME_INV_STAGE_COUNT)return;
++ enum rp_diag_outcome outcome;
++ switch(event){
++ case FLAME_INV_ENTER:outcome=RP_D_ENTER;break;
++ case FLAME_INV_FAILURE:outcome=RP_D_FAIL;break;
++ case FLAME_INV_SUCCESS:outcome=RP_D_OK;break;
++ default:return;
++ }
++ rp_diag_note(opaque,(enum rp_diag_stage)(RP_D_INV_BASE+(unsigned)stage),outcome,observed_errno);
++}
+ static int rp_runtime(struct ctx*c){
++ rp_diag_sink_start();
++ struct rp_diag diag={.stage=RP_D_ENTRY,.boot=rp_prop_epoch(RP_BOOT_EPOCH),
++  .listener=rp_prop_epoch(RP_LISTENER_EPOCH),.physical={FLAME_EPOCH_ABSENT,0},
++  .bits=rp_diag_mask(),.start_ms=monotonic_ms(NULL)};
++ rp_diag_note(&diag,RP_D_ENTRY,RP_D_ENTER,0);
+  if(!rp_prerequisites()||!prop_is(RP_PHASE,"idle")){
++  rp_diag_note(&diag,RP_D_ENTRY,RP_D_REFUSED,0);
++  rp_diag_failure_flush();
+   __android_log_print(ANDROID_LOG_ERROR,TAG,"SSC runtime recovery refused (init/boot/phase)");
+   return 1;
+  }
+- if(rp_phase("armed"))return 1;
++ if(rp_phase("armed")){rp_diag_note(&diag,RP_D_ENTRY,RP_D_FAIL,errno);rp_diag_failure_flush();return 1;}
+  const char *why="baseline/epoch";bool reattached=false;
++ rp_diag_note(&diag,RP_D_BASELINE,RP_D_ENTER,0);
+  struct flame_epoch boot=rp_prop_epoch(RP_BOOT_EPOCH),old=rp_prop_epoch(RP_LISTENER_EPOCH);
++ diag.boot=boot;diag.listener=old;
+  if(!flame_epoch_eq(boot,old)||boot.value==UINT32_MAX||
+     rp_prop_epoch(RP_ATTEMPT_EPOCH).state!=FLAME_EPOCH_ABSENT)goto fail;
+  int64_t start=monotonic_ms(NULL);if(start<0)goto fail;
+@@ -127,10 +185,12 @@
+  struct flame_epoch current={FLAME_EPOCH_INVALID,0};
+  enum flame_recovery_route route=FLAME_RECOVERY_REFUSE;
+  why="current physical SSC generation";
++ rp_diag_note(&diag,RP_D_PHYSICAL,RP_D_ENTER,0);
+  for(;;){
+   int64_t t=monotonic_ms(NULL);if(t<0||t>=phys_end)goto fail;
+-  int r=rp_physical(c,&current,phys_end);if(r<0)goto fail;
++  int r=rp_physical(c,&current,phys_end,&diag);if(r<0)goto fail;
+   if(r==1){
++   diag.physical=current;
+    if(current.value<boot.value||current.value>boot.value+1u)goto fail;
+    route=flame_recovery_route(boot,old,current,true,
+        prop_is(LISTENER_SVC,"running"),prop_is(LISTENER_SVC,"stopped"),
+@@ -142,9 +202,11 @@
+   if(pause_ms(NULL,200))goto fail;
+  }
+  struct sockaddr_qrtr ep=c->endpoint;
++ rp_diag_note(&diag,RP_D_PHYSICAL,RP_D_OK,0);
+  if(rp_set_epoch(RP_EPOCH,current.value))goto fail;
+  if(route==FLAME_RECOVERY_REUSE){
+   why="reuse actual same-epoch listener";
++  rp_diag_note(&diag,RP_D_REUSE,RP_D_ENTER,0);
+   if(rp_phase("reuse")||!rp_listener_current(current,false))goto fail;
+  }else{
+   reattached=true;
+@@ -152,6 +214,7 @@
+    /* Only for observed later kernel epoch; old AP listener is now stale.
+     * Init serializes the single stop. No remoteproc or hardware control. */
+    why="retire stale AP listener";
++   rp_diag_note(&diag,RP_D_RETIRE,RP_D_ENTER,0);
+    if(rp_phase("retire"))goto fail;
+    int64_t stop_end=monotonic_ms(NULL);
+    if(stop_end<0)goto fail;
+@@ -161,12 +224,14 @@
+    }
+   }
+   why="new epoch endpoint before attach";
++  rp_diag_note(&diag,RP_D_BEFORE_ATTACH,RP_D_ENTER,0);
+   if(!prop_is(LISTENER_SVC,"stopped")||!rp_link_current(c,current,ep,end)||
+      !flame_epoch_eq(old,rp_prop_epoch(RP_LISTENER_EPOCH))||
+      rp_prop_epoch(RP_ATTEMPT_EPOCH).state!=FLAME_EPOCH_ABSENT)goto fail;
+   /* The existing listener native attach+register executes once in init.
+    * Its ACK/epoch can only be published after method0 + real eventfd. */
+   why="fresh listener attach";
++  rp_diag_note(&diag,RP_D_ATTACH,RP_D_ENTER,0);
+   if(rp_phase("attach"))goto fail;
+   int64_t attach_end=monotonic_ms(NULL);if(attach_end<0)goto fail;
+   attach_end+=29000;if(attach_end>end-12000)attach_end=end-12000;
+@@ -187,18 +252,27 @@
+   }
+  }
+  why="real current catalog plus endpoint";
++ rp_diag_note(&diag,RP_D_INVENTORY,RP_D_ENTER,0);
+  if(!rp_link_current(c,current,ep,end)||!rp_listener_current(current,reattached))goto fail;
+  /* No fake sensor catalog, no default-only success. The probe requires
+   * real stock RAM mandatory DB + all actual SSC SUIDs + VSC responses.
+   * It does not claim full Android 37-descriptor equality; SensorService
+   * still performs its own unchanged exact reconnect guard. */
+- if(flame_inventory_ready(current.value,end)!=1)goto fail;
++ if(flame_inventory_ready_report(current.value,end,rp_inventory_diag,&diag)!=1)goto fail;
+  why="final stable epoch/endpoint/listener";
++ rp_diag_note(&diag,RP_D_FINAL,RP_D_ENTER,0);
+  if(!rp_link_current(c,current,ep,end)||!rp_listener_current(current,reattached))goto fail;
+  if(rp_phase("ready"))goto fail;
++ /* Successful publication stays original and no subsequent diagnostic
++  * property write delays init waiting for this gate to stop. `ready` phase
++  * itself is authoritative; the diagnostic remains the final-check stage. */
+  __android_log_print(ANDROID_LOG_INFO,TAG,"SSC runtime transport inventory ready epoch=%u reattach=%d; one HAL retry eligible, Android handle equality unproven",current.value,reattached);
+  return 0;
+ fail:
++ /* Preserve more precise original observer errno/stage if it already
++  * reported actual inventory failure. Generic failures identify the
++  * current gate phase; neither diagnostic changes the return decision. */
++ if(diag.outcome!=RP_D_FAIL)rp_diag_note(&diag,diag.stage,RP_D_FAIL,errno);
+  __android_log_print(ANDROID_LOG_ERROR,TAG,"SSC runtime recovery failed at %s; no auto retry, no forced SSR, no false ready",why);
+- (void)rp_phase("failed");return 1;
++ (void)rp_phase("failed");rp_diag_failure_flush();return 1;
+ }

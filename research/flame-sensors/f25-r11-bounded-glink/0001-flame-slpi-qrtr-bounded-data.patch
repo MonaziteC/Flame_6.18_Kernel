@@ -1,0 +1,586 @@
+diff --git a/net/qrtr/af_qrtr.c b/net/qrtr/af_qrtr.c
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -9,6 +9,8 @@
+ #include <linux/termios.h>	/* For TIOCINQ/OUTQ */
+ #include <linux/spinlock.h>
+ #include <linux/wait.h>
++#include <linux/jiffies.h>
++#include <linux/sched/signal.h>
+ 
+ #include <net/sock.h>
+ 
+@@ -137,6 +139,7 @@
+ 	 * retain upstream flow control and never receive credit datagrams.
+ 	 */
+ 	bool legacy_flow;
++	qrtr_bounded_xmit_t bounded_xmit;
+ 	atomic_t legacy_waiters;
+ 
+ 	struct sk_buff_head rx_queue;
+@@ -524,6 +527,51 @@
+ 	}
+ }
+ 
++/* Actual stock SSC protobuf requests are at most 1000 B. 2 KiB includes
++ * their QMI/QRTR headers and padding, without changing the existing
++ * large-packet (possibly fragmented) service contract.
++ */
++#define QRTR_FLAME_SSC_MAX_WIRE	2048U
++#define QRTR_FLAME_SSC_TX_MS	1500U
++
++static bool qrtr_flame_bounded_tx(struct qrtr_node *node, struct sock *sk,
++				  unsigned int dest_node, int type,
++				  size_t len, unsigned int flags)
++{
++	if (!node->legacy_flow || !node->bounded_xmit ||
++	    dest_node != READ_ONCE(node->nid) ||
++	    len > QRTR_FLAME_SSC_MAX_WIRE - sizeof(struct qrtr_hdr_v1))
++		return false;
++
++	/* Do not change genuine RX confirmations or other control traffic:
++	 * a failed precommit RX-credit send needs an independent debt/retry
++	 * lifecycle, not silent loss of remote receive credits.
++	 */
++	return type == QRTR_TYPE_DATA && (flags & MSG_DONTWAIT) &&
++	       sk && !sk->sk_kern_sock;
++}
++
++/* A bounded QCCI xmit must not sit forever behind a prior xmit of another
++ * (unmodified) client. Sleep a tick during contention, never spin/retry
++ * the wire transmission. Same absolute deadline is passed to GLINK.
++ */
++static int qrtr_flame_lock_ep(struct mutex *lock, unsigned long deadline)
++{
++	for (;;) {
++		if (time_after_eq(jiffies, deadline))
++			return -ETIMEDOUT;
++		if (mutex_trylock(lock)) {
++			if (time_before(jiffies, deadline))
++				return 0;
++			mutex_unlock(lock);
++			return -ETIMEDOUT;
++		}
++		if (signal_pending(current))
++			return -ERESTARTSYS;
++		schedule_timeout_interruptible(1);
++	}
++}
++
+ /* Pass an outgoing packet socket buffer to the endpoint driver. */
+ static int qrtr_node_enqueue_flags(struct qrtr_node *node, struct sk_buff *skb,
+ 				   int type, struct sockaddr_qrtr *from,
+@@ -531,6 +579,8 @@
+ {
+ 	struct qrtr_hdr_v1 *hdr;
+ 	size_t len = skb->len;
++	unsigned long deadline = 0;
++	bool bounded;
+ 	int rc, confirm_rx;
+ 
+ 	confirm_rx = qrtr_tx_wait(node, to->sq_node, to->sq_port, type,
+@@ -540,6 +590,13 @@
+ 		return confirm_rx;
+ 	}
+ 
++	bounded = qrtr_flame_bounded_tx(node, skb->sk, to->sq_node, type,
++					 len, flags);
++	if (bounded) {
++		pr_info_once("qrtr: Flame SLPI actual bounded userspace DATA path active (1500ms)\n");
++		deadline = jiffies + msecs_to_jiffies(QRTR_FLAME_SSC_TX_MS);
++	}
++
+ 	hdr = skb_push(skb, sizeof(*hdr));
+ 	hdr->version = cpu_to_le32(QRTR_PROTO_VER_1);
+ 	hdr->type = cpu_to_le32(type);
+@@ -559,14 +616,36 @@
+ 	rc = skb_put_padto(skb, ALIGN(len, 4) + sizeof(*hdr));
+ 
+ 	if (!rc) {
+-		mutex_lock(&node->ep_lock);
+-		rc = -ENODEV;
+-		if (node->ep)
+-			rc = node->ep->xmit(node->ep, skb);
++		if (bounded)
++			rc = qrtr_flame_lock_ep(&node->ep_lock, deadline);
+ 		else
++			mutex_lock(&node->ep_lock);
++		if (rc) {
++			kfree_skb(skb);
++			goto done;
++		}
++
++		rc = -ENODEV;
++		if (node->ep) {
++			if (bounded)
++				rc = node->bounded_xmit(node->ep, skb, deadline);
++			else
++				rc = node->ep->xmit(node->ep, skb);
++		} else {
+ 			kfree_skb(skb);
++		}
+ 		mutex_unlock(&node->ep_lock);
+ 	}
++done:
++	/* EAGAIN from an actual QRTR full flow was returned earlier, with
++	 * its registered waiter. A lower transport failure cannot promise
++	 * that remote QRTR will send a credit for a packet never submitted.
++	 */
++	if (bounded && rc == -EAGAIN)
++		rc = -ENOBUFS;
++	if (bounded && rc)
++		pr_warn_ratelimited("qrtr: Flame SLPI bounded actual TX failed type=%d port=%u:%u ret=%d\n",
++				    type, to->sq_node, to->sq_port, rc);
+ 	/* Need to ensure that a subsequent message carries the otherwise lost
+ 	 * confirm_rx flag if we dropped this one */
+ 	if (rc && confirm_rx)
+@@ -782,7 +861,7 @@
+  * The specified endpoint must have the xmit function pointer set on call.
+  */
+ static int __qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int nid,
+-				    bool legacy_flow)
++				    bool legacy_flow, qrtr_bounded_xmit_t bounded_xmit)
+ {
+ 	struct qrtr_node *node;
+ 
+@@ -799,6 +878,7 @@
+ 	node->nid = QRTR_EP_NID_AUTO;
+ 	node->ep = ep;
+ 	node->legacy_flow = legacy_flow;
++	node->bounded_xmit = bounded_xmit;
+ 	atomic_set(&node->legacy_waiters, 0);
+ 
+ 	xa_init(&node->qrtr_tx_flow);
+@@ -816,13 +896,14 @@
+ 
+ int qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int nid)
+ {
+-	return __qrtr_endpoint_register(ep, nid, false);
++	return __qrtr_endpoint_register(ep, nid, false, NULL);
+ }
+ EXPORT_SYMBOL_GPL(qrtr_endpoint_register);
+ 
+-int qrtr_endpoint_register_legacy_flow(struct qrtr_endpoint *ep, unsigned int nid)
++int qrtr_endpoint_register_legacy_flow(struct qrtr_endpoint *ep, unsigned int nid,
++				       qrtr_bounded_xmit_t bounded_xmit)
+ {
+-	return __qrtr_endpoint_register(ep, nid, true);
++	return __qrtr_endpoint_register(ep, nid, true, bounded_xmit);
+ }
+ EXPORT_SYMBOL_GPL(qrtr_endpoint_register_legacy_flow);
+ 
+diff --git a/net/qrtr/qrtr.h b/net/qrtr/qrtr.h
+--- a/net/qrtr/qrtr.h
++++ b/net/qrtr/qrtr.h
+@@ -28,8 +28,14 @@
+ /* Qualcomm legacy userspace credit ABI, selected only by the Flame SLPI
+  * transport after verifying the board and physical DT edge.
+  */
++/* Optional bounded transport callback owns skb, just like xmit. Its
++ * absolute jiffies deadline is valid for this single real transmission.
++ */
++typedef int (*qrtr_bounded_xmit_t)(struct qrtr_endpoint *ep,
++				   struct sk_buff *skb, unsigned long deadline);
+ int qrtr_endpoint_register_legacy_flow(struct qrtr_endpoint *ep,
+-				       unsigned int nid);
++				       unsigned int nid,
++				       qrtr_bounded_xmit_t bounded_xmit);
+ 
+ void qrtr_endpoint_unregister(struct qrtr_endpoint *ep);
+ 
+diff --git a/net/qrtr/smd.c b/net/qrtr/smd.c
+--- a/net/qrtr/smd.c
++++ b/net/qrtr/smd.c
+@@ -9,6 +9,7 @@
+ #include <linux/jiffies.h>
+ #include <linux/skbuff.h>
+ #include <linux/rpmsg.h>
++#include <linux/rpmsg/qcom_glink.h>
+ 
+ #include "qrtr.h"
+ 
+@@ -67,6 +68,33 @@
+ 	return rc;
+ }
+ 
++/* The optional path is reached only from direct, small userspace QRTR
++ * requests selected by qrtr_node_enqueue_flags.
++ * No use of rpmsg_trysend or fallback to the unbounded path.
++ */
++static int qcom_smd_qrtr_send_bounded(struct qrtr_endpoint *ep,
++				      struct sk_buff *skb,
++				      unsigned long deadline)
++{
++	struct qrtr_smd_dev *qdev = container_of(ep, struct qrtr_smd_dev, ep);
++	int rc;
++
++	if (!qdev->flame_slpi) {
++		rc = -ENODEV;
++		goto out;
++	}
++	rc = skb_linearize(skb);
++	if (!rc)
++		rc = qcom_glink_flame_slpi_send(qdev->channel, skb->data,
++						 skb->len, deadline);
++out:
++	if (rc)
++		kfree_skb(skb);
++	else
++		consume_skb(skb);
++	return rc;
++}
++
+ /* qcom_glink_native parents the IPCRTR rpmsg child to the GLINK edge
+  * device; qcom_glink_smem sets that device's of_node to the edge DT node.
+  * Select the direct Flame sensor DSP endpoint, never the ADSP/modem or
+@@ -127,8 +155,9 @@
+ 
+ 	qdev->flame_slpi = qcom_smd_flame_slpi(rpdev);
+ 	if (qdev->flame_slpi) {
+-		rc = qrtr_endpoint_register_legacy_flow(&qdev->ep,
+-						      QRTR_EP_NID_AUTO);
++		rc = qrtr_endpoint_register_legacy_flow(&qdev->ep, QRTR_EP_NID_AUTO,
++						      IS_REACHABLE(CONFIG_RPMSG_QCOM_GLINK) ?
++						      qcom_smd_qrtr_send_bounded : NULL);
+ 		if (!rc)
+ 			dev_info(qdev->dev, "Flame SLPI QRTR legacy credit ABI enabled\n");
+ 	} else {
+diff --git a/include/linux/rpmsg/qcom_glink.h b/include/linux/rpmsg/qcom_glink.h
+--- a/include/linux/rpmsg/qcom_glink.h
++++ b/include/linux/rpmsg/qcom_glink.h
+@@ -4,8 +4,25 @@
+ #define _LINUX_RPMSG_QCOM_GLINK_H
+ 
+ #include <linux/device.h>
++#include <linux/errno.h>
+ 
+ struct qcom_glink_smem;
++struct rpmsg_endpoint;
++
++/* Single real, atomic-sized IPCRTR send on the proven Flame SLPI edge.
++ * deadline is an absolute jiffies deadline, not a retry budget.
++ */
++#if IS_REACHABLE(CONFIG_RPMSG_QCOM_GLINK)
++int qcom_glink_flame_slpi_send(struct rpmsg_endpoint *ept, void *data,
++			       int len, unsigned long deadline);
++#else
++static inline int qcom_glink_flame_slpi_send(struct rpmsg_endpoint *ept,
++					    void *data, int len,
++					    unsigned long deadline)
++{
++	return -EOPNOTSUPP;
++}
++#endif
+ 
+ #if IS_ENABLED(CONFIG_RPMSG_QCOM_GLINK)
+ void qcom_glink_ssr_notify(const char *ssr_name);
+diff --git a/drivers/rpmsg/qcom_glink_native.c b/drivers/rpmsg/qcom_glink_native.c
+--- a/drivers/rpmsg/qcom_glink_native.c
++++ b/drivers/rpmsg/qcom_glink_native.c
+@@ -19,6 +19,8 @@
+ #include <linux/wait.h>
+ #include <linux/workqueue.h>
+ #include <linux/mailbox_client.h>
++#include <linux/jiffies.h>
++#include <linux/rpmsg/qcom_glink.h>
+ 
+ #include "rpmsg_internal.h"
+ #include "qcom_glink_native.h"
+@@ -1602,6 +1604,297 @@
+ 	return 0;
+ }
+ 
++/* This path never changes the existing general GLINK send, fragmented
++ * traffic, other RPMSG channels, or the APR audio intent helper.
++ * SMEM reserves 8 bytes for full detection and 8 for READ_NOTIF.
++ */
++#define FLAME_SLPI_ATOMIC_MAX	2048U
++#define FLAME_SLPI_TX_MS		1500U
++#define FLAME_SLPI_SMEM_RESERVE	16U
++
++static bool qcom_glink_flame_slpi_edge(struct qcom_glink *glink)
++{
++	struct device_node *root, *edge, *rproc;
++	const char *model, *label;
++	u32 board[2], remote_pid;
++	bool match = false;
++
++	if (!of_machine_is_compatible("google,floral-sm8150"))
++		return false;
++	root = of_find_node_by_path("/");
++	if (!root)
++		return false;
++	if (of_property_read_string(root, "model", &model) ||
++	    strcmp(model, "Google Pixel 4") ||
++	    of_property_read_u32_array(root, "qcom,board-id", board, 2) ||
++	    board[0] != 0x61e05 || board[1])
++		goto out;
++	edge = glink->dev->of_node;
++	if (!edge || !of_node_name_eq(edge, "glink-edge") ||
++	    of_property_read_string(edge, "label", &label) ||
++	    strcmp(label, "dsps") ||
++	    of_property_read_u32(edge, "qcom,remote-pid", &remote_pid) ||
++	    remote_pid != 3)
++		goto out;
++	rproc = of_get_parent(edge);
++	if (rproc) {
++		match = of_device_is_compatible(rproc, "qcom,sm8150-slpi-pas") &&
++			of_node_name_eq(rproc, "remoteproc");
++		of_node_put(rproc);
++	}
++out:
++	of_node_put(root);
++	return match;
++}
++
++/* Unlike qcom_glink_tx(wait=true), this does not reset a 10s wait each
++ * time the FIFO is still full. Retain the genuine READ_NOTIF mechanism.
++ * All failures are before the single atomic FIFO data commit.
++ */
++static int qcom_glink_flame_tx_until(struct qcom_glink *glink,
++				     const void *hdr, size_t hlen,
++				     const void *data, size_t dlen,
++				     unsigned long deadline,
++				     struct glink_channel *channel,
++				     struct glink_core_rx_intent *intent,
++				     unsigned int iid)
++{
++	unsigned int tlen;
++	unsigned long irqflags, remaining, now;
++	int ret;
++
++	if (hlen > FLAME_SLPI_ATOMIC_MAX || dlen > FLAME_SLPI_ATOMIC_MAX ||
++	    glink->tx_pipe->length <= FLAME_SLPI_SMEM_RESERVE)
++		return -EMSGSIZE;
++	tlen = ALIGN(hlen + dlen, 8);
++	if (tlen > glink->tx_pipe->length - FLAME_SLPI_SMEM_RESERVE)
++		return -EMSGSIZE;
++
++	spin_lock_irqsave(&glink->tx_lock, irqflags);
++	for (;;) {
++		if (READ_ONCE(glink->abort_tx)) {
++			ret = -ECANCELED;
++			break;
++		}
++		if (time_after_eq(jiffies, deadline)) {
++			ret = -ETIMEDOUT;
++			break;
++		}
++		if (qcom_glink_tx_avail(glink) >= tlen) {
++			glink->sent_read_notify = false;
++			/* A real reserved intent must still be owned before
++			 * commit; never use an ID after unexpected RX_DONE.
++			 * Existing RX paths do not take tx_lock while holding
++			 * intent_lock. Neither lock is held across a wait.
++			 */
++			if (intent) {
++				spin_lock(&channel->intent_lock);
++				if (idr_find(&channel->riids, iid) != intent ||
++				    !intent->in_use) {
++					spin_unlock(&channel->intent_lock);
++					ret = -ENOBUFS;
++					break;
++				}
++			}
++			if (time_after_eq(jiffies, deadline)) {
++				if (intent)
++					spin_unlock(&channel->intent_lock);
++				ret = -ETIMEDOUT;
++				break;
++			}
++			qcom_glink_tx_write(glink, hdr, hlen, data, dlen);
++			qcom_glink_tx_kick(glink);
++			if (intent)
++				spin_unlock(&channel->intent_lock);
++			ret = 0;
++			break;
++		}
++		if (!glink->sent_read_notify) {
++			glink->sent_read_notify = true;
++			qcom_glink_send_read_notify(glink);
++		}
++		spin_unlock_irqrestore(&glink->tx_lock, irqflags);
++
++		now = jiffies;
++		if (time_before(now, deadline)) {
++			remaining = deadline - now;
++			wait_event_timeout(glink->tx_avail_notify,
++					   READ_ONCE(glink->abort_tx) ||
++					   qcom_glink_tx_avail(glink) >= tlen,
++					   remaining);
++		}
++		spin_lock_irqsave(&glink->tx_lock, irqflags);
++	}
++	spin_unlock_irqrestore(&glink->tx_lock, irqflags);
++	return ret;
++}
++
++static struct glink_core_rx_intent *
++qcom_glink_flame_take_intent(struct glink_channel *channel, size_t len,
++			     unsigned int *iid)
++{
++	struct glink_core_rx_intent *intent = NULL, *tmp;
++	unsigned long irqflags;
++	int id;
++
++	spin_lock_irqsave(&channel->intent_lock, irqflags);
++	idr_for_each_entry(&channel->riids, tmp, id) {
++		if (!tmp->in_use && tmp->size >= len) {
++			if (!intent || tmp->size < intent->size)
++				intent = tmp;
++			if (tmp->size == len)
++				break;
++		}
++	}
++	if (intent) {
++		intent->in_use = true;
++		*iid = intent->id;
++	}
++	spin_unlock_irqrestore(&channel->intent_lock, irqflags);
++	return intent;
++}
++
++/* Only one real intent request per attempted datagram. Its FIFO write and
++ * ACK/intent wait share the same absolute deadline as the DATA write.
++ */
++static int qcom_glink_flame_request_intent(struct glink_channel *channel,
++					   unsigned int size,
++					   unsigned long deadline)
++{
++	struct qcom_glink *glink = channel->glink;
++	struct {
++		__le16 id;
++		__le16 cid;
++		__le32 size;
++	} __packed cmd;
++	unsigned long now;
++	int ret;
++
++	if (!mutex_trylock(&channel->intent_req_lock))
++		return -EBUSY;
++	if (time_after_eq(jiffies, deadline)) {
++		ret = -ETIMEDOUT;
++		goto out;
++	}
++	WRITE_ONCE(channel->intent_req_result, -1);
++	WRITE_ONCE(channel->intent_received, false);
++	cmd.id = cpu_to_le16(GLINK_CMD_RX_INTENT_REQ);
++	cmd.cid = cpu_to_le16(channel->lcid);
++	cmd.size = cpu_to_le32(size);
++	trace_qcom_glink_cmd_rx_intent_req_tx(glink->label, channel->name,
++					      channel->lcid, channel->rcid, size);
++
++	ret = qcom_glink_flame_tx_until(glink, &cmd, sizeof(cmd), NULL, 0,
++					  deadline, NULL, NULL, 0);
++	if (ret)
++		goto out;
++	now = jiffies;
++	if (time_after_eq(now, deadline)) {
++		ret = -ETIMEDOUT;
++		goto out;
++	}
++	ret = wait_event_timeout(channel->intent_req_wq,
++				 READ_ONCE(channel->intent_req_result) == 0 ||
++				 (READ_ONCE(channel->intent_req_result) > 0 &&
++				  READ_ONCE(channel->intent_received)) ||
++				 READ_ONCE(glink->abort_tx),
++				 deadline - now);
++	if (READ_ONCE(glink->abort_tx))
++		ret = -ECANCELED;
++	else if (!ret || time_after_eq(jiffies, deadline))
++		ret = -ETIMEDOUT;
++	else if (READ_ONCE(channel->intent_req_result) != 1)
++		ret = -ENOBUFS;
++	else
++		ret = 0;
++out:
++	mutex_unlock(&channel->intent_req_lock);
++	return ret;
++}
++
++int qcom_glink_flame_slpi_send(struct rpmsg_endpoint *ept, void *data,
++			       int len, unsigned long deadline)
++{
++	struct glink_channel *channel;
++	struct qcom_glink *glink;
++	struct glink_core_rx_intent *intent;
++	struct {
++		struct glink_msg_hdr msg;
++		__le32 chunk_size;
++		__le32 left_size;
++	} __packed req;
++	unsigned long limit, irqflags;
++	unsigned int iid = 0;
++	int ret;
++
++	if (!ept || ept->ops != &glink_endpoint_ops || !data)
++		return -EINVAL;
++	if (len <= 0 || len > FLAME_SLPI_ATOMIC_MAX)
++		return -EMSGSIZE;
++	channel = to_glink_channel(ept);
++	glink = channel->glink;
++	if (!channel->name || strcmp(channel->name, "IPCRTR") ||
++	    glink->intentless || !qcom_glink_flame_slpi_edge(glink))
++		return -ENODEV;
++	/* Exact SMEM FIFO size must allow the complete datagram in one write.
++	 * There is no partial frame or fallback to unbounded fragmentation.
++	 */
++	if (glink->tx_pipe->length <= FLAME_SLPI_SMEM_RESERVE ||
++	    ALIGN(sizeof(req) + (size_t)len, 8) >
++	    glink->tx_pipe->length - FLAME_SLPI_SMEM_RESERVE)
++		return -EMSGSIZE;
++	limit = jiffies + msecs_to_jiffies(FLAME_SLPI_TX_MS);
++	if (time_after(deadline, limit))
++		deadline = limit;
++	if (time_after_eq(jiffies, deadline))
++		return -ETIMEDOUT;
++	if (READ_ONCE(glink->abort_tx))
++		return -ECANCELED;
++
++	intent = qcom_glink_flame_take_intent(channel, len, &iid);
++	if (!intent) {
++		ret = qcom_glink_flame_request_intent(channel, len, deadline);
++		if (ret) {
++			dev_warn_ratelimited(glink->dev,
++					     "Flame SLPI IPCRTR actual intent request ret=%d len=%d\n",
++					     ret, len);
++			return ret;
++		}
++		/* ACK alone does not prove there is an actual available intent. */
++		intent = qcom_glink_flame_take_intent(channel, len, &iid);
++		if (!intent)
++			return -ENOBUFS;
++	}
++
++	req.msg.cmd = cpu_to_le16(GLINK_CMD_TX_DATA);
++	req.msg.param1 = cpu_to_le16(channel->lcid);
++	req.msg.param2 = cpu_to_le32(iid);
++	req.chunk_size = cpu_to_le32(len);
++	req.left_size = 0;
++	ret = qcom_glink_flame_tx_until(glink, &req, sizeof(req), data, len,
++					  deadline, channel, intent, iid);
++	if (ret) {
++		/* Failure is strictly precommit; return the local reservation
++		 * if it still denotes the same valid remote intent.
++		 */
++		spin_lock_irqsave(&channel->intent_lock, irqflags);
++		if (idr_find(&channel->riids, iid) == intent)
++			intent->in_use = false;
++		spin_unlock_irqrestore(&channel->intent_lock, irqflags);
++	} else {
++		/* Actual single committed packet; await real DSP RX_DONE. */
++		trace_qcom_glink_cmd_tx_data_tx(glink->label, channel->name,
++						channel->lcid, channel->rcid,
++						iid, len, 0, false);
++	}
++	if (ret)
++		dev_warn_ratelimited(glink->dev,
++				     "Flame SLPI IPCRTR bounded single TX ret=%d len=%d\n",
++				     ret, len);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(qcom_glink_flame_slpi_send);
++
+ static int qcom_glink_send(struct rpmsg_endpoint *ept, void *data, int len)
+ {
+ 	struct glink_channel *channel = to_glink_channel(ept);

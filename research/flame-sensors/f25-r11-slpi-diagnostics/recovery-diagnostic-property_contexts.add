@@ -1,0 +1,3 @@
+# Nonpersist read-only diagnostic to consumers; existing gate authority only.
+# No init trigger or other component may use this value as a readiness proof.
+vendor.flame.sensor.recovery_diag u:object_r:vendor_flame_ssc_ready_prop:s0 exact string

@@ -1,0 +1,115 @@
+--- a/inventory_probe.c
++++ b/inventory_probe.c
+@@ -168,35 +168,67 @@
+    !sys_leaf(fd,SLPI_STATE,state,sizeof state,NULL)&&!strcmp(state,"running");
+  close(fd);return ok;
+ }
+-static int inventory(bool guarded,uint32_t epoch,int64_t deadline){
++const char *flame_inventory_stage_name(enum flame_inventory_stage stage){
++ static const char *const names[FLAME_INV_STAGE_COUNT]={
++  "EPOCH_START","RAM_DB","SSC_LOOKUP","VSC_LOOKUP","SSC_ROUND1",
++  "VSC_ROUND1","SSC_ROUND2","VSC_ROUND2","SSC_SET_COMPARE","VSC_LIST_COMPARE",
++  "DB_RECHECK","DB_COMPARE","SSC_ENDPOINT_RECHECK","VSC_ENDPOINT_RECHECK",
++  "ENDPOINT_COMPARE","EPOCH_END","READY"};
++ unsigned i=(unsigned)stage;return i<FLAME_INV_STAGE_COUNT?names[i]:"UNKNOWN";
++}
++static void inventory_notify(flame_inventory_report_fn report,void *opaque,
++ enum flame_inventory_stage stage,enum flame_inventory_event event,int observed_errno){
++ if(!report)return;
++ int saved=errno;report(opaque,stage,event,observed_errno);errno=saved;
++}
++static int inventory(bool guarded,uint32_t epoch,int64_t deadline,
++ flame_inventory_report_fn report,void *opaque){
+  struct ri_db db={0},after={0};struct sockaddr_qrtr ssc={0},vsc={0},s2={0},v2={0};
+  static struct ri_set a[RI_TYPES_MAX],b[RI_TYPES_MAX];static struct ri_vsc x,y;
+  memset(a,0,sizeof a);memset(b,0,sizeof b);memset(&x,0,sizeof x);memset(&y,0,sizeof y);
+- const char*stage="EPOCH_START";
++ const char*stage="EPOCH_START";enum flame_inventory_stage detail=FLAME_INV_EPOCH_START;
++ int raw_failure=0;bool raw_valid=false;
++ inventory_notify(report,opaque,detail,FLAME_INV_ENTER,0);
++#define INV_STAGE(s,d) do {stage=(s);detail=(d);inventory_notify(report,opaque,detail,FLAME_INV_ENTER,0);} while(0)
++#define INV_DETAIL(d) do {detail=(d);inventory_notify(report,opaque,detail,FLAME_INV_ENTER,0);} while(0)
++#define INV_RAW_ERRNO() do {raw_failure=errno;raw_valid=true;} while(0)
+  if(guarded&&!epoch_matches(epoch)){errno=EPROTO;goto fail;}
+  if(now_ms()<0||now_ms()>=deadline){errno=ETIMEDOUT;goto fail;}
+- stage="RAM_DB";if(read_db(&db))goto fail;
++ INV_STAGE("RAM_DB",FLAME_INV_RAM_DB);if(read_db(&db))goto fail;
+  printf("RAM_DB actual_names=%u\n",db.n);
+- stage="QRTR_LOOKUP";if(lookup(400,true,&ssc,deadline)||lookup(364,false,&vsc,deadline))goto fail;
+- stage="SSC_ROUND1";if(ssc_round(&ssc,&db,a,1,deadline))goto fail;
+- stage="VSC_ROUND1";if(vsc_round(&vsc,&x,1,deadline))goto fail;
+- stage="SSC_ROUND2";if(ssc_round(&ssc,&db,b,2,deadline))goto fail;
+- stage="VSC_ROUND2";if(vsc_round(&vsc,&y,2,deadline))goto fail;
+- stage="SSC_CHANGED";for(unsigned j=0;j<db.n;j++)if(!ri_set_equal(&a[j],&b[j])){errno=EPROTO;goto fail;}
+- stage="VSC_CHANGED";if(!ri_vsc_equal(&x,&y)){errno=EPROTO;goto fail;}
+- stage="DB_CHANGED";if(read_db(&after)||memcmp(&db,&after,sizeof db)){errno=EPROTO;goto fail;}
+- stage="ENDPOINT_CHANGED";if(lookup(400,true,&s2,deadline)||lookup(364,false,&v2,deadline)||!same_ep(ssc,s2)||!same_ep(vsc,v2)){errno=EPROTO;goto fail;}
+- stage="EPOCH_END";if((guarded&&!epoch_matches(epoch))||now_ms()<0||now_ms()>=deadline){errno=EPROTO;goto fail;}
++ INV_STAGE("QRTR_LOOKUP",FLAME_INV_SSC_LOOKUP);if(lookup(400,true,&ssc,deadline))goto fail;
++ INV_DETAIL(FLAME_INV_VSC_LOOKUP);if(lookup(364,false,&vsc,deadline))goto fail;
++ INV_STAGE("SSC_ROUND1",FLAME_INV_SSC_ROUND1);if(ssc_round(&ssc,&db,a,1,deadline))goto fail;
++ INV_STAGE("VSC_ROUND1",FLAME_INV_VSC_ROUND1);if(vsc_round(&vsc,&x,1,deadline))goto fail;
++ INV_STAGE("SSC_ROUND2",FLAME_INV_SSC_ROUND2);if(ssc_round(&ssc,&db,b,2,deadline))goto fail;
++ INV_STAGE("VSC_ROUND2",FLAME_INV_VSC_ROUND2);if(vsc_round(&vsc,&y,2,deadline))goto fail;
++ INV_STAGE("SSC_CHANGED",FLAME_INV_SSC_SET_COMPARE);for(unsigned j=0;j<db.n;j++)if(!ri_set_equal(&a[j],&b[j])){errno=EPROTO;goto fail;}
++ INV_STAGE("VSC_CHANGED",FLAME_INV_VSC_LIST_COMPARE);if(!ri_vsc_equal(&x,&y)){errno=EPROTO;goto fail;}
++ INV_STAGE("DB_CHANGED",FLAME_INV_DB_RECHECK);if(read_db(&after)){INV_RAW_ERRNO();errno=EPROTO;goto fail;}
++ INV_DETAIL(FLAME_INV_DB_COMPARE);if(memcmp(&db,&after,sizeof db)){errno=EPROTO;goto fail;}
++ INV_STAGE("ENDPOINT_CHANGED",FLAME_INV_SSC_ENDPOINT_RECHECK);if(lookup(400,true,&s2,deadline)){INV_RAW_ERRNO();errno=EPROTO;goto fail;}
++ INV_DETAIL(FLAME_INV_VSC_ENDPOINT_RECHECK);if(lookup(364,false,&v2,deadline)){INV_RAW_ERRNO();errno=EPROTO;goto fail;}
++ INV_DETAIL(FLAME_INV_ENDPOINT_COMPARE);if(!same_ep(ssc,s2)||!same_ep(vsc,v2)){errno=EPROTO;goto fail;}
++ INV_STAGE("EPOCH_END",FLAME_INV_EPOCH_END);if((guarded&&!epoch_matches(epoch))||now_ms()<0||now_ms()>=deadline){errno=EPROTO;goto fail;}
++ inventory_notify(report,opaque,FLAME_INV_READY,FLAME_INV_SUCCESS,0);
++#undef INV_RAW_ERRNO
++#undef INV_DETAIL
++#undef INV_STAGE
+  puts("TRANSPORT_INVENTORY_READY=1 (current RAM mandatory SUIDs and real VSC; not full Android 37 equivalence or physical event claim)");return 1;
+-fail:printf("TRANSPORT_INVENTORY_READY=0 stage=%s errno=%d\n",stage,errno);return 0;
++fail:inventory_notify(report,opaque,detail,FLAME_INV_FAILURE,raw_valid?raw_failure:errno);
++ printf("TRANSPORT_INVENTORY_READY=0 stage=%s errno=%d\n",stage,errno);return 0;
+ }
+ int flame_inventory_ready(uint32_t epoch,int64_t deadline_ms){
+- return inventory(true,epoch,deadline_ms);
++ return inventory(true,epoch,deadline_ms,NULL,NULL);
++}
++int flame_inventory_ready_report(uint32_t epoch,int64_t deadline_ms,
++ flame_inventory_report_fn report,void *opaque){
++ return inventory(true,epoch,deadline_ms,report,opaque);
+ }
+ #ifndef FLAME_INVENTORY_LIBRARY
+ int main(int argc,char**argv){
+  if(argc!=2||strcmp(argv[1],"--read-only")){fprintf(stderr,"usage: %s --read-only\n",argv[0]);return 2;}
+  setvbuf(stdout,NULL,_IOLBF,0);alarm(45);int64_t start=now_ms();if(start<0)return 3;
+- return inventory(false,0,start+44000)==1?0:3;
++ return inventory(false,0,start+44000,NULL,NULL)==1?0:3;
+ }
+ #endif
+--- a/inventory_probe.h
++++ b/inventory_probe.h
+@@ -6,4 +6,26 @@
+  * Return1 only current real DB, SSC, VSC stable AND physical epoch unchanged.
+  * Does not prove complete Android sensor descriptor equivalence or callbacks. */
+ int flame_inventory_ready(uint32_t epoch,int64_t deadline_ms);
++/* Finite diagnostics, no ownership or control operation. ENTER/SUCCESS
++ * report errno=0; FAILURE reports the raw observed errno (which may be zero
++ * or stale for a parser rejection that does not set errno). Observer must be
++ * short/nonblocking, must not reenter inventory, and may not modify the
++ * deadline, registry, hardware or results. Original wrapper remains intact. */
++enum flame_inventory_stage {
++ FLAME_INV_EPOCH_START=0, FLAME_INV_RAM_DB, FLAME_INV_SSC_LOOKUP,
++ FLAME_INV_VSC_LOOKUP, FLAME_INV_SSC_ROUND1, FLAME_INV_VSC_ROUND1,
++ FLAME_INV_SSC_ROUND2, FLAME_INV_VSC_ROUND2, FLAME_INV_SSC_SET_COMPARE,
++ FLAME_INV_VSC_LIST_COMPARE, FLAME_INV_DB_RECHECK, FLAME_INV_DB_COMPARE,
++ FLAME_INV_SSC_ENDPOINT_RECHECK, FLAME_INV_VSC_ENDPOINT_RECHECK,
++ FLAME_INV_ENDPOINT_COMPARE, FLAME_INV_EPOCH_END, FLAME_INV_READY,
++ FLAME_INV_STAGE_COUNT
++};
++enum flame_inventory_event {
++ FLAME_INV_ENTER=0, FLAME_INV_FAILURE, FLAME_INV_SUCCESS
++};
++typedef void (*flame_inventory_report_fn)(void *opaque,enum flame_inventory_stage stage,
++ enum flame_inventory_event event,int observed_errno);
++const char *flame_inventory_stage_name(enum flame_inventory_stage stage);
++int flame_inventory_ready_report(uint32_t epoch,int64_t deadline_ms,
++ flame_inventory_report_fn report,void *opaque);
+ #endif
