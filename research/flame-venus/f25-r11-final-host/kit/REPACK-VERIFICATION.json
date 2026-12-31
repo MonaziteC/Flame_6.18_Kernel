@@ -1,0 +1,66 @@
+{
+  "kind": "offline verified RAM container \u2014 not hardware validation",
+  "release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r11-ssc-venus",
+  "loader_sha256": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc",
+  "ram_sha256": "88d0439f0f7141bf40be4fdb9332b38cc7e230fb6f87a606809a2bb5d2d5de1f",
+  "ram_bytes": 24158208,
+  "kernel_sha256": "80a871a89f3c576d9ef452fc196a259201450c00b8712d776bca8335e6daa1b2",
+  "direct_dtb_sha256": "385d97e70b1569cae9af9eb215e7f7012760fb0850f6ceeca0949771ac90139b",
+  "ramdisk_sha256": "0986c715f4ad848b7258c48b6fb713b96bdac3882e20e0a466f05853d196c341",
+  "boot_id": "f25d17e89007508e1b033cdd039bfd028ee5964d",
+  "section_offsets": [
+    4096,
+    21209088,
+    24035328,
+    24035328,
+    24035328
+  ],
+  "updated_early_modules": 8,
+  "unchanged_nonmodule_cpio_records": 9,
+  "unchanged_cmdline": true,
+  "unchanged_second_recovery": true,
+  "no_venus_autoload": true,
+  "config_changes": {
+    "CONFIG_OF_DYNAMIC": [
+      "n",
+      "y"
+    ],
+    "CONFIG_VIDEO_QCOM_VENUS": [
+      "n",
+      "m"
+    ]
+  },
+  "early_module_crc_counts": {
+    "boot_watch.ko": 34,
+    "flamelog.ko": 57,
+    "ftm5.ko": 116,
+    "i2c-qcom-geni.ko": 73,
+    "max1720x_battery.ko": 28,
+    "pm8941-pwrkey.ko": 29,
+    "qcom_tsens.ko": 53,
+    "rtc-pm8xxx.ko": 37
+  },
+  "lock": {
+    "schema": 1,
+    "purpose": "Flame Venus decoder research RAM only",
+    "release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r11-ssc-venus",
+    "r7_loader_sha256": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc",
+    "r7_ram_sha256": "4bdd74448adb1ab9a36cabdadeaf0f81efa1ce8c84d71b1c598c11f25cdeb5c8",
+    "r7_config_sha256": "d15da3593497ce256701b2a757a79f997d28f329158ac25f5331c3c52e1d407c",
+    "config_sha256": "ea81082b5f68415789db98a5077fbefeb8b4f2f89310d09a2f9e8b921c02b1a4",
+    "module_symvers_sha256": "d3bc088495848fe2f18660693f1ed41017e96f3bb0208f5d34dc6551747d8853",
+    "image_sha256": "d798a4020f43b7cbd539fb5dd903bbfb6765dada4c9a8b6b25fb7f8c376d7c5d",
+    "image_gz_sha256": "80a871a89f3c576d9ef452fc196a259201450c00b8712d776bca8335e6daa1b2",
+    "direct_dtb_sha256": "385d97e70b1569cae9af9eb215e7f7012760fb0850f6ceeca0949771ac90139b",
+    "early_modules_sha256": {
+      "boot_watch.ko": "c89227e099131c82269d098c5a4f72e1afb7718134ccc0a5a02aed9b51d5d621",
+      "flamelog.ko": "e5a2c374086ec9c516b7e5fa4780fe5c0fe355f23bfa8ee8d4e8eda89841d00a",
+      "ftm5.ko": "474e4cef9585c5fb4dbdccc71c3ca80f4799a6d59a3dc31e3fb5c9f1526669e8",
+      "i2c-qcom-geni.ko": "e4fd3d1a723e12cf153bd3b60058cf389e67eb6203c3028fbe2181748bbc586e",
+      "max1720x_battery.ko": "d05f36e1cffe4763497c5a056d5bced0f021a7850d7f27c23b165002b3576cb6",
+      "pm8941-pwrkey.ko": "9f6d93b44e4819f0ebbb7855662786c96846573eeac5ba58813c2c5874657b36",
+      "qcom_tsens.ko": "c570a243a2d2c806d3865d344788d6798bbce409adf1ae3a43369b4c3654b5b3",
+      "rtc-pm8xxx.ko": "b07e22f1ad2a9f2f362e0279d23f9624339270a5f50c18d323d0299b42ec5503"
+    }
+  }
+}
