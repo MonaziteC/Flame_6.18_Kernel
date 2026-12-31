@@ -1,0 +1,76 @@
+--- a/research/coral-port/policy-remediation-v4/registry-seed-v3/flame_sensor_seed.c
++++ b/research/coral-port/policy-remediation-v4/registry-seed-v3/flame_sensor_seed.c
+@@ -39,7 +39,11 @@
+ }
+ static int labelled(int fd){
+ #ifdef HOST_TEST
+- (void)fd;return 1;
++ // Host fixtures cannot set the Android SELinux label. Exercise the *real*
++ // fd/xattr path on every object: absent test xattr (ENODATA) is expected;
++ // O_PATH (EBADF), an inaccessible fd or an unsupported xattr must fail.
++ char probe;
++ return fgetxattr(fd,"user.flame_seed_fixture_absent",&probe,sizeof probe)==-1 && errno==ENODATA;
+ #else
+  char l[100]={0};ssize_t n=fgetxattr(fd,"security.selinux",l,sizeof l);
+  return (n==(ssize_t)sizeof LABEL || n==(ssize_t)sizeof LABEL-1) &&
+@@ -135,7 +139,7 @@
+ }
+ // Read-only input: sensors/registry/{sns_reg_version,registry/<flat regular files>}.
+ // No other physical persist path (including Oslo, audio, settings outside registry).
+-static int seed(int s,int d,int staging){
++static int seed_verified(int s,int d,int staging){
+  struct stat st,leaf,tmp;int sl=-1,cl=-1,out=-1;DIR *dir=NULL;int rc=-1;count_t count={0};
+  if(fstat(s,&st)||!safe_meta(st,true)||!labelled(s)||!labelled(d)||!labelled(staging))return fail("registry directory metadata");
+  if(fstatat(d,"registry",&tmp,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT)return fail("RAM registry already exists or is inaccessible; no overwrite");
+@@ -171,6 +175,18 @@
+  if(rc)return fail("seed refused; no readiness published; no partial file set");
+  puts("flame-sensor-seed: metadata and byte readback OK; RAM registry published");return 0;
+ }
++// Production resolves RAM and STAGE to O_PATH anchors. Linux fgetxattr(2)
++ // cannot use O_PATH, including for security.selinux. Reopen the pinned inode,
++ // never its pathname, under the same resolver. Both dirs must pass the real
++ // label and metadata checks in seed_verified() before publication.
++static int seed(int s,int d,int staging){
++ int dst=child(d,".",O_RDONLY|O_DIRECTORY,0);
++ int tmp=child(staging,".",O_RDONLY|O_DIRECTORY,0);
++ int rc=(dst<0||tmp<0)?fail("cannot reopen verified RAM directories"):seed_verified(s,dst,tmp);
++ if(dst>=0)close(dst);
++ if(tmp>=0)close(tmp);
++ return rc;
++}
+ #if !defined(HOST_TEST) || defined(MOUNT_TEST)
+ static bool opt(const char *l,const char *s){size_t n=strlen(s);while(*l){size_t k=strcspn(l,",");if(k==n&&!memcmp(l,s,n))return true;l+=k;if(*l)l++;}return false;}
+ static int scan_mounts(FILE *f,dev_t dev){
+@@ -303,5 +319,5 @@
+  puts("7 exact stock metadata/DAC rules PASS (no source modification)");return 0;
+ }
+ #else
+-int main(int argc,char **argv){if(argc!=4)return 2;int a=open(argv[1],O_RDONLY|O_DIRECTORY),b=open(argv[2],O_RDONLY|O_DIRECTORY),c=open(argv[3],O_RDONLY|O_DIRECTORY);return (a<0||b<0||c<0||seed(a,b,c))?1:0;}
++int main(int argc,char **argv){if(argc!=4)return 2;int a=open(argv[1],O_RDONLY|O_DIRECTORY),b=open(argv[2],O_PATH|O_DIRECTORY),c=open(argv[3],O_PATH|O_DIRECTORY);return (a<0||b<0||c<0||seed(a,b,c))?1:0;}
+ #endif
+--- a/research/coral-port/ssc-canonical-r2/sensor-seed-early.rc.in
++++ b/research/coral-port/ssc-canonical-r2/sensor-seed-early.rc.in
+@@ -14,19 +14,10 @@
+     setprop vendor.flame.sensor.ramdir /dev/null
+     exec_start vendor.flame-sensor-seed
+ 
+-# All early startup commands stay in one action before zygote/HAL/core. At
+-# post-fs-data Android has already run late-fs/normal early_hal and mounted
+-# userdata; seed publication was proven in the earlier post-fs action.
+-# Worker/gate verify the fixed canonical /sys/devices/platform/soc/
+-# 5c00000.remoteproc leaf contract, never a guessed DT soc@0 path.
+-on post-fs-data && property:ro.boot.flame_sensor_registry=1 && property:ro.product.vendor.device=flame
+-    setprop vendor.flame.sensor.first_hal_released 0
+-    start vendor.flame-slpi-start
+-    exec_start vendor.flame-ssc-gate
+-    start vendor.sensors
+-    exec_start vendor.flame-ssc-wait
+-    stop ${vendor.flame.sensor.finish_stop_service:-vendor.sensors}
+-    setprop vendor.flame.sensor.first_hal_released 1
++# Mount and seed finish in the same post-fs action, ahead of post-fs-data.
++# The subsequent F15 boot_completed verifier inventories this same canonical
++# protected mount (already present -> bind /audio, never stack another mount).
++# This service cannot set any F15 audio property or control any remoteproc.
+ 
+ service vendor.flame-sensor-guard /vendor/bin/flame_sensor_seed guard
+     disabled

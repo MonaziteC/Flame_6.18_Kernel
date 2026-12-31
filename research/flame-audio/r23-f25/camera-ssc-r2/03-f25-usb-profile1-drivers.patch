@@ -1,0 +1,438 @@
+--- a/drivers/usb/dwc3/dwc3-qcom-legacy.c
++++ b/drivers/usb/dwc3/dwc3-qcom-legacy.c
+@@ -97,6 +97,7 @@
+ 	struct notifier_block	flame_vbus_nb;
+ 	struct delayed_work	flame_vbus_work;
+ 	struct usb_gadget	*flame_vbus_gadget;
++	bool			flame_vbus_ss;
+ 	bool			flame_vbus_started;
+ 	bool			flame_vbus_valid;
+ 	bool			flame_vbus_present;
+@@ -144,7 +145,7 @@
+ }
+ 
+ #if IS_REACHABLE(CONFIG_POWER_SUPPLY) && IS_REACHABLE(CONFIG_USB_GADGET)
+-/* Flame has a fixed USB2 peripheral and a separate, read-only PMIC USB
++/* Flame has a fixed USB2 or USB3 peripheral and a separate, read-only PMIC USB
+  * input provider. The legacy glue otherwise forces session-valid forever
+  * and never gets a physical detach event. Do not infer connection from
+  * ONLINE (a charging-policy state) or synthesize Android gadget events.
+@@ -160,6 +161,11 @@
+ 	 */
+ 	return (old & ~UTMI_OTG_VBUS_VALID) | SW_SESSVLD_SEL |
+ 		(present ? UTMI_OTG_VBUS_VALID : 0);
++}
++
++static u32 dwc3_qcom_flame_ss_session(u32 old, bool present)
++{
++	return (old & ~LANE0_PWR_PRESENT) | (present ? LANE0_PWR_PRESENT : 0);
+ }
+ 
+ static bool dwc3_qcom_flame_report(bool valid, bool previous,
+@@ -270,6 +276,13 @@
+ 	ret = pm_runtime_resume_and_get(qcom->dev);
+ 	if (ret < 0)
+ 		goto unlock;
++	/* Publish both session bits before notifying the fixed UDC. */
++	if (qcom->flame_vbus_ss) {
++		reg = readl(qcom->qscratch_base + QSCRATCH_SS_PHY_CTRL);
++		writel(dwc3_qcom_flame_ss_session(reg, present),
++		       qcom->qscratch_base + QSCRATCH_SS_PHY_CTRL);
++		readl(qcom->qscratch_base + QSCRATCH_SS_PHY_CTRL);
++	}
+ 	reg = readl(qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
+ 	writel(dwc3_qcom_flame_hs_session(reg, present),
+ 	       qcom->qscratch_base + QSCRATCH_HS_PHY_CTRL);
+@@ -319,16 +332,20 @@
+ 
+ static void dwc3_qcom_flame_vbus_start(struct dwc3_qcom *qcom)
+ {
++	enum usb_device_speed speed;
+ 	struct device_node *np;
+ 	int ret;
+ 
+ 	if (!of_property_present(qcom->dev->of_node, FLAME_VBUS_PROPERTY))
+ 		return;
+ 	np = of_parse_phandle(qcom->dev->of_node, FLAME_VBUS_PROPERTY, 0);
++	speed = usb_get_maximum_speed(&qcom->dwc3->dev);
+ 	if (!of_machine_is_compatible("google,floral-sm8150") ||
+ 	    !of_device_is_compatible(qcom->dev->of_node, "qcom,sm8150-dwc3") ||
+ 	    qcom->mode != USB_DR_MODE_PERIPHERAL ||
+-	    usb_get_maximum_speed(&qcom->dwc3->dev) != USB_SPEED_HIGH ||
++	    (speed != USB_SPEED_HIGH && speed != USB_SPEED_SUPER &&
++	     speed != USB_SPEED_SUPER_PLUS) ||
++	    of_property_present(qcom->dwc3->dev.of_node, "usb-role-switch") ||
+ 	    of_property_present(qcom->dev->of_node, "extcon") ||
+ 	    !np || !of_device_is_available(np) ||
+ 	    !of_device_is_compatible(np, "google,flame-pm8150b-usbin-status")) {
+@@ -337,6 +354,7 @@
+ 		return;
+ 	}
+ 	of_node_put(np);
++	qcom->flame_vbus_ss = speed == USB_SPEED_SUPER || speed == USB_SPEED_SUPER_PLUS;
+ 	INIT_DEFERRABLE_WORK(&qcom->flame_vbus_work, dwc3_qcom_flame_vbus_work);
+ 	qcom->flame_vbus_nb.notifier_call = dwc3_qcom_flame_vbus_notify;
+ 	ret = power_supply_reg_notifier(&qcom->flame_vbus_nb);
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -13,6 +13,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
++#include <linux/of_graph.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
+ #include <linux/regulator/consumer.h>
+@@ -1862,6 +1863,8 @@
+ 	struct phy_configure_opts_dp dp_opts;
+ 	unsigned int dp_init_count;
+ 	bool dp_powered_on;
++	bool flame_fixed;
++	bool flame_pipe_failed;
+ 
+ 	struct clk_fixed_rate pipe_clk_fixed;
+ 	struct clk_hw dp_link_hw;
+@@ -2677,6 +2680,7 @@
+ {
+ 	const struct phy_configure_opts_dp *dp_opts = &qmp->dp_opts;
+ 	u32 phy_vco_div;
++	int ret;
+ 	unsigned long pixel_freq;
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+ 
+@@ -2703,10 +2707,11 @@
+ 	}
+ 	writel(phy_vco_div, qmp->dp_dp_phy + cfg->regs[QPHY_DP_PHY_VCO_DIV]);
+ 
+-	clk_set_rate(qmp->dp_link_hw.clk, dp_opts->link_rate * 100000);
+-	clk_set_rate(qmp->dp_pixel_hw.clk, pixel_freq);
+-
+-	return 0;
++	ret = clk_set_rate(qmp->dp_link_hw.clk, dp_opts->link_rate * 100000);
++	if (ret)
++		return ret;
++
++	return clk_set_rate(qmp->dp_pixel_hw.clk, pixel_freq);
+ }
+ 
+ static int qmp_v3_configure_dp_phy(struct qmp_combo *qmp)
+@@ -3003,12 +3008,63 @@
+ 	return ret;
+ }
+ 
+-static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
++static void qmp_combo_program_com(struct qmp_combo *qmp)
+ {
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+ 	void __iomem *com = qmp->com;
++	u32 val;
++
++	qphy_setbits(com, QPHY_V3_DP_COM_POWER_DOWN_CTRL, SW_PWRDN);
++
++	/* override hardware control for reset of qmp phy */
++	qphy_setbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
++			SW_DPPHY_RESET_MUX | SW_DPPHY_RESET |
++			SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
++
++	/* Use software based port select and switch on typec orientation */
++	val = SW_PORTSELECT_MUX;
++	if (qmp->orientation == TYPEC_ORIENTATION_REVERSE)
++		val |= SW_PORTSELECT_VAL;
++	writel(val, com + QPHY_V3_DP_COM_TYPEC_CTRL);
++
++	switch (qmp->qmpphy_mode) {
++	case QMPPHY_MODE_USB3DP:
++		writel(USB3_MODE | DP_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
++
++		/* bring both QMP USB and QMP DP PHYs PCS block out of reset */
++		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
++				SW_DPPHY_RESET_MUX | SW_DPPHY_RESET |
++				SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
++		break;
++
++	case QMPPHY_MODE_DP_ONLY:
++		writel(DP_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
++
++		/* bring QMP DP PHY PCS block out of reset */
++		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
++				SW_DPPHY_RESET_MUX | SW_DPPHY_RESET);
++		break;
++
++	case QMPPHY_MODE_USB3_ONLY:
++		writel(USB3_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
++
++		/* bring QMP USB PHY PCS block out of reset */
++		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
++				SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
++		break;
++	}
++
++	qphy_clrbits(com, QPHY_V3_DP_COM_SWI_CTRL, 0x03);
++	qphy_clrbits(com, QPHY_V3_DP_COM_SW_RESET, SW_RESET);
++
++	qphy_setbits(qmp->pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL],
++			SW_PWRDN);
++}
++
++static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
++{
++	const struct qmp_phy_cfg *cfg = qmp->cfg;
+ 	int ret;
+-	u32 val;
+ 
+ 	if (!force && qmp->init_count++)
+ 		return 0;
+@@ -3035,51 +3091,7 @@
+ 	if (ret)
+ 		goto err_assert_reset;
+ 
+-	qphy_setbits(com, QPHY_V3_DP_COM_POWER_DOWN_CTRL, SW_PWRDN);
+-
+-	/* override hardware control for reset of qmp phy */
+-	qphy_setbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
+-			SW_DPPHY_RESET_MUX | SW_DPPHY_RESET |
+-			SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
+-
+-	/* Use software based port select and switch on typec orientation */
+-	val = SW_PORTSELECT_MUX;
+-	if (qmp->orientation == TYPEC_ORIENTATION_REVERSE)
+-		val |= SW_PORTSELECT_VAL;
+-	writel(val, com + QPHY_V3_DP_COM_TYPEC_CTRL);
+-
+-	switch (qmp->qmpphy_mode) {
+-	case QMPPHY_MODE_USB3DP:
+-		writel(USB3_MODE | DP_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
+-
+-		/* bring both QMP USB and QMP DP PHYs PCS block out of reset */
+-		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
+-				SW_DPPHY_RESET_MUX | SW_DPPHY_RESET |
+-				SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
+-		break;
+-
+-	case QMPPHY_MODE_DP_ONLY:
+-		writel(DP_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
+-
+-		/* bring QMP DP PHY PCS block out of reset */
+-		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
+-				SW_DPPHY_RESET_MUX | SW_DPPHY_RESET);
+-		break;
+-
+-	case QMPPHY_MODE_USB3_ONLY:
+-		writel(USB3_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
+-
+-		/* bring QMP USB PHY PCS block out of reset */
+-		qphy_clrbits(com, QPHY_V3_DP_COM_RESET_OVRD_CTRL,
+-				SW_USB3PHY_RESET_MUX | SW_USB3PHY_RESET);
+-		break;
+-	}
+-
+-	qphy_clrbits(com, QPHY_V3_DP_COM_SWI_CTRL, 0x03);
+-	qphy_clrbits(com, QPHY_V3_DP_COM_SW_RESET, SW_RESET);
+-
+-	qphy_setbits(qmp->pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL],
+-			SW_PWRDN);
++	qmp_combo_program_com(qmp);
+ 
+ 	return 0;
+ 
+@@ -3151,10 +3163,20 @@
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+ 	void __iomem *tx = qmp->dp_tx;
+ 	void __iomem *tx2 = qmp->dp_tx2;
++	int ret;
+ 
+ 	mutex_lock(&qmp->phy_mutex);
+ 
+-	qmp_combo_dp_serdes_init(qmp);
++	if (qmp->flame_fixed &&
++	    (qmp->qmpphy_mode != QMPPHY_MODE_USB3DP ||
++	     (qmp->dp_opts.lanes != 1 && qmp->dp_opts.lanes != 2))) {
++		ret = -EINVAL;
++		goto out;
++	}
++
++	ret = qmp_combo_dp_serdes_init(qmp);
++	if (ret)
++		goto fail;
+ 
+ 	qmp_configure_lane(qmp->dev, tx, cfg->dp_tx_tbl, cfg->dp_tx_tbl_num, 1);
+ 	qmp_configure_lane(qmp->dev, tx2, cfg->dp_tx_tbl, cfg->dp_tx_tbl_num, 2);
+@@ -3163,13 +3185,19 @@
+ 	cfg->configure_dp_tx(qmp);
+ 
+ 	/* Configure link rate, swing, etc. */
+-	cfg->configure_dp_phy(qmp);
++	ret = cfg->configure_dp_phy(qmp);
++	if (ret)
++		goto fail;
+ 
+ 	qmp->dp_powered_on = true;
+-
++	goto out;
++fail:
++	writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
++	qmp->dp_powered_on = false;
++	dev_err(qmp->dev, "DP PHY setup failed: %d\n", ret);
++out:
+ 	mutex_unlock(&qmp->phy_mutex);
+-
+-	return 0;
++	return ret;
+ }
+ 
+ static int qmp_combo_dp_power_off(struct phy *phy)
+@@ -3299,9 +3327,12 @@
+ 	int ret;
+ 
+ 	mutex_lock(&qmp->phy_mutex);
+-	ret = qmp_combo_usb_power_off(phy);
+-	if (ret)
+-		goto out_unlock;
++	if (!qmp->flame_pipe_failed) {
++		ret = qmp_combo_usb_power_off(phy);
++		if (ret)
++			goto out_unlock;
++	}
++	qmp->flame_pipe_failed = false;
+ 
+ 	ret = qmp_combo_com_exit(qmp, false);
+ 	if (ret)
+@@ -3397,6 +3428,10 @@
+ 		dev_vdbg(dev, "PHY not initialized, bailing out\n");
+ 		return 0;
+ 	}
++
++	if (qmp->flame_fixed && (!qmp->usb_init_count || qmp->flame_pipe_failed ||
++				 qmp->dp_init_count))
++		return -EBUSY;
+ 
+ 	qmp_combo_enable_autonomous_mode(qmp);
+ 
+@@ -3777,11 +3812,76 @@
+ }
+ 
+ #if IS_ENABLED(CONFIG_TYPEC)
++/* Flame uses either fixed USB3 or fixed assignment D. The orientation
++ * switch never changes consumer counts, power rails or common clock votes.
++ * Caller holds phy_mutex and a runtime PM reference.
++ */
++static int flame_orient(struct qmp_combo *qmp, enum typec_orientation orientation)
++{
++	enum typec_orientation old = qmp->orientation;
++	int ret;
++
++	if (orientation == TYPEC_ORIENTATION_NONE ||
++	    (old == orientation && !qmp->flame_pipe_failed))
++		return 0;
++	if (qmp->dp_powered_on)
++		return -EBUSY;
++
++	qmp->orientation = orientation;
++	if (!qmp->init_count)
++		return 0;
++
++	if (qmp->usb_init_count && !qmp->flame_pipe_failed)
++		qmp_combo_usb_power_off(qmp->usb_phy);
++
++	qphy_setbits(qmp->com, QPHY_V3_DP_COM_SW_RESET, SW_RESET);
++	qmp_combo_program_com(qmp);
++	if (qmp->usb_init_count) {
++		ret = qmp_combo_usb_power_on(qmp->usb_phy);
++		if (ret) {
++			/* power_on drops PIPE on failure. Try the previous map once. */
++			qmp->orientation = old;
++			qphy_setbits(qmp->com, QPHY_V3_DP_COM_SW_RESET, SW_RESET);
++			qmp_combo_program_com(qmp);
++			qmp->flame_pipe_failed = !!qmp_combo_usb_power_on(qmp->usb_phy);
++			if (qmp->dp_init_count)
++				qmp->cfg->dp_aux_init(qmp);
++			return ret;
++		}
++		qmp->flame_pipe_failed = false;
++	}
++	if (qmp->dp_init_count)
++		qmp->cfg->dp_aux_init(qmp);
++	return 0;
++}
++
++static int flame_mux(struct qmp_combo *qmp, unsigned int svid, unsigned long mode)
++{
++	if (mode == TYPEC_STATE_SAFE || mode == TYPEC_STATE_USB)
++		return 0;
++	if (svid == USB_TYPEC_DP_SID && mode == TYPEC_DP_STATE_D &&
++	    qmp->qmpphy_mode == QMPPHY_MODE_USB3DP)
++		return 0;
++	return -EOPNOTSUPP;
++}
++
+ static int qmp_combo_typec_switch_set(struct typec_switch_dev *sw,
+ 				      enum typec_orientation orientation)
+ {
+ 	struct qmp_combo *qmp = typec_switch_get_drvdata(sw);
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
++
++	if (qmp->flame_fixed) {
++		int ret = pm_runtime_resume_and_get(qmp->dev);
++
++		if (ret < 0)
++			return ret;
++		mutex_lock(&qmp->phy_mutex);
++		ret = flame_orient(qmp, orientation);
++		mutex_unlock(&qmp->phy_mutex);
++		pm_runtime_put(qmp->dev);
++		return ret;
++	}
+ 
+ 	if (orientation == qmp->orientation || orientation == TYPEC_ORIENTATION_NONE)
+ 		return 0;
+@@ -3818,6 +3918,9 @@
+ 		svid = state->alt->svid;
+ 	else
+ 		svid = 0;
++
++	if (qmp->flame_fixed)
++		return flame_mux(qmp, svid, state->mode);
+ 
+ 	if (svid == USB_TYPEC_DP_SID) {
+ 		switch (state->mode) {
+@@ -4167,9 +4270,16 @@
+ 	if (ret)
+ 		goto err_node_put;
+ 
+-	ret = qmp_combo_typec_register(qmp);
+-	if (ret)
+-		goto err_node_put;
++	/* Publish the layout before TCPM can call either switch. */
++	if (of_machine_is_compatible("google,floral-sm8150") &&
++	    of_device_is_compatible(dev->of_node, "qcom,sm8150-qmp-usb3-dp-phy")) {
++		struct device_node *dp;
++
++		dp = of_graph_get_remote_node(dev->of_node, 2, 0);
++		qmp->flame_fixed = true;
++		qmp->qmpphy_mode = dp ? QMPPHY_MODE_USB3DP : QMPPHY_MODE_USB3_ONLY;
++		of_node_put(dp);
++	}
+ 
+ 	ret = drm_aux_bridge_register(dev);
+ 	if (ret)
+@@ -4185,6 +4295,10 @@
+ 	 */
+ 	pm_runtime_forbid(dev);
+ 
++	ret = qmp_combo_typec_register(qmp);
++	if (ret)
++		goto err_node_put;
++
+ 	ret = qmp_combo_register_clocks(qmp, usb_np, dp_np);
+ 	if (ret)
+ 		goto err_node_put;
+@@ -4193,7 +4307,8 @@
+ 	 * The hw default is USB3_ONLY, but USB3+DP mode lets us more easily
+ 	 * check both sub-blocks' init tables for blunders at probe time.
+ 	 */
+-	qmp->qmpphy_mode = QMPPHY_MODE_USB3DP;
++	if (!qmp->flame_fixed)
++		qmp->qmpphy_mode = QMPPHY_MODE_USB3DP;
+ 
+ 	qmp->usb_phy = devm_phy_create(dev, usb_np, &qmp_combo_usb_phy_ops);
+ 	if (IS_ERR(qmp->usb_phy)) {

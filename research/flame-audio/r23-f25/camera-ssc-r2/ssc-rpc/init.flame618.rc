@@ -1,0 +1,35 @@
+# Flame 6.18 DSI OLED backlight permissions for hwc3-service.drm (uid=system)
+on post-fs
+    chown system system /sys/class/backlight/ae94000.dsi.0/brightness
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/brightness
+    chown system system /sys/class/backlight/ae94000.dsi.0/bl_power
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/bl_power
+
+on early-boot
+    chown system system /sys/class/backlight/ae94000.dsi.0/brightness
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/brightness
+    chown system system /sys/class/backlight/ae94000.dsi.0/bl_power
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/bl_power
+
+on boot
+    chown system system /sys/class/backlight/ae94000.dsi.0/brightness
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/brightness
+    chown system system /sys/class/backlight/ae94000.dsi.0/bl_power
+    chmod 0664 /sys/class/backlight/ae94000.dsi.0/bl_power
+
+on post-fs-data
+    write /sys/class/remoteproc/remoteproc2/state start
+    write /sys/class/remoteproc/remoteproc1/state start
+    write /sys/class/remoteproc/remoteproc0/state start
+    write /sys/class/remoteproc/remoteproc3/recovery disabled
+    write /sys/class/remoteproc/remoteproc3/state start
+#                                                                                                                                                                                                                                                                                              
+
+
+# Break out into separate asynchronous one-shot vendor services only after
+# F15 has issued all four original writes. No exec_start here: audio and the
+# remainder of the Android boot never wait on the SSC deadline.
+on post-fs-data
+    setprop vendor.flame.sensor.first_hal_released 0
+    start vendor.flame-ssc-deadline
+    start vendor.flame-ssc-gate

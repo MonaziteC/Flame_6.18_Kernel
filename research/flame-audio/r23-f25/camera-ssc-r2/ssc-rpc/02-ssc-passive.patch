@@ -1,0 +1,185 @@
+--- a/research/coral-port/ssc-canonical-r2/flame_ssc_gate.c
++++ b/research/coral-port/ssc-canonical-r2/flame_ssc_gate.c
+@@ -117,9 +117,13 @@
+ static int native_sdsp(void);
+ static int state(void *p) {
+     struct ctx *x=p;char status[48];
+-    if(!identity(x->sysfs))return errno==ENOENT?0:-1;
++    /* The F15 post-fs-data sequence alone starts SLPI. Inspect the
++     * canonical physical name and state; never require the separate
++     * manual-start worker or its property, and never write sysfs. */
++    if(sys_leaf(x->sysfs,SLPI_NAME,status,sizeof status,NULL))return errno==ENOENT?0:-1;
++    if(strcmp(status,"slpi")){errno=EPROTO;return -1;}
+     if(sys_leaf(x->sysfs,SLPI_STATE,status,sizeof status,NULL))return errno==ENOENT?0:-1;
+-    if(!strcmp(status,"running"))return prop_is(BOOT_OK_PROP,"1")?native_sdsp():0;
++    if(!strcmp(status,"running"))return native_sdsp();
+     if(!strcmp(status,"offline")||!strcmp(status,"suspended"))return 0;
+     errno=EIO;return -1;
+ }
+@@ -192,6 +196,12 @@
+     return __system_property_set(SSC_READY_PROP,"1")==0?1:-1;
+ }
+ int main(int argc,char **argv) {
++    /* A separate process in the existing gate domain holds no FD and
++     * never touches firmware, DSP, SELinux or even Android properties. */
++    if(argc==2&&!strcmp(argv[1],"--deadline")){
++        if(getuid()!=1000||geteuid()!=1000||getgid()!=1000||getegid()!=1000)return 1;
++        return pause_ms(NULL,50000)!=0;
++    }
+     bool waiter=argc==2&&!strcmp(argv[1],"--wait");
+     if((argc!=1&&!waiter)||getuid()!=1000||geteuid()!=1000||getgid()!=1000||getegid()!=1000)return 1;
+     /* Startup is finite even if kernel IO or the property service hangs. */
+@@ -205,7 +215,7 @@
+         int64_t now=monotonic_ms(NULL);if(now<0)goto wait_fail;
+         int64_t end=now+30000;
+         const char *stage="seed/start/advert";
+-        if(!pre_boot_seed()||!prop_is(BOOT_OK_PROP,"1")||!prop_is(SSC_READY_PROP,"1"))goto phase_fail;
++        if(!pre_boot_seed()||state(&c)!=1||!prop_is(SSC_READY_PROP,"1"))goto phase_fail;
+         /* Do not wait first reverse callback before actual normal SUID query.
+          * Registration ACK + eventfd were produced by the real listener. */
+         stage="listener register ACK";
+--- a/research/coral-port/oslo/flame_sscrpcd.c
++++ b/research/coral-port/oslo/flame_sscrpcd.c
+@@ -31,7 +31,7 @@
+ static bool authorized(void) {
+     return getuid()==1000&&geteuid()==1000&&getgid()==1000&&getegid()==1000&&
+         value("ro.product.vendor.device","flame")&&value("ro.boot.flame_sensor_registry","1")&&
+-        value("vendor.flame.sensor.registry_ready","1")&&value("vendor.flame.sensor.slpi_boot_ok","1")&&
++        value("vendor.flame.sensor.registry_ready","1")&& /* verified F15 SLPI + real QRTR advert via gate below */
+         value("vendor.flame.sensor.ssc_ready","1")&&value("vendor.flame.sensor.first_hal_released","0")&&!value("sys.boot_completed","1");
+ }
+ static int failure(const char *stage,int code) {
+--- a/vendor/etc/init/init.flame618.rc
++++ b/vendor/etc/init/init.flame618.rc
+@@ -24,3 +24,12 @@
+     write /sys/class/remoteproc/remoteproc3/recovery disabled
+     write /sys/class/remoteproc/remoteproc3/state start
+ #                                                                                                                                                                                                                                                                                              
++
++
++# Break out into separate asynchronous one-shot vendor services only after
++# F15 has issued all four original writes. No exec_start here: audio and the
++# remainder of the Android boot never wait on the SSC deadline.
++on post-fs-data
++    setprop vendor.flame.sensor.first_hal_released 0
++    start vendor.flame-ssc-deadline
++    start vendor.flame-ssc-gate
+--- a/vendor/etc/init/vendor.sensors.sscrpcd.rc
++++ b/vendor/etc/init/vendor.sensors.sscrpcd.rc
+@@ -1,37 +1,4 @@
+-# Copyright (c) 2019 Qualcomm Technologies, Inc.
+-# All Rights Reserved.
+-# Confidential and Proprietary - Qualcomm Technologies, Inc.
+-#
+-# Copyright (c) 2009-2012, 2014-2019, The Linux Foundation. All rights reserved.
+-#
+-# Redistribution and use in source and binary forms, with or without
+-# modification, are permitted provided that the following conditions are met:
+-#     # Redistributions of source code must retain the above copyright
+-#       notice, this list of conditions and the following disclaimer.
+-#     # Redistributions in binary form must reproduce the above copyright
+-#       notice, this list of conditions and the following disclaimer in the
+-#       documentation and/or other materials provided with the distribution.
+-#     # Neither the name of The Linux Foundation nor
+-#       the names of its contributors may be used to endorse or promote
+-#       products derived from this software without specific prior written
+-#       permission.
+-#
+-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+-# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+-# IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+-# NON-INFRINGEMENT ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+-# OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+-# WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+-# OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+-# ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-#
+-
+-# Replace the ONE old vendor.sensors stanza, only in the explicitly paired
+-# experimental vendor. Leave original sensors.qti, vendor.lowi, MultiHAL,
+-# CHRE, camera and all other services completely unchanged.
++# F25 passive SDSP. No manual SLPI writer, HAL restart or global wait.
+ service vendor.sensors /vendor/bin/flame_sscrpcd sensorspd
+     class early_hal
+     user system
+@@ -40,15 +7,6 @@
+     shutdown critical
+     disabled
+     oneshot
+-
+-service vendor.flame-slpi-start /vendor/bin/flame_slpi_start
+-    class early_hal
+-    user root
+-    group root
+-    capabilities
+-    disabled
+-    oneshot
+-    timeout_period 18
+ 
+ service vendor.flame-ssc-gate /vendor/bin/flame_ssc_gate
+     class early_hal
+@@ -68,18 +26,40 @@
+     oneshot
+     timeout_period 36
+ 
+-# Preserve original late-baseline SLPI only if we have positive proof the
+-# early worker definitely skipped, is stopped, and never attempted.
+-# Worker itself rechecks every condition and sets attempt before one write.
+-# No late listener start, no late sensor enumeration or HAL restart.
+-service vendor.flame-slpi-late-baseline /vendor/bin/flame_slpi_start --late-baseline
+-    class late_start
+-    user root
+-    group root
+-    capabilities
++service vendor.flame-ssc-deadline /vendor/bin/flame_ssc_gate --deadline
++    class early_hal
++    user system
++    group system
+     disabled
+     oneshot
+-    timeout_period 18
++    timeout_period 52
+ 
+-on property:sys.boot_completed=1 && property:ro.boot.flame_sensor_registry=1 && property:ro.product.vendor.device=flame && property:vendor.flame.sensor.slpi_safe_skip=1 && property:vendor.flame.sensor.first_hal_released=1 && property:init.svc.vendor.flame-slpi-start=stopped
+-    start vendor.flame-slpi-late-baseline
++# Only the real NS advertisement and verified F15 physical running SLPI arm
++# the static listener. Default path never creates or attaches other PDs.
++on property:vendor.flame.sensor.ssc_ready=1 && property:vendor.flame.sensor.first_hal_released=0
++    start vendor.sensors
++
++# Failure with no real advertisement exits the waiter immediately. Without
++# ack + both genuine SUIDs the waiter's selectable stop stays vendor.sensors.
++on property:init.svc.vendor.flame-ssc-gate=stopped && property:vendor.flame.sensor.first_hal_released=0
++    start vendor.flame-ssc-wait
++
++on property:init.svc.vendor.flame-ssc-wait=stopped && property:vendor.flame.sensor.first_hal_released=0
++    stop ${vendor.flame.sensor.finish_stop_service:-vendor.sensors}
++    setprop vendor.flame.sensor.first_hal_released 1
++
++# Independently bounded fail-open for stock HAL availability; no fabricated
++# sensor-ready or register ACK. May shorten an incomplete candidate at desktop.
++on property:init.svc.vendor.flame-ssc-deadline=stopped && property:vendor.flame.sensor.first_hal_released=0
++    stop ${vendor.flame.sensor.finish_stop_service:-vendor.sensors}
++    setprop vendor.flame.sensor.first_hal_released 1
++
++on property:sys.boot_completed=1 && property:vendor.flame.sensor.first_hal_released=0
++    stop ${vendor.flame.sensor.finish_stop_service:-vendor.sensors}
++    setprop vendor.flame.sensor.first_hal_released 1
++
++# enable does NOT force an early start or restart a running service: if its
++# class_start already requested it while disabled, it starts once now;
++# otherwise the original class hal will start it normally.
++on property:vendor.flame.sensor.first_hal_released=1
++    enable vendor.sensors-hal-2-0-multihal
+--- a/vendor/etc/init/android.hardware.sensors@2.0-service-multihal.rc
++++ b/vendor/etc/init/android.hardware.sensors@2.0-service-multihal.rc
+@@ -1,5 +1,6 @@
+ service vendor.sensors-hal-2-0-multihal /vendor/bin/hw/android.hardware.sensors@2.0-service.multihal
+     class hal
++    disabled
+     user system
+     group system wakelock context_hub input
+     task_profiles ServiceCapacityLow

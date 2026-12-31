@@ -1,0 +1,96 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -41,6 +41,7 @@
+ #include "libcamera/internal/media_device.h"
+ #ifdef FLAME_CAMERA_ANDROID
+ #include "libcamera/internal/flame_rear_route.h"
++#include "flame_raw10.h"
+ #endif
+ #include "libcamera/internal/pipeline_handler.h"
+ #include "libcamera/internal/software_isp/software_isp.h"
+@@ -705,7 +706,7 @@
+ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
+ {
+ #ifdef FLAME_CAMERA_ANDROID
+-	if (code!=MEDIA_BUS_FMT_SBGGR10_1X10 || size!=Size(4032,3024))
++	if (!flame::packedRaw10(code) || size != Size(4032, 3024))
+ 		return;
+ #endif
+ 	/*
+@@ -727,6 +728,10 @@
+ 		return;
+ 	}
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	if (format.code != code || format.size != size)
++		return;
++#endif
+ 	V4L2VideoDevice::Formats videoFormats = video_->formats(format.code);
+ 
+ 	LOG(SimplePipeline, Debug)
+@@ -743,7 +748,10 @@
+ 		if (!pixelFormat)
+ 			continue;
+ #ifdef FLAME_CAMERA_ANDROID
+-		if (pixelFormat!=formats::SBGGR10_CSI2P) continue;
++		/* RDI may export both packed and unpacked representations. Never
++		 * relabel the sensor's CFA or use the unpacked representation. */
++		if (videoFormat.first.fourcc() != flame::packedRaw10(format.code))
++			continue;
+ #endif
+ 
+ 		Configuration config;
+@@ -1496,6 +1504,12 @@
+ 	 * Report a fixed range from the actual programmed sensor timing instead
+ 	 * of fabricating 30 FPS or claiming programmable blanking. */
+ #ifdef FLAME_CAMERA_ANDROID
++	if (format.size != pipeConfig->captureSize ||
++	    flame::packedRaw10(format.code) !=
++		    video->toV4L2PixelFormat(pipeConfig->captureFormat).fourcc()) {
++		LOG(SimplePipeline, Error) << "Flame active sensor CFA or size changed after enumeration";
++		return -EINVAL;
++	}
+ 	const auto &sensorId = data->sensor_->id();
+ 	if (data->sensor_->model() == "imx363" && sensorId==flame::rearId) {
+ 		IPACameraSensorInfo info{};
+@@ -1575,6 +1589,11 @@
+ 	inputCfg.pixelFormat = pipeConfig->captureFormat;
+ 	inputCfg.size = pipeConfig->captureSize;
+ 	inputCfg.stride = captureFormat.planes[0].bpl;
++#ifdef FLAME_CAMERA_ANDROID
++	/* The F25 SoftISP validates the real allocation, not a stride-based
++	 * estimate. VIDIOC_S_FMT returned sizeimage for this single RDI plane. */
++	inputCfg.frameSize = captureFormat.planes[0].size;
++#endif
+ 	inputCfg.bufferCount = kNumInternalBuffers;
+ 
+ 	if (data->converter_) {
+--- /dev/null
++++ b/src/libcamera/pipeline/simple/flame_raw10.h
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#pragma once
++
++#include <linux/media-bus-format.h>
++#include <linux/videodev2.h>
++#include <stdint.h>
++
++namespace libcamera::flame {
++/* IMX363 flips alter the mosaic. Match the actual wire order to its
++ * corresponding packed 10-bit capture FOURCC, never a substitute order. */
++constexpr uint32_t packedRaw10(uint32_t code)
++{
++	switch (code) {
++	case MEDIA_BUS_FMT_SRGGB10_1X10:
++		return V4L2_PIX_FMT_SRGGB10P;
++	case MEDIA_BUS_FMT_SGRBG10_1X10:
++		return V4L2_PIX_FMT_SGRBG10P;
++	case MEDIA_BUS_FMT_SGBRG10_1X10:
++		return V4L2_PIX_FMT_SGBRG10P;
++	case MEDIA_BUS_FMT_SBGGR10_1X10:
++		return V4L2_PIX_FMT_SBGGR10P;
++	default:
++		return 0;
++	}
++}
++} /* namespace libcamera::flame */

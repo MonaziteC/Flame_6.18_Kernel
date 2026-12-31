@@ -1,0 +1,64 @@
+--- a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
++++ b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+@@ -2136,3 +2136,61 @@
+ 		};
+ 	};
+ };
++
++/* Preserve the deployed R23-F15 fixed-peripheral (profile 1) USB configuration. */
++// SPDX-License-Identifier: BSD-3-Clause
++/* Append after the integrated flame DTS. Never enable external VBUS here. */
++&usb_1 {
++ /delete-property/ qcom,select-utmi-as-pipe-clk;
++};
++&usb_1_dwc3 {
++ phys = <&usb_1_hsphy>, <&usb_1_qmpphy QMP_USB43DP_USB3_PHY>;
++ phy-names = "usb2-phy", "usb3-phy";
++ maximum-speed = "super-speed-plus";
++ dr_mode = "peripheral";
++ /delete-property/ usb-role-switch;
++ /delete-property/ role-switch-default-mode;
++};
++&usb_1_qmpphy {
++ status = "okay";
++ orientation-switch;
++ mode-switch;
++ vdda-phy-supply = <&vreg_l3c_1p2>;
++ vdda-pll-supply = <&vreg_l5a_0p88>;
++};
++&usb_1_qmpphy_out {
++ remote-endpoint = <&flame_ss_conn>;
++};
++&usb_1_dwc3_hs {
++ /delete-property/ remote-endpoint;
++};
++&pm8150b_typec {
++ connector {
++  power-role = "sink";
++        /* Fixed UFP. Do not advertise host capability or an incomplete identity. */
++        /delete-property/ sink-vdos;
++        /delete-property/ sink-vdos-v1;
++  /delete-property/ source-pdos;
++  /delete-property/ try-power-role;
++  data-role = "device";
++  sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
++        PDO_FIXED(9000, 2200, 0)>;
++  /delete-node/ ports;
++  /delete-node/ altmodes;
++ };
++};
++&pm8150b_typec {
++ connector {
++  ports {
++   #address-cells = <1>;
++   #size-cells = <0>;
++   port@1 {
++    reg = <1>;
++    flame_ss_conn: endpoint {
++     remote-endpoint = <&usb_1_qmpphy_out>;
++    };
++   };
++  };
++ };
++};
++&mdss_dp { status = "disabled"; };

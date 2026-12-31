@@ -1,0 +1,33 @@
+--- a/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
++++ b/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts
+@@ -1662,7 +1662,7 @@
+ 
+ /*
+  * v28: Wireless Charging (IDT P9221 on i2c0@0x61) & Stereo Audio
+- *      (QDSP6 ADSP + Dual Cirrus CS35L36 on i2c15@0x40/0x41 with 4.5V/1600mA safety clamp)
++ *      (QDSP6 ADSP + Dual Cirrus CS35L36 on i2c15@0x40/0x41 with F25 protected board limits)
+  */
+ 
+ &tlmm {
+@@ -1763,8 +1763,8 @@
+ 		pinctrl-0 = <&cs35l36_reset_bottom &cs35l36_irq_bottom>;
+ 		cirrus,boost-ind-nanohenry = <1000>;
+ 		cirrus,boost-ctl-select = <0x01>;
+-		cirrus,boost-ctl-millivolt = <4500>;
+-		cirrus,boost-peak-milliamp = <1600>;
++		cirrus,boost-ctl-millivolt = <10000>;
++		cirrus,boost-peak-milliamp = <3700>;
+ 		cirrus,temp-warn-threshold = <0x01>;
+ 		cirrus,multi-amp-mode;
+ 		cirrus,safe-volume-clamp;
+@@ -1784,8 +1784,8 @@
+ 		pinctrl-0 = <&cs35l36_reset_top &cs35l36_irq_top>;
+ 		cirrus,boost-ind-nanohenry = <1000>;
+ 		cirrus,boost-ctl-select = <0x01>;
+-		cirrus,boost-ctl-millivolt = <4500>;
+-		cirrus,boost-peak-milliamp = <1600>;
++		cirrus,boost-ctl-millivolt = <10000>;
++		cirrus,boost-peak-milliamp = <3700>;
+ 		cirrus,temp-warn-threshold = <0x01>;
+ 		cirrus,multi-amp-mode;
+ 		cirrus,safe-volume-clamp;

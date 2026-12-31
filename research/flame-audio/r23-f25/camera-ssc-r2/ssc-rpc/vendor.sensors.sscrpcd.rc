@@ -1,0 +1,65 @@
+# F25 passive SDSP. No manual SLPI writer, HAL restart or global wait.
+service vendor.sensors /vendor/bin/flame_sscrpcd sensorspd
+    class early_hal
+    user system
+    group system wakelock
+    capabilities BLOCK_SUSPEND
+    shutdown critical
+    disabled
+    oneshot
+
+service vendor.flame-ssc-gate /vendor/bin/flame_ssc_gate
+    class early_hal
+    user system
+    group system
+    capabilities
+    disabled
+    oneshot
+    timeout_period 24
+
+service vendor.flame-ssc-wait /vendor/bin/flame_ssc_gate --wait
+    class early_hal
+    user system
+    group system
+    capabilities
+    disabled
+    oneshot
+    timeout_period 36
+
+service vendor.flame-ssc-deadline /vendor/bin/flame_ssc_gate --deadline
+    class early_hal
+    user system
+    group system
+    disabled
+    oneshot
+    timeout_period 52
+
+# Only the real NS advertisement and verified F15 physical running SLPI arm
+# the static listener. Default path never creates or attaches other PDs.
+on property:vendor.flame.sensor.ssc_ready=1 && property:vendor.flame.sensor.first_hal_released=0
+    start vendor.sensors
+
+# Failure with no real advertisement exits the waiter immediately. Without
+# ack + both genuine SUIDs the waiter's selectable stop stays vendor.sensors.
+on property:init.svc.vendor.flame-ssc-gate=stopped && property:vendor.flame.sensor.first_hal_released=0
+    start vendor.flame-ssc-wait
+
+on property:init.svc.vendor.flame-ssc-wait=stopped && property:vendor.flame.sensor.first_hal_released=0
+    stop ${vendor.flame.sensor.finish_stop_service:-vendor.sensors}
+    setprop vendor.flame.sensor.first_hal_released 1
+
+# Independently bounded fail-open for stock HAL availability; no fabricated
+# sensor-ready or register ACK. May shorten an incomplete candidate at desktop.
+on property:init.svc.vendor.flame-ssc-deadline=stopped && property:vendor.flame.sensor.first_hal_released=0
+    stop ${vendor.flame.sensor.finish_stop_service:-vendor.sensors}
+    setprop vendor.flame.sensor.first_hal_released 1
+
+on property:sys.boot_completed=1 && property:vendor.flame.sensor.first_hal_released=0
+    stop ${vendor.flame.sensor.finish_stop_service:-vendor.sensors}
+    setprop vendor.flame.sensor.first_hal_released 1
+
+# enable does NOT force an early start or restart a running service: if its
+# class_start already requested it while disabled, it starts once now;
+# otherwise the original class hal will start it normally.
+on property:vendor.flame.sensor.first_hal_released=1
+    enable vendor.sensors-hal-2-0-multihal

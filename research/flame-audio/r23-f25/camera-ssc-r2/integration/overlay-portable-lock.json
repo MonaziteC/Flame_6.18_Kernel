@@ -1,0 +1,338 @@
+{
+  "base_image": "vendor_Flame_R23-F15.img",
+  "base_sha256": "a592ec9f59cf13412f067faaa1d200abd5b2f0312812b7ba4ed280e54d26c66d",
+  "donor_sha256": "954759aa95818bdb95fa63c55ac12c8c087da9d85028816fa867d8eb1d06339e",
+  "added": [
+    "bin/flame_sensor_seed",
+    "bin/flame_ssc_gate",
+    "bin/flame_sscrpcd",
+    "bin/hw/android.hardware.camera.provider@2.4-service_64",
+    "etc/init/flame-sensor-seed.rc",
+    "lib64/android.hardware.camera.device@3.3.so",
+    "lib64/android.hardware.camera.device@3.4.so",
+    "lib64/android.hardware.camera.device@3.5.so",
+    "lib64/libcamera",
+    "lib64/libcamera-base.so",
+    "lib64/libcamera.so",
+    "lib64/libcamera/ipa",
+    "lib64/libcamera/ipa/ipa_soft_simple.so",
+    "lib64/libcamera/ipa/ipa_soft_simple.so.sign",
+    "lib64/libflame_camera_metadata.so",
+    "lib64/libflame_chre_sdsp.so",
+    "lib64/libflame_exif.so",
+    "lib64/libflame_mapper5.so",
+    "share",
+    "share/libcamera",
+    "share/libcamera/ipa",
+    "share/libcamera/ipa/simple",
+    "share/libcamera/ipa/simple/uncalibrated.yaml"
+  ],
+  "changed": [
+    "etc/init/android.hardware.camera.provider@2.7-service-google.rc",
+    "etc/init/android.hardware.sensors@2.0-service-multihal.rc",
+    "etc/init/init.flame618.rc",
+    "etc/init/vendor.sensors.sscrpcd.rc",
+    "etc/selinux/vendor_file_contexts",
+    "etc/selinux/vendor_property_contexts",
+    "etc/selinux/vendor_sepolicy.cil",
+    "etc/ueventd.rc",
+    "etc/vintf/manifest/android.hardware.camera.provider@2.7-service-google.xml",
+    "lib64/hw/camera.msmnile.so"
+  ],
+  "removed": [],
+  "entries": [
+    {
+      "path": "bin/flame_sensor_seed",
+      "op": "add",
+      "kind": "regular",
+      "source": "worktree/f25-agent3/early/flame_sensor_seed",
+      "sha256": "26e57da2eaa39f47988c6cd39bf63fdc3851d9dedf5def6b1fae300c3e49b84b",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "bin/flame_ssc_gate",
+      "op": "add",
+      "kind": "regular",
+      "source": "worktree/f25-agent4/passive/flame_ssc_gate",
+      "sha256": "3d17aa697a48c1bdf4d47cefb4c6f0c25b19ecc451cb5ee7ffe82252ea66adf5",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "bin/flame_sscrpcd",
+      "op": "add",
+      "kind": "regular",
+      "source": "worktree/f25-agent4/passive/flame_sscrpcd",
+      "sha256": "e5d66b817189665f5d3eaf80a81040a85e27d9d08e512c16154ab6d2f1a92dfb",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "bin/hw/android.hardware.camera.provider@2.4-service_64",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/bin/hw/android.hardware.camera.provider@2.4-service_64",
+      "sha256": "2f292f6aa6aba70c9a53a6162aad25e56aef350616b46e6f3ac27c29e47be4d1",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "etc/init/android.hardware.camera.provider@2.7-service-google.rc",
+      "op": "replace",
+      "kind": "regular",
+      "source": "donor-tree/etc/init/android.hardware.camera.provider@2.7-service-google.rc",
+      "sha256": "a2b7392048e2bfd145955948ae6e6a4a29dccb99a9809e6cd1c2aa5ffffe9aef",
+      "metadata_image": "vendor_Flame_R23-F15.img"
+    },
+    {
+      "path": "etc/init/android.hardware.sensors@2.0-service-multihal.rc",
+      "op": "replace",
+      "kind": "regular",
+      "source": "worktree/f25-agent4/passive/android.hardware.sensors@2.0-service-multihal.rc",
+      "sha256": "4c15f1744574bca22dfac4071255941c853c546291e74d41dbf065078c14db18",
+      "metadata_image": "vendor_Flame_R23-F15.img"
+    },
+    {
+      "path": "etc/init/flame-sensor-seed.rc",
+      "op": "add",
+      "kind": "regular",
+      "source": "worktree/f25-agent3/early/flame-sensor-seed.rc",
+      "sha256": "c91017bc3430bf112ffa90b8da376195d94948c4970a5ea3d03429bcbd14a43e",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "etc/init/init.flame618.rc",
+      "op": "replace",
+      "kind": "regular",
+      "source": "worktree/f25-agent4/passive/init.flame618.rc",
+      "sha256": "13747e7d727fb0fe906a5c267a79ac920749e1336185147895e194bdea9d3b68",
+      "metadata_image": "vendor_Flame_R23-F15.img"
+    },
+    {
+      "path": "etc/init/vendor.sensors.sscrpcd.rc",
+      "op": "replace",
+      "kind": "regular",
+      "source": "worktree/f25-agent4/passive/vendor.sensors.sscrpcd.rc",
+      "sha256": "d0fd93bf6555eef818eb62d136d82dd6b988a91b3cba69cc9c72656eb646124e",
+      "metadata_image": "vendor_Flame_R23-F15.img"
+    },
+    {
+      "path": "etc/selinux/vendor_file_contexts",
+      "op": "replace",
+      "kind": "regular",
+      "source": "worktree/f25-agent6/final-overlay/vendor_file_contexts",
+      "sha256": "8c06b02a06ebf642943dbde2c474ffc448ffc88f27308c849a9a49b0cc14e7e0",
+      "metadata_image": "vendor_Flame_R23-F15.img"
+    },
+    {
+      "path": "etc/selinux/vendor_property_contexts",
+      "op": "replace",
+      "kind": "regular",
+      "source": "worktree/f25-agent6/final-overlay/vendor_property_contexts",
+      "sha256": "f5bab38b3348d02150b1b31da805f19a8c132fcc01c60fc3f5bd1d3a3fe75324",
+      "metadata_image": "vendor_Flame_R23-F15.img"
+    },
+    {
+      "path": "etc/selinux/vendor_sepolicy.cil",
+      "op": "replace",
+      "kind": "regular",
+      "source": "worktree/f25-agent6/final-overlay/vendor_sepolicy.cil",
+      "sha256": "206c88d36f2bd478fc9afa0f7043e2132a9a34f74935fdbb69c31af4282e897f",
+      "metadata_image": "vendor_Flame_R23-F15.img"
+    },
+    {
+      "path": "etc/ueventd.rc",
+      "op": "replace",
+      "kind": "regular",
+      "source": "donor-tree/etc/ueventd.rc",
+      "sha256": "f16215b9ff09fcfabce1fbc8f5b8c0ac3d0c37e87fd680d2187faf35c7d5e4c0",
+      "metadata_image": "vendor_Flame_R23-F15.img"
+    },
+    {
+      "path": "etc/vintf/manifest/android.hardware.camera.provider@2.7-service-google.xml",
+      "op": "replace",
+      "kind": "regular",
+      "source": "donor-tree/etc/vintf/manifest/android.hardware.camera.provider@2.7-service-google.xml",
+      "sha256": "274007fd01bec616fbc6e8eff8ee460853750667e24610091135841e7acc93b6",
+      "metadata_image": "vendor_Flame_R23-F15.img"
+    },
+    {
+      "path": "lib64/android.hardware.camera.device@3.3.so",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/lib64/android.hardware.camera.device@3.3.so",
+      "sha256": "2d6ab0ab877cafe6a374d26166c62b15d0007f8eeefbd16fd4cad0397768b354",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/android.hardware.camera.device@3.4.so",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/lib64/android.hardware.camera.device@3.4.so",
+      "sha256": "d6d9f46b91f8e966746a6843531ab8b0e9f30e9a4bba052333203eb0515c2abe",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/android.hardware.camera.device@3.5.so",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/lib64/android.hardware.camera.device@3.5.so",
+      "sha256": "6066a9062aeccfe22bc9ea28c79afe6e69a403c8196e6cf79de43ff6ab5b3cdc",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/hw/camera.msmnile.so",
+      "op": "replace",
+      "kind": "regular",
+      "source": "donor-tree/lib64/hw/camera.msmnile.so",
+      "sha256": "ca0ea5981e88e46b25426ce31c06874f3d33d2a91f5aac4aa6d5f1cccb04ab48",
+      "metadata_image": "vendor_Flame_R23-F15.img"
+    },
+    {
+      "path": "lib64/libcamera",
+      "op": "add",
+      "kind": "directory",
+      "source": "donor-tree/lib64/libcamera",
+      "sha256": null,
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/libcamera-base.so",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/lib64/libcamera-base.so",
+      "sha256": "db0dc3c0e01431a284ca9d7391bf16df654e0162b7838582a378af563c0df29d",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/libcamera.so",
+      "op": "add",
+      "kind": "regular",
+      "source": "worktree/f25-agent5/artifact/libcamera.so",
+      "sha256": "8b9c4ab73876a80acac0042ae1151e18b62a45d0a695d385d6605f487efa768f",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/libcamera/ipa",
+      "op": "add",
+      "kind": "directory",
+      "source": "donor-tree/lib64/libcamera/ipa",
+      "sha256": null,
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/libcamera/ipa/ipa_soft_simple.so",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/lib64/libcamera/ipa/ipa_soft_simple.so",
+      "sha256": "5fa51c1a734ce33f13204b299e4a19893c6187f3b62c4cac0c6538b6b4b2ab5e",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/libcamera/ipa/ipa_soft_simple.so.sign",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/lib64/libcamera/ipa/ipa_soft_simple.so.sign",
+      "sha256": "0e1e9fc495b38e837cfa345e05e94fe8c23d361907dd11708d02740a7c839214",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/libflame_camera_metadata.so",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/lib64/libflame_camera_metadata.so",
+      "sha256": "7d67b898ee0a7bf59e3461c429b42aa61da69c09a030ff75cd0b698aba0b64bb",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/libflame_chre_sdsp.so",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/lib64/libflame_chre_sdsp.so",
+      "sha256": "e7b2227ce2f7d1c500f082ac644cad2741fd2bbab6dc82ece38984799f1ad4da",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/libflame_exif.so",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/lib64/libflame_exif.so",
+      "sha256": "28c1e5bd816ac837fff86cec3861b842563a9727cce82f8af28aa07e7140eab0",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "lib64/libflame_mapper5.so",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/lib64/libflame_mapper5.so",
+      "sha256": "23f0acad3e8e9918dd0840947a10a5bbea0740418345b7342e805eda12c35c8a",
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "share",
+      "op": "add",
+      "kind": "directory",
+      "source": "donor-tree/share",
+      "sha256": null,
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "share/libcamera",
+      "op": "add",
+      "kind": "directory",
+      "source": "donor-tree/share/libcamera",
+      "sha256": null,
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "share/libcamera/ipa",
+      "op": "add",
+      "kind": "directory",
+      "source": "donor-tree/share/libcamera/ipa",
+      "sha256": null,
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "share/libcamera/ipa/simple",
+      "op": "add",
+      "kind": "directory",
+      "source": "donor-tree/share/libcamera/ipa/simple",
+      "sha256": null,
+      "metadata_image": "vendor-r2.img"
+    },
+    {
+      "path": "share/libcamera/ipa/simple/uncalibrated.yaml",
+      "op": "add",
+      "kind": "regular",
+      "source": "donor-tree/share/libcamera/ipa/simple/uncalibrated.yaml",
+      "sha256": "036d2fb9619b3199dffe1d6081853da9f58e56d84ebf596f262398a2cde21b3a",
+      "metadata_image": "vendor-r2.img"
+    }
+  ],
+  "reviewed_payload_sha256": {
+    "bin/flame_sensor_seed": "26e57da2eaa39f47988c6cd39bf63fdc3851d9dedf5def6b1fae300c3e49b84b",
+    "bin/flame_ssc_gate": "3d17aa697a48c1bdf4d47cefb4c6f0c25b19ecc451cb5ee7ffe82252ea66adf5",
+    "bin/flame_sscrpcd": "e5d66b817189665f5d3eaf80a81040a85e27d9d08e512c16154ab6d2f1a92dfb",
+    "bin/hw/android.hardware.camera.provider@2.4-service_64": "2f292f6aa6aba70c9a53a6162aad25e56aef350616b46e6f3ac27c29e47be4d1",
+    "etc/init/android.hardware.camera.provider@2.7-service-google.rc": "a2b7392048e2bfd145955948ae6e6a4a29dccb99a9809e6cd1c2aa5ffffe9aef",
+    "etc/init/android.hardware.sensors@2.0-service-multihal.rc": "4c15f1744574bca22dfac4071255941c853c546291e74d41dbf065078c14db18",
+    "etc/init/flame-sensor-seed.rc": "c91017bc3430bf112ffa90b8da376195d94948c4970a5ea3d03429bcbd14a43e",
+    "etc/init/init.flame618.rc": "13747e7d727fb0fe906a5c267a79ac920749e1336185147895e194bdea9d3b68",
+    "etc/init/vendor.sensors.sscrpcd.rc": "d0fd93bf6555eef818eb62d136d82dd6b988a91b3cba69cc9c72656eb646124e",
+    "etc/selinux/vendor_file_contexts": "8c06b02a06ebf642943dbde2c474ffc448ffc88f27308c849a9a49b0cc14e7e0",
+    "etc/selinux/vendor_property_contexts": "f5bab38b3348d02150b1b31da805f19a8c132fcc01c60fc3f5bd1d3a3fe75324",
+    "etc/selinux/vendor_sepolicy.cil": "206c88d36f2bd478fc9afa0f7043e2132a9a34f74935fdbb69c31af4282e897f",
+    "etc/ueventd.rc": "f16215b9ff09fcfabce1fbc8f5b8c0ac3d0c37e87fd680d2187faf35c7d5e4c0",
+    "etc/vintf/manifest/android.hardware.camera.provider@2.7-service-google.xml": "274007fd01bec616fbc6e8eff8ee460853750667e24610091135841e7acc93b6",
+    "lib64/android.hardware.camera.device@3.3.so": "2d6ab0ab877cafe6a374d26166c62b15d0007f8eeefbd16fd4cad0397768b354",
+    "lib64/android.hardware.camera.device@3.4.so": "d6d9f46b91f8e966746a6843531ab8b0e9f30e9a4bba052333203eb0515c2abe",
+    "lib64/android.hardware.camera.device@3.5.so": "6066a9062aeccfe22bc9ea28c79afe6e69a403c8196e6cf79de43ff6ab5b3cdc",
+    "lib64/hw/camera.msmnile.so": "ca0ea5981e88e46b25426ce31c06874f3d33d2a91f5aac4aa6d5f1cccb04ab48",
+    "lib64/libcamera-base.so": "db0dc3c0e01431a284ca9d7391bf16df654e0162b7838582a378af563c0df29d",
+    "lib64/libcamera.so": "8b9c4ab73876a80acac0042ae1151e18b62a45d0a695d385d6605f487efa768f",
+    "lib64/libcamera/ipa/ipa_soft_simple.so": "5fa51c1a734ce33f13204b299e4a19893c6187f3b62c4cac0c6538b6b4b2ab5e",
+    "lib64/libcamera/ipa/ipa_soft_simple.so.sign": "0e1e9fc495b38e837cfa345e05e94fe8c23d361907dd11708d02740a7c839214",
+    "lib64/libflame_camera_metadata.so": "7d67b898ee0a7bf59e3461c429b42aa61da69c09a030ff75cd0b698aba0b64bb",
+    "lib64/libflame_chre_sdsp.so": "e7b2227ce2f7d1c500f082ac644cad2741fd2bbab6dc82ece38984799f1ad4da",
+    "lib64/libflame_exif.so": "28c1e5bd816ac837fff86cec3861b842563a9727cce82f8af28aa07e7140eab0",
+    "lib64/libflame_mapper5.so": "23f0acad3e8e9918dd0840947a10a5bbea0740418345b7342e805eda12c35c8a",
+    "share/libcamera/ipa/simple/uncalibrated.yaml": "036d2fb9619b3199dffe1d6081853da9f58e56d84ebf596f262398a2cde21b3a"
+  }
+}
