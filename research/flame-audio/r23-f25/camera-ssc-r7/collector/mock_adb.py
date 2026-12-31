@@ -74,6 +74,7 @@ elif a[:1]==['shell']:
   print('motion_core_both_passes=0 physical6_both_passes=0' if mode=='FAIL' else 'motion_core_both_passes=1 physical6_both_passes=1')
   sys.exit(4 if mode=='FAIL' else 0)
  elif q=='am get-current-user':print('0')
+ elif q.startswith('cmd package list packages -U'):print('package:com.google.android.GoogleCamera uid:10187')
  elif q.startswith('pm path --user'):print('package:/data/app/SomePackage/base.apk')
  elif q=='date +%s':print('1797192726')
  elif q.startswith('pidof '):sys.exit(1) # GCam not alive by the time of pidof; rely on crash + events

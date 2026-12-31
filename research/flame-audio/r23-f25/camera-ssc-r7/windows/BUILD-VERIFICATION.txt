@@ -1,0 +1,11 @@
+R7 independent offline gates:
+Exact R5 → R7 vendor: seven changed paths, 666 block records; full replay byte-for-byte.
+3292 paths, 3299 xattr values, unmodified content/block maps and symlinks verified.
+e2fsck -fn five passes, exit 0. SELinux CIL byte identical, audio/remoteproc RC unchanged.
+R6 → R7 actual vendor only gate, libdrm, camera.msmnile changed; listener, private SDSP, libcamera, property contexts identical.
+Kernel configuration and complete Module.symvers byte-identical to previous F25 R2; 97 in-tree + 8 boot modules, 5463 CRC records (427 boot), vermagic verified, exact DTB held.
+RAM v2 kernel gzip/same Image, 8 new ko, 9 unchanged nonmodule CPIO records, identical command line, padding and boot ID independently verified.
+DRM original 133736B R5 ELF: only 250 bytes differ, 212 exported ABI preserved; dual ASLR actual ARM64 trace tests and independent review.
+Camera HAL actual 15 sizes and 45 combinations, actual scale/JPEG negative tests and independent review. GCam 1024x768 evidence is from private authorized APK inspection.
+R6 real 37 sensors and 6 types were producing actual events; R7 removes pre-HAL sample probe only, preserves discovery.
+No R7 actual cold boot, preview, image or sensor event result yet. CHRE/Oslo research not integrated.

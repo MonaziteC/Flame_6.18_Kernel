@@ -1,0 +1,19 @@
+{
+  "release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7",
+  "ram_sha256": "4bdd74448adb1ab9a36cabdadeaf0f81efa1ce8c84d71b1c598c11f25cdeb5c8",
+  "loader_sha256": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc",
+  "kernel_sha256": "60f65aa10e45708df42a5a6d8af2826f00bdae1a906e6b551e4232a86a52f4f2",
+  "dtb_sha256": "7aa5cee0b12b462ae85f3a7405096b428fc087c96f7650fabfe949a99c93f05d",
+  "boot_id": "8585a8c82f5db9c13799da487e0d75b6b27b4d80",
+  "section_offsets": [
+    4096,
+    21188608,
+    24014848,
+    24014848,
+    24014848
+  ],
+  "unchanged_nonmodule_cpio_records": 9,
+  "matched_updated_modules": 8,
+  "original_cmdline": true,
+  "padding_and_id_verified": true
+}

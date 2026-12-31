@@ -30,7 +30,7 @@ def check(mode):
    assert result.returncode==1 and not any(q in ('root','unroot') or q.startswith('push') for q in calls)
   else:
    assert result.returncode==0,(mode,s[-2500:],result.stderr)
-   assert all(x in s for x in ['GCAM_SENTINEL_1','GCAM_SENTINEL_2','LastFrame.END','RootCause.HERE','No underlying SoundTriggerModule available','IndexOutOfBoundsException: elmyra','FlameDRM class index: original_errno=13 class_errno=0','android.scaler.availableStreamConfigurations','ftm5 20000','window_status window=2 complete=1 elapsed_ms=5000'])
+   assert all(x in s for x in ['GCAM_SENTINEL_1','GCAM_SENTINEL_2','LastFrame.END','RootCause.HERE','No underlying SoundTriggerModule available','IndexOutOfBoundsException: elmyra','FlameDRM class index: original_errno=13 class_errno=0','android.scaler.availableStreamConfigurations','ftm5 20000','GCam package UID=10187 appId=10187 regular_app_range=True','window_status window=2 complete=1 elapsed_ms=5000'])
    assert 'gcam_pids=7001,7002' in s
    assert sum(q.startswith('am start -W') for q in calls)==2 and 'cmd media.camera watch stop' in calls
    assert any(q.startswith('rm -f /data/local/tmp/flame-r7-motion-') for q in calls)

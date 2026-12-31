@@ -1,0 +1,845 @@
+{
+  "release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7",
+  "modules": [
+    {
+      "kind": "in_tree",
+      "module": "arch/arm64/geniezone/gzvm.ko",
+      "sha256": "8e6dd15ce26b1b0aa28c221d3aaddd23a78b29847266f246f9aa92c4d59416c8",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 108
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/android/tests/binder_alloc_kunit.ko",
+      "sha256": "2f13fd2724ad7c29d446bcd02a9c93b7d93b6e2fdcd055c2d6e857867fadab18",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 30
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/base/regmap/regmap-kunit.ko",
+      "sha256": "065d45e0cc92a2251be0554dd150c38a40b9c16d0e07b2bcfce8decc693ed7ee",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 41
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/base/regmap/regmap-ram.ko",
+      "sha256": "fb77f3f57750daea1aa56cf5d811870be5a3725112a2222eaccce0de78412576",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 6
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/base/regmap/regmap-raw-ram.ko",
+      "sha256": "35b08d892758d9d15af2bfc3fce586d57af7bc5670699e8cf72417839025efeb",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 7
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/block/virtio_blk.ko",
+      "sha256": "fb7b908d0f66a0e71527fe2be6ac35f4744888c0e6cc76c5664e2928418773ff",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 85
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/bluetooth/btsdio.ko",
+      "sha256": "09f06342633fe2a51619af9d7a5173cd5d0e57a555413ad2fd6a885e28f96b76",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 34
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/char/hw_random/cctrng.ko",
+      "sha256": "d02087c56d9627b4a30720b6b235a082e756892f7a1ec2ecf1b15b7a3a50851e",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 41
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/char/virtio_console.ko",
+      "sha256": "609a28609f31a846f667d0fb2bc433ed6da7638a9017c3767dbcaab18ec1a2ad",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 100
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/clk/clk-gate_test.ko",
+      "sha256": "64d612ba0561b622dfd0420ab9992d0bf4f4fc00d03f3a5de4b576abbe8ae7c1",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 28
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/clk/clk-test.ko",
+      "sha256": "e23af6a93c8d0b4fb1d5126193a1847a4a36fb1db358036c488053959a6aa806",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 51
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/clk/clk_kunit_helpers.ko",
+      "sha256": "dcd3d16c24fad06d87e5337e05ce7d6dfec1d9bae24638ebc9f615992364bec1",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 15
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/gnss/gnss.ko",
+      "sha256": "d87f1af9973627f38aa20dbdc7404f5db4b66feb217411bb2c062a1fd7ac7b0c",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 52
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/hid/hid-uclogic-test.ko",
+      "sha256": "41e68ad1abaa6be92d20de4255fff21855fbf712ad26c6f75d4830c7ed15b947",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 11
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/hwtracing/coresight/coresight-etm4x.ko",
+      "sha256": "afdcbf81c4620db0d292fe2834e6d9aa13ca0a66f9f100230591846a8fb6c19d",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 79
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/hwtracing/coresight/coresight-funnel.ko",
+      "sha256": "a2072d7fc29a3bb4204965680c913618ca1627f85757e3fbbb9f584427771033",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 42
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/hwtracing/coresight/coresight-replicator.ko",
+      "sha256": "c086877bc223f88e3073648e047e646778105293c7f81720f21afd2fc997bf34",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 41
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/hwtracing/coresight/coresight-trbe.ko",
+      "sha256": "c235b11c98eb068fd0fbab5c5095113786dd5bde073effe995ff35bc085fd095",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 47
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/hwtracing/coresight/coresight.ko",
+      "sha256": "9ae88ca27edbec2cd37af5c435dff70d03211b5eee7a6f9b5b9d31b8c0910ca8",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 125
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/iio/test/iio-test-format.ko",
+      "sha256": "50dd9457e4d790a214886a9d334603681dae971fa2eec51770bb7e25b363b220",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 12
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/input/tests/input_test.ko",
+      "sha256": "f60060f1dd02627aa9b12cc94a688ea2aac2da16b677fad05eab8261d0cbbf79",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 25
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/misc/open-dice.ko",
+      "sha256": "1b5dd6331083bef94c1d2f7c723ed49c204dc234cb721e848d986975e55ea748",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 20
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/misc/vcpu_stall_detector.ko",
+      "sha256": "a137eb48dd1d69bc81f6595c23217f920904d161017c186c280514b835efd507",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 27
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/can/dev/can-dev.ko",
+      "sha256": "bce5c1f072366edf345291e51849f3341f8e74723ba398458853705a11562c5c",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 65
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/can/slcan/slcan.ko",
+      "sha256": "0b823ffc411ef792453c3591e7b2c96d16040370c0dfa06351ebeb0505ffd9f4",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 55
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/can/vcan.ko",
+      "sha256": "301d1fc7b17fb42915efcc17d6f57a6b4c56573db65767c1b9d50810ad2e4a9a",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 16
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/macsec.ko",
+      "sha256": "0e65deb03b8cf043b7fe508367d3e1f7bf9bb8825d334c2360068b849dd8a630",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 110
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/mii.ko",
+      "sha256": "40c8a862ab3ddfd884b9022ee2f67927b8ce1eee97a5181b0539a6d2e70d37b0",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 8
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/ppp/bsd_comp.ko",
+      "sha256": "8eca7aa123284b57cd083eed2038be30150917f2ebe58a19682d73089f7bfd4e",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 10
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/ppp/ppp_deflate.ko",
+      "sha256": "c22dc6d973722c448552558ff235a24172ec0494415a315f0f2b2180f74de7b3",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 22
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/ppp/ppp_generic.ko",
+      "sha256": "e056f33ba1a820c88e364d8be3eb911ad8ca53e39673d60b7765db6ffd2bf0e0",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 110
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/ppp/ppp_mppe.ko",
+      "sha256": "06b3ebe64124d27afce67211eda589d6690ed932448f126c4bdc3d2d5d5b1764",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 17
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/ppp/pppox.ko",
+      "sha256": "b4a92f69db7286d22c379e010e1e663acc098aa03d2df681ccc34907a6dd757c",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 11
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/ppp/pptp.ko",
+      "sha256": "99a3a8aa6c094cb47bb410f8008c162aa268611bff7207c421d825d244baad89",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 59
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/slip/slhc.ko",
+      "sha256": "08320584750c0f32af02af6d708361fa54f3a3c24d3451248f6b1128d3b1b7a7",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 13
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/usb/aqc111.ko",
+      "sha256": "e8db48e74af3f25230ca1a286a0b32645ef2ce95ccf469621b67105e641d10f5",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 54
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/usb/asix.ko",
+      "sha256": "60cc61ca39f5db9e95f2852d760dc93ad64e76bddea0d58caa16c6413f4ade6e",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 101
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/usb/ax88179_178a.ko",
+      "sha256": "49822e6521612fb06b0fe1b53bd4eef1b28bc84f3364ea94c295e36d637dc611",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 59
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/usb/cdc_eem.ko",
+      "sha256": "292ea443a886a01eb90e28f6590754964bf7c73835af50bdb914b105f3ffad61",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 24
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/usb/cdc_ether.ko",
+      "sha256": "f7cb2a5930143963db6811fce0de6df12aafaca73e85e5e2561ff70734e0ecf0",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 31
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/usb/cdc_ncm.ko",
+      "sha256": "68e8341628ff3c31a6965a62f9c05bbdedd9af6a65f18d1e9da68f4e781cfd32",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 73
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/usb/r8152.ko",
+      "sha256": "caa850b7bcbe82472eeae2612d2d5a209558be3ed2ca8e12b59b7684dd221037",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 132
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/usb/r8153_ecm.ko",
+      "sha256": "9c65c27e955b17901fe8f3c3cdd213e857f53422937c4adc10c7656ea895349a",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 16
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/usb/rtl8150.ko",
+      "sha256": "8dbc51cff1c7657dae0cb3a785326232b6fd729d6e6e0a986353163230001e5f",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 56
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/usb/usbnet.ko",
+      "sha256": "ab098b3b2eb0087c3eff15197df76ec4ae21e38c23cbad1fcede86b0c363948b",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 95
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/net/wwan/wwan.ko",
+      "sha256": "e1394fa6bbffb43038f06138c862a8046f6219dd04bdedde66acbdf5c5cdd77c",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 79
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/of/of_kunit_helpers.ko",
+      "sha256": "bddea360182c651c3c85842422adf5efd8dd1d7137d578dd66b5106375277041",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 6
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/perf/dwc_pcie_pmu.ko",
+      "sha256": "45ac650ad8125fa37bdd45ca9a026dee8fcbb1e3ffda66e44db59e598d8d7ee7",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 44
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/pps/pps_core.ko",
+      "sha256": "0b398abe0b6afb7eb2de6715715014f286d3567e42749e16fb6ac4bddd38b0f3",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 46
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/ptp/ptp.ko",
+      "sha256": "dfebe2139de40141c1ec3961b2b3ad41fa62ca1be40cbbaca5b031b32b8c469b",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 94
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/rtc/test_rtc_lib.ko",
+      "sha256": "275285441f67c7e24daf78faefda9ee5278352d34c46292d63ef1ababd83deea",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 8
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/thunderbolt/thunderbolt.ko",
+      "sha256": "7d9fb8563aee9f861ce61b7d6d6937f1fa5b2bd2ebcee0437c287b6006d83f07",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 206
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/usb/class/cdc-acm.ko",
+      "sha256": "8772d0a7d049d83a0da5307d59e5fa892f966662c7fc8a28ebe22924ea57ef7c",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 96
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/usb/mon/usbmon.ko",
+      "sha256": "d3467763d56421c3d4bd29c76d70b9bf23d7950a53c12835921e113209a513b0",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 65
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/usb/serial/ftdi_sio.ko",
+      "sha256": "72a55ad9d2b223b3843bd3585fe9765fa3689d105bfcc9935ea565018ed0d73c",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 49
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/usb/serial/usbserial.ko",
+      "sha256": "6f0074fd6eae64dd30250914091aeaecd06f0ec1c70d82773fd7bd6698744fd0",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 105
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/virtio/virtio_balloon.ko",
+      "sha256": "9bd0283b280b76ac9f4a4bd115056a7c1b602d3ba5c2881edfc7a021170b00bd",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 80
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/virtio/virtio_pci.ko",
+      "sha256": "3e7a49a95c8e410b10ac62a559dbc50ba7dfa7efe7823290748f8fdb87b143b7",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 115
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/virtio/virtio_pci_legacy_dev.ko",
+      "sha256": "49ca3eab38a5f064e566f23158097a7d5a286500514f304d76881225b5bee210",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 16
+    },
+    {
+      "kind": "in_tree",
+      "module": "drivers/virtio/virtio_pci_modern_dev.ko",
+      "sha256": "4cf37c18e4d1e6eeabf5791dae324999ce239ae5313427d39bc95d4a014e4246",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 25
+    },
+    {
+      "kind": "in_tree",
+      "module": "fs/ext4/ext4-inode-test.ko",
+      "sha256": "aff34b0722137268a01c89493605e748181684da2aa8c43b5bcdfd4de9279cb7",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 6
+    },
+    {
+      "kind": "in_tree",
+      "module": "fs/fat/fat_test.ko",
+      "sha256": "021b41581d29de59af534e0f921d75919e9df6951afe10815e57e51e6f860d15",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 8
+    },
+    {
+      "kind": "in_tree",
+      "module": "fs/netfs/netfs.ko",
+      "sha256": "2d408b7ee9314e65b7b3edd515772c73af02277501694f49c9bb00ff8ac54b85",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 143
+    },
+    {
+      "kind": "in_tree",
+      "module": "kernel/kheaders.ko",
+      "sha256": "ad48d89708f044fcbd6e9fc4aec8b8fe653f98bf15bbe6dd38fd0cab36a27866",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 5
+    },
+    {
+      "kind": "in_tree",
+      "module": "kernel/time/time_test.ko",
+      "sha256": "4949045e5f83eed3ee5ac9bdd7c3ab975b42135acb19ddd56510559612532c28",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 7
+    },
+    {
+      "kind": "in_tree",
+      "module": "lib/crc/crc-ccitt.ko",
+      "sha256": "752704478e5f0eaedfca48d650dad7361553e26d7557fc3aef277314b773c497",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 1
+    },
+    {
+      "kind": "in_tree",
+      "module": "lib/kunit/kunit-example-test.ko",
+      "sha256": "5fc1379d4a596a5ab6bcade4548ee4ae7dffd57827b787c6fc9849a1d7c887be",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 29
+    },
+    {
+      "kind": "in_tree",
+      "module": "lib/kunit/kunit-test.ko",
+      "sha256": "862ed08ff5fe6cf6783eee6ea8e1c43f33efe7edde3e8cb2e5f9796a5386a9c7",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 43
+    },
+    {
+      "kind": "in_tree",
+      "module": "lib/kunit/kunit.ko",
+      "sha256": "9e080dc22b00cf5ab5f46018c8f1ae6ab6ad2ca08fb5898fe358c0167adc756d",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 93
+    },
+    {
+      "kind": "in_tree",
+      "module": "lib/kunit/platform-test.ko",
+      "sha256": "0dcd24e5e2e68cf82176a9201009aa93f9792235a7b0d8940546516a7086fdd8",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 23
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/6lowpan/6lowpan.ko",
+      "sha256": "b3d31a2abfb7d1cd78bf94817b859ffb4bf883972304f7222d27bc1af0651637",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 30
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/6lowpan/nhc_dest.ko",
+      "sha256": "e441ca8cbec87d9c9c58aa1c06afca570be581c454d9c96a1d0ea3e1aa470346",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/6lowpan/nhc_fragment.ko",
+      "sha256": "6baa6bd33d63b01dfd1f8f328e80422e3d67ca82337bcc9bdd2d8ab9d169970e",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/6lowpan/nhc_hop.ko",
+      "sha256": "41e697529ad64747bd709b983ca78a3f5b2a50ff79bc764c6309211df5a3d35b",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/6lowpan/nhc_ipv6.ko",
+      "sha256": "a00d5763b2193de09876518aba82dd7c80e4a5a15835af8edd5f72f48652f264",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/6lowpan/nhc_mobility.ko",
+      "sha256": "b23dc0ee13b88656a3d9576abd01e32e45e0af6c18337b20f67f41393ef6fe5e",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/6lowpan/nhc_routing.ko",
+      "sha256": "849e431b4daccb6b84a160efb6c788ea6c265acb0c0f00165b11662120ba339c",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 3
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/6lowpan/nhc_udp.ko",
+      "sha256": "35c0fc6d6ba80fd5673f4c15c3992c8191e672f831cd23671a9f5a77562af8c0",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 7
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/8021q/8021q.ko",
+      "sha256": "3973cc952dd2b5cad0be14a1893570574f4e6e9b72daee5ff8240a3b76beb94f",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 101
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/9p/9pnet.ko",
+      "sha256": "2c03bba6b4cb276392ee5cb751854787d4f569bf1ee3b0479ba4486e9cbdec76",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 86
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/9p/9pnet_fd.ko",
+      "sha256": "810ef0bb6c1afd78e57414c96632d191ba3413e08902c3754f1b8b854e7cffea",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 47
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/can/can-bcm.ko",
+      "sha256": "35308eb7b968da92e68494f9f28604082f9d2f801373477872565b43f4b7e32f",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 83
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/can/can-gw.ko",
+      "sha256": "736b315112bcdea822c05f92977a02fe43f6fa92e1bdecd125089e7410cab323",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 44
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/can/can-raw.ko",
+      "sha256": "e63e6c676e658adfcebb3e92a10c5a065f8f7bd93f8d60f764ed4372fbbc3d2e",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 62
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/can/can.ko",
+      "sha256": "5623a3ba4011f3d5d230e3ab800956fa27688e5e1305fc560d73231369b0bfee",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 61
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/core/dev_addr_lists_test.ko",
+      "sha256": "81c907f9d687c33e45d381ff447d75e74b0ed364efc4b3280a2c4f74d68a1a3f",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 22
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/ieee802154/6lowpan/ieee802154_6lowpan.ko",
+      "sha256": "6d179b4278876fa890b57c4043becc244fbeeab5d73ce414e918bb4add0f6048",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 69
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/ieee802154/ieee802154.ko",
+      "sha256": "b2d710b16c2a30a8877311a10ad550798c2458d56968ca470eabdc7540181450",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 97
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/ieee802154/ieee802154_socket.ko",
+      "sha256": "ce75b2910a91d8e87190611a8e59c333cfa9b39e4067f55311d695d93e3a8227",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 76
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/l2tp/l2tp_core.ko",
+      "sha256": "9c8ba3b505d1e558589d5a294b15801bb736fe06ef692ae0f026f3b4efae5e55",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 85
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/l2tp/l2tp_ppp.ko",
+      "sha256": "f36ff3d66274b559ab7591532314fbafa7b90488082e0f661e5aa75beaef0c78",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 80
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/mac802154/mac802154.ko",
+      "sha256": "dd16a7228ea5169117d94824202f418a93b3ff35b49ee86ed2c6c3151871a5ac",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 144
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/tipc/tipc.ko",
+      "sha256": "6fee4d7615169b7213e2533710998e80b99d1ce959b178d024f3bc52fa66a24e",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 247
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/tipc/tipc_diag.ko",
+      "sha256": "7f470c842a0b1b33994a2fd23449618b09600a56561d5e2d43c18d5c047cba34",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 12
+    },
+    {
+      "kind": "in_tree",
+      "module": "net/vmw_vsock/vmw_vsock_virtio_transport.ko",
+      "sha256": "0641b6656fdea029499bfdb9de44e69452c32ed6d219db0aed909258b2020f12",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 80
+    },
+    {
+      "kind": "in_tree",
+      "module": "sound/soc/soc-topology-test.ko",
+      "sha256": "feebc70946dc3aeba5550520ae58e84bf0397ac045df1cbbca236c7222db2345",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 19
+    },
+    {
+      "kind": "in_tree",
+      "module": "sound/soc/soc-utils-test.ko",
+      "sha256": "eaf8e29b8f272ec60780e9e445c016d1e1737256221e57405599490e8bf5b8ee",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 10
+    },
+    {
+      "kind": "ram_boot",
+      "module": "boot_watch.ko",
+      "sha256": "e6a742caa6e139c599148be400cfb1d59d59724c562f1dba63ca135e35b5c206",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 34
+    },
+    {
+      "kind": "ram_boot",
+      "module": "flamelog.ko",
+      "sha256": "f4e5832068cbd38f828ba3d252507fe6e7abb18812a0e9f3744271829950f878",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 57
+    },
+    {
+      "kind": "ram_boot",
+      "module": "fts/ftm5.ko",
+      "sha256": "5d54d8fa3e3a6f55da06985a0e24909f16aff17e6374ede71e90d24588fa7805",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 116
+    },
+    {
+      "kind": "ram_boot",
+      "module": "i2c-qcom-geni.ko",
+      "sha256": "bc5653493ce96de0b5dc2af8a05b5b52b70494f247f25efa5a0cbc2d04654bfa",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 73
+    },
+    {
+      "kind": "ram_boot",
+      "module": "max1720x_battery.ko",
+      "sha256": "73901c51f7523bb65552dbff65aa48e0ef6eaa36403ecb54b1e2599984a1cde8",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 28
+    },
+    {
+      "kind": "ram_boot",
+      "module": "pm8941-pwrkey.ko",
+      "sha256": "0dfdb2f7732175aaa68c151cc4029d4750859811fd64be1830ffe4a673e2c8c7",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 29
+    },
+    {
+      "kind": "ram_boot",
+      "module": "qcom_tsens.ko",
+      "sha256": "630a35b87cae942e5c04d994837358ad1ea158a43716226bcfdc7d1f3b944f67",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 53
+    },
+    {
+      "kind": "ram_boot",
+      "module": "rtc-pm8xxx.ko",
+      "sha256": "99986099bdbea878f48e19356e74fa3f9d71910fc8efeaa630e0e05b0c51dc7a",
+      "vermagic": "vermagic=6.18.39-4k-g3dd93d5f1d92-dirty-f25-r7 SMP preempt mod_unload modversions aarch64",
+      "ext_crc": 0,
+      "basic_crc": 37
+    }
+  ]
+}

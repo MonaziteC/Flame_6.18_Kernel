@@ -125,6 +125,9 @@ def run():
         sel=['-s',s]
         if sh('product','getprop ro.product.vendor.device')[1]!='flame' or sh('slot','getprop ro.boot.slot_suffix')[1]!='_b':raise ValueError('Expected Pixel 4 flame, booted on B.')
         if sh('SELinux','getenforce')[1]!='Enforcing':raise ValueError('Expected Enforcing; no test performed.')
+        actual_release=sh('actual kernel release', 'uname -r',3,300)[1]
+        if not actual_release.endswith('-f25-r7'):
+            rec('WARNING: this is not a verified f25-r7 kernel; results are not R7 hardware acceptance.')
         orig=uid()
         if orig not in ('0','2000'):raise ValueError('Unknown adb identity.')
         isroot=orig=='0'
@@ -174,6 +177,13 @@ def run():
         user=sh('Android user','am get-current-user',3,140)[1]
         if not re.fullmatch(r'\d+',user):raise ValueError('Cannot identify current user.')
         if 'package:' not in sh('stock GCam','pm path --user '+user+' '+PKG,3,1600)[1]:raise ValueError('Stock Google Camera absent. No substitute installed.')
+        _,uid_line=sh('GCam installed package UID / appId','cmd package list packages -U --user '+user+' '+PKG,3,2000)
+        matched=re.search(r'(?m)^package:'+re.escape(PKG)+r'\s+uid:(\d+)\b',uid_line)
+        if matched:
+            installed_uid=int(matched[1]);app_id=installed_uid%100000
+            rec('GCam package UID=%d appId=%d regular_app_range=%s'%(installed_uid,app_id,10000<=app_id<=19999))
+        else:rec('GCam package UID unavailable; actual exit-info realUid remains separate evidence.')
+        rec('R7 DRM can intentionally omit FlameDRM diagnostic messages; absence alone is not a graphics regression.')
         sh('GCam version & relevant permission grants',"dumpsys package "+PKG+" | grep -E 'versionName|versionCode|android.permission.(CAMERA|RECORD_AUDIO|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|POST_NOTIFICATIONS)' | head -30",4,4200)
         sh('full CameraService characteristics before launch; includes actual static HAL metadata','dumpsys -t 4 media.camera',6,196608)
         epoch=sh('device epoch; only photos added starting now','date +%s',3,200)[1]

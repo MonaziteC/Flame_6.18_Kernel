@@ -1,0 +1,37 @@
+[
+  {
+    "path": "/bin/flame_sscrpcd",
+    "expected_old": "573ffb7988c7744f1eb9ecd07f00e625c250b6ccc06352fd808ca9a912b7c3d0",
+    "sha256": "992ddad87cf120d8c1d163536950f88537ab9badd89986d6573071805dfac184"
+  },
+  {
+    "path": "/lib64/libflame_chre_sdsp.so",
+    "expected_old": "2dc497bf4268b94e12e5c555c5cd21f8892b535f59c8a13fa58ea3dde69e5e8a",
+    "sha256": "e08dcf7bae7e41f74cda44e74c82e13460092bb4c908b723bebc2bf0dbea89d9"
+  },
+  {
+    "path": "/bin/flame_ssc_gate",
+    "expected_old": "346799ede5456f7dd11162d70223be9170f2e186b3a467fa75fdbb05d7185fbb",
+    "sha256": "7f2d23d2aeb1fb492e4f503d112a9e04af1ddaadf70015090db718f026a38880"
+  },
+  {
+    "path": "/lib64/libdrm.so",
+    "expected_old": "ec7c62f2d631e20e31075468a1a80e2206feba2fe281b14ccf2195dd6c8a6290",
+    "sha256": "cd5d62d01d540ee51181ca6ba951b2b1796ff26bde07478ce43a615494c1e1f8"
+  },
+  {
+    "path": "/lib64/libcamera.so",
+    "expected_old": "8b9c4ab73876a80acac0042ae1151e18b62a45d0a695d385d6605f487efa768f",
+    "sha256": "9fa3e669fd09f37de5b86c233b31037492dbe513a552ee40abf0be3dcad7f7f4"
+  },
+  {
+    "path": "/etc/selinux/vendor_property_contexts",
+    "expected_old": "ce5f460a056550e5e0a45df36540e2c1fc1be963cf9006e0fed556507d44fc34",
+    "sha256": "87258629bc7c4619dd4b4e6f48a9aa376c690e721b7aadf01aa6642e384c9122"
+  },
+  {
+    "path": "/lib64/hw/camera.msmnile.so",
+    "expected_old": "2e6bee2167cb07daaaa15057702a57552f8736d9b8495a46e7d3cb7d34695ed4",
+    "sha256": "86aba4ede3ccce184eb601c09833f0f55f36484dd0a5507b0c9980648d814dca"
+  }
+]

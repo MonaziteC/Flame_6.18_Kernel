@@ -1,0 +1,72 @@
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -46,7 +46,17 @@
+ 	{ 1280, 720 },
+ 	{ 1280, 960 },
+ 	{ 1600, 1200 },
+-	{ 1920, 1080 }
++	{ 1920, 1080 },
++#ifdef FLAME_CAMERA_HAL
++	{ 800, 600 },
++	{ 960, 720 },
++	{ 1024, 768 },
++	{ 1440, 1080 },
++	{ 1920, 1440 },
++	{ 960, 540 },
++	{ 1024, 576 },
++	{ 1600, 900 },
++#endif
+ };
+ 
+ /*
+@@ -811,7 +821,12 @@
+ 
+ int CameraCapabilities::initializeStaticMetadata()
+ {
++
++#ifdef FLAME_CAMERA_HAL
++	staticMetadata_ = std::make_unique<CameraMetadata>(64, 4096);
++#else
+ 	staticMetadata_ = std::make_unique<CameraMetadata>(64, 1024);
++#endif
+ 	if (!staticMetadata_->isValid()) {
+ 		LOG(HAL, Error) << "Failed to allocate static metadata";
+ 		staticMetadata_.reset();
+@@ -1483,9 +1498,14 @@
+ #else
+ 	int32_t minFps = std::ceil(1e9 / maxFrameDuration_);
+ #endif
++#ifdef FLAME_CAMERA_HAL
++	/* R5 already reports one real fixed pair; don't duplicate it. */
++	int32_t availableAeFpsTarget[] = { minFps, maxYUVFps };
++#else
+ 	int32_t availableAeFpsTarget[] = {
+ 		minFps, maxYUVFps, maxYUVFps, maxYUVFps,
+ 	};
++#endif
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
+ 				  availableAeFpsTarget);
+ 
+@@ -1743,6 +1763,14 @@
+ 	 * stays the same as the preview template.
+ 	 */
+ 	camera_metadata_ro_entry_t entry;
++#ifdef FLAME_CAMERA_HAL
++	/* Only the one measured fixed-rate pair is published on Flame. */
++	if (!staticMetadata_->getEntry(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, &entry) ||
++	    entry.type != TYPE_INT32 || entry.count != 2 ||
++	    entry.data.i32[0] <= 0 || entry.data.i32[0] != entry.data.i32[1] ||
++	    !previewTemplate->updateEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, entry.data.i32, 2))
++		return nullptr;
++#else
+ 	staticMetadata_->getEntry(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
+ 				  &entry);
+ 
+@@ -1752,6 +1780,7 @@
+ 	 */
+ 	previewTemplate->updateEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
+ 				     entry.data.i32 + 2, 2);
++#endif
+ 
+ 	return previewTemplate;
+ }
