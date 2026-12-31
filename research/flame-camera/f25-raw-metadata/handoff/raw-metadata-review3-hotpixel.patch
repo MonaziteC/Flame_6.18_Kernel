@@ -1,0 +1,153 @@
+--- a/src/android/flame_raw_profile.h
++++ b/src/android/flame_raw_profile.h
+@@ -40,6 +40,10 @@
+     std::array<std::vector<float>, 2> shading;
+     // Measured R and B gains for both calibration illuminants.
+     std::array<std::array<double, 2>, 2> gains;
++    // Verified persistent-defect list in full active RAW buffer coordinates.
++    // An empty list is allowed only after actual same-device measurements.
++    bool hotPixelMapMeasured;
++    std::vector<int32_t> hotPixels;
+ };
+ 
+ inline bool validMatrix(const Matrix &m)
+@@ -69,6 +73,16 @@
+             !std::all_of(p.noise[i].begin(), p.noise[i].end(), [](double v){return std::isfinite(v);}) ||
+             p.noise[i][0] <= 0 || p.noise[i][2] < 0 || p.noise[i][3] <= 0)
+             return false;
++    }
++    if(!p.hotPixelMapMeasured || p.hotPixels.size()%2 || p.hotPixels.size()>8192)
++        return false;
++    int64_t previous=-1;
++    for(size_t i=0;i<p.hotPixels.size();i+=2) {
++        int32_t x=p.hotPixels[i],y=p.hotPixels[i+1];
++        if(x<0||x>=4032||y<0||y>=3024) return false;
++        int64_t id=int64_t(y)*4032+x;
++        if(id<=previous) return false;
++        previous=id;
+     }
+     bool nonUnity = false;
+     for (size_t i = 0; i < 2; ++i) {
+--- a/src/android/flame_raw_metadata.h
++++ b/src/android/flame_raw_metadata.h
+@@ -4,6 +4,7 @@
+ #include "camera_metadata.h"
+ #include <libcamera/control_ids.h>
+ #include <libcamera/controls.h>
++#include <libcamera/property_ids.h>
+ 
+ namespace flame::raw {
+ inline bool verifiedFlag(const libcamera::ControlList &values,const char *name)
+@@ -56,7 +57,8 @@
+ }
+ 
+ inline bool addResult(CameraMetadata &out, const CameraMetadata &settings,
+-                      const libcamera::ControlList &md, uint8_t cfa,
++                      const libcamera::ControlList &md, const libcamera::ControlList &props,
++                      uint8_t cfa,
+                       const std::array<int32_t,2>& isoRange)
+ {
+     using namespace libcamera;
+@@ -107,6 +109,27 @@
+         if(!map || !out.addEntry(ANDROID_STATISTICS_LENS_SHADING_MAP,*map))
+             return false;
+     } else if (mode!=ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF) return false;
+-    return out.setEntry(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,mode);
++    if(!out.setEntry(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,mode)) return false;
++    mode=ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF;
++    if (settings.getEntry(ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE,&entry)) {
++        if(entry.type!=TYPE_BYTE || entry.count!=1) return false;
++        mode=entry.data.u8[0];
++    }
++    if(mode==ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_ON) {
++        if(!kProfile.hotPixelMapMeasured) return false;
++        auto areas=props.get(properties::PixelArrayActiveAreas);
++        if(!areas || areas->size()!=1 || (*areas)[0].size()!=Size(4032,3024)) return false;
++        const auto &area=(*areas)[0];
++        std::vector<int32_t> pixels=kProfile.hotPixels;
++        for(size_t i=0;i<pixels.size();i+=2) {
++            pixels[i]+=area.x;
++            pixels[i+1]+=area.y;
++        }
++        int32_t unused=0;
++        if(!out.addEntry(ANDROID_STATISTICS_HOT_PIXEL_MAP,
++                        pixels.empty()?&unused:pixels.data(),pixels.size()))
++            return false;
++    } else if(mode!=ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF) return false;
++    return out.setEntry(ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE,mode);
+ }
+ } // namespace flame::raw
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -617,7 +617,9 @@
+ 	const std::array<uint8_t,2> shadingModes{ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF,
+ 						 ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON};
+ 	const uint8_t hotPixelMode=ANDROID_HOT_PIXEL_MODE_OFF;
+-	const uint8_t hotPixelMapMode=ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF;
++	const std::array<uint8_t,2> hotPixelMapModes{
++		ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF,
++		ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_ON};
+ 	// Record keys only after the real corresponding data are present.
+ 	auto add=[&](uint32_t tag,const auto &value){
+ 		bool ok;
+@@ -649,12 +651,13 @@
+ 	   !add(ANDROID_LENS_INFO_SHADING_MAP_SIZE,mapSize) ||
+ 	   !add(ANDROID_STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES,shadingModes) ||
+ 	   !add(ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES,hotPixelMode) ||
+-	   !add(ANDROID_STATISTICS_INFO_AVAILABLE_HOT_PIXEL_MAP_MODES,hotPixelMapMode))
++	   !add(ANDROID_STATISTICS_INFO_AVAILABLE_HOT_PIXEL_MAP_MODES,hotPixelMapModes))
+ 		return false;
+ 	for (int32_t key : {ANDROID_SENSOR_SENSITIVITY,ANDROID_SENSOR_NEUTRAL_COLOR_POINT,
+ 			     ANDROID_SENSOR_NOISE_PROFILE,ANDROID_SENSOR_GREEN_SPLIT,ANDROID_SENSOR_DYNAMIC_BLACK_LEVEL,
+ 			     ANDROID_SENSOR_DYNAMIC_WHITE_LEVEL,ANDROID_STATISTICS_LENS_SHADING_MAP,
+-			     ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,ANDROID_HOT_PIXEL_MODE})
++			     ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,ANDROID_HOT_PIXEL_MODE,
++			     ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE,ANDROID_STATISTICS_HOT_PIXEL_MAP})
+ 		availableResultKeys_.insert(key);
+ 	availableRequestKeys_.insert(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE);
+ 	availableRequestKeys_.insert(ANDROID_HOT_PIXEL_MODE);
+@@ -1945,7 +1948,11 @@
+ 	std::unique_ptr<CameraMetadata> stillTemplate = requestTemplatePreview();
+ 	if (!stillTemplate)
+ 		return nullptr;
+-
++#ifdef FLAME_CAMERA_HAL
++	if(rawStreamAvailable_ && !stillTemplate->setEntry(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,
++			     uint8_t(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON)))
++		return nullptr;
++#endif
+ 	return stillTemplate;
+ }
+ 
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -929,7 +929,9 @@
+ 		    (check.type!=TYPE_BYTE || check.count!=1 || check.data.u8[0]!=ANDROID_HOT_PIXEL_MODE_OFF))
+ 			return -EINVAL;
+ 		if (settings.getEntry(ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE,&check) &&
+-		    (check.type!=TYPE_BYTE || check.count!=1 || check.data.u8[0]!=ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF))
++		    (check.type!=TYPE_BYTE || check.count!=1 ||
++		     (check.data.u8[0]!=ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF &&
++		      check.data.u8[0]!=ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_ON)))
+ 			return -EINVAL;
+ 	}
+ 	if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &check) &&
+@@ -1746,7 +1748,8 @@
+ 		const auto &profile=flame::raw::kProfile;
+ 		if(!flame::raw::ready(profile)) return nullptr;
+ 		resultEntries=128;
+-		resultBytes=4096+4u*profile.width*profile.height*sizeof(float);
++		resultBytes=4096+4u*profile.width*profile.height*sizeof(float)+
++			profile.hotPixels.size()*sizeof(int32_t);
+ 	}
+ #endif
+ 	std::unique_ptr<CameraMetadata> resultMetadata=
+@@ -1926,7 +1929,7 @@
+ 		auto duration=flame::raw::frameDurationNs(metadata,camera_->controls());
+ 		if(!duration || !resultMetadata->setEntry(ANDROID_SENSOR_FRAME_DURATION,*duration))
+ 			return nullptr;
+-		if (!flame::raw::addResult(*resultMetadata,settings,metadata,
++		if (!flame::raw::addResult(*resultMetadata,settings,metadata,camera_->properties(),
+ 					     capabilities_.flameRawCfa(),
+ 					     capabilities_.flameRawIsoRange())) {
+ 			LOG(HAL,Error) << "Missing or invalid same-frame RAW sensor metadata";

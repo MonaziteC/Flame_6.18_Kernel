@@ -1,0 +1,90 @@
+--- a/src/android/flame_raw_metadata.h
++++ b/src/android/flame_raw_metadata.h
+@@ -6,6 +6,47 @@
+ #include <libcamera/controls.h>
+ 
+ namespace flame::raw {
++inline bool verifiedFlag(const libcamera::ControlList &values,const char *name)
++{
++    using namespace libcamera;
++    if(!values.idMap()) return false;
++    for(const auto &[id,desc] : *values.idMap()) {
++        if(desc->name()!=name || !values.contains(id)) continue;
++        const auto &v=values.get(id);
++        return v.type()==ControlTypeBool && !v.isArray() &&
++            v.numElements()==1 && v.get<bool>();
++    }
++    return false;
++}
++
++inline std::optional<int64_t> frameDurationNs(const libcamera::ControlList &metadata,
++                                             const libcamera::ControlInfoMap &controlsInfo)
++{
++    using namespace libcamera;
++    const auto exposure=metadata.get(controls::ExposureTime);
++    if(!exposure || *exposure<=0) return {};
++    const auto it=controlsInfo.find(&controls::FrameDurationLimits);
++    if(it==controlsInfo.end()) return {};
++    const auto &lo=it->second.min(), &hi=it->second.max();
++    if(lo.type()!=ControlTypeInteger64 || hi.type()!=ControlTypeInteger64 ||
++       lo.isArray() || hi.isArray()) return {};
++    const int64_t minimum=lo.get<int64_t>(),maximum=hi.get<int64_t>();
++    if(minimum<=0 || maximum<minimum ||
++       maximum>std::numeric_limits<int64_t>::max()/1000) return {};
++    const auto duration=metadata.get(controls::FrameDuration);
++    int64_t us;
++    if(duration) us=*duration;
++    else {
++        // A fixed programmed frame-duration model is usable only if both
++        // the actual physical timing and the per-request applied controls
++        // were verified. No variable-range minimum substitution.
++        if(minimum!=maximum) return {};
++        us=minimum;
++    }
++    if(us<minimum || us>maximum || us<*exposure) return {};
++    return us*1000;
++}
++
+ template<size_t N>
+ std::array<camera_metadata_rational_t,N> androidRational(const std::array<Rational,N> &in)
+ {
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -1420,17 +1420,21 @@
+ 	 * \todo The shutter event notification should be sent to the framework
+ 	 * as soon as possible, earlier than request completion time.
+ 	 */
+-	uint64_t sensorTimestamp = static_cast<uint64_t>(request->metadata()
+-								 .get(controls::SensorTimestamp)
+-								 .value_or(0));
+-#ifdef FLAME_CAMERA_HAL
+-	if (!sensorTimestamp) {
++	const int64_t signedSensorTimestamp=request->metadata()
++		.get(controls::SensorTimestamp).value_or(0);
++#ifdef FLAME_CAMERA_HAL
++	if (signedSensorTimestamp<=0 ||
++	    (capabilities_.flameRawReady() &&
++	     (!flame::raw::verifiedFlag(camera_->properties(),"FlameTimestampIsStartOfExposure") ||
++	      !flame::raw::verifiedFlag(request->metadata(),"FlameCaptureControlsAreApplied") ||
++	      !flame::raw::frameDurationNs(request->metadata(),camera_->controls())))) {
+ 		abortRequest(descriptor);
+ 		completeDescriptor(descriptor);
+ 		return;
+ 	}
+ #endif
+-	notifyShutter(descriptor->frameNumber_, sensorTimestamp);
++	const uint64_t sensorTimestamp=static_cast<uint64_t>(signedSensorTimestamp);
++	notifyShutter(descriptor->frameNumber_,sensorTimestamp);
+ 
+ 	LOG(HAL, Debug) << "Request " << request->cookie() << " completed with "
+ 			<< descriptor->request_->buffers().size() << " streams";
+@@ -1919,6 +1923,9 @@
+ 
+ #ifdef FLAME_CAMERA_HAL
+ 	if (capabilities_.flameRawReady()) {
++		auto duration=flame::raw::frameDurationNs(metadata,camera_->controls());
++		if(!duration || !resultMetadata->setEntry(ANDROID_SENSOR_FRAME_DURATION,*duration))
++			return nullptr;
+ 		if (!flame::raw::addResult(*resultMetadata,settings,metadata,
+ 					     capabilities_.flameRawCfa(),
+ 					     capabilities_.flameRawIsoRange())) {

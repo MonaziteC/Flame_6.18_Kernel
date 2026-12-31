@@ -1,0 +1,601 @@
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -6,6 +6,9 @@
+  */
+ 
+ #include "camera_capabilities.h"
++#ifdef FLAME_CAMERA_HAL
++#include "flame_raw_metadata.h"
++#endif
+ 
+ #include <algorithm>
+ #include <array>
+@@ -492,6 +495,174 @@
+  * stream configurations to be reported to the Android camera framework through
+  * the camera static metadata.
+  */
++#ifdef FLAME_CAMERA_HAL
++bool CameraCapabilities::initializeFlameRawStream()
++{
++	// No RAW_SENSOR advertisement until distinct RAW transport and
++	// authentic module calibration have been validated on target hardware.
++	const auto &profile = flame::raw::kProfile;
++	if (!flame::raw::ready(profile))
++		return false;
++
++	const auto &props = camera_->properties();
++	const auto model = props.get(properties::Model);
++	const auto array = props.get(properties::PixelArraySize);
++	const auto areas = props.get(properties::PixelArrayActiveAreas);
++	if (!model || model->find("imx363") == std::string::npos ||
++	    !array || !areas || areas->size()!=1)
++		return false;
++	const auto &area=(*areas)[0];
++	// R7 hardware reports active-only coordinates. If the improved sensor
++	// driver exposes the native pixel array, honor its native crop instead.
++	if (!((*array==Size(4032,3024) && area==Rectangle(0,0,4032,3024)) ||
++	      (*array==Size(4048,3168) && area==Rectangle(8,24,4032,3024))))
++		return false;
++
++	auto config = camera_->generateConfiguration({ StreamRole::Viewfinder,
++						      StreamRole::Raw });
++	if (!config || config->size()!=2)
++		return false;
++	auto &preview = config->at(0);
++	auto &raw = config->at(1);
++	preview.size = flameSourceSize_;
++	preview.pixelFormat = formats::NV12;
++	preview.colorSpace = ColorSpace::Sycc;
++	const Size rawSize(4032,3024);
++	const PixelFormat rawFormat = raw.pixelFormat;
++	uint8_t cfa;
++	if (rawFormat==formats::SRGGB16) cfa=ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB;
++	else if (rawFormat==formats::SGRBG16) cfa=ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG;
++	else if (rawFormat==formats::SGBRG16) cfa=ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG;
++	else if (rawFormat==formats::SBGGR16) cfa=ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR;
++	else return false;
++	const auto filter = props.get(properties::draft::ColorFilterArrangement);
++	if (!filter || *filter!=cfa)
++		return false;
++	raw.size=rawSize;
++	if (config->validate()==CameraConfiguration::Invalid || config->size()!=2 ||
++	    preview.pixelFormat!=formats::NV12 || preview.size!=flameSourceSize_ ||
++	    raw.pixelFormat!=rawFormat || raw.size!=rawSize || raw.stride!=2*rawSize.width ||
++	    raw.frameSize!=uint64_t(raw.stride)*rawSize.height)
++		return false;
++
++	// Independently validate the RAW-only configuration and the paired one.
++	auto rawOnly = camera_->generateConfiguration({ StreamRole::Raw });
++	if (!rawOnly || rawOnly->size()!=1)
++		return false;
++	rawOnly->at(0).pixelFormat=rawFormat;
++	rawOnly->at(0).size=rawSize;
++	if (rawOnly->validate()==CameraConfiguration::Invalid ||
++	    rawOnly->at(0).size!=rawSize || rawOnly->at(0).pixelFormat!=rawFormat ||
++	    rawOnly->at(0).stride!=raw.stride || rawOnly->at(0).frameSize!=raw.frameSize ||
++	    camera_->configure(config.get()))
++		return false;
++
++	const auto &controls= camera_->controls();
++	auto timing=controls.find(&controls::FrameDurationLimits);
++	// New mode-derived properties are read-only, never fake MANUAL_SENSOR.
++	// Use the typed ControlValue API after validating name, type, and count,
++	// permitting source builds against the pre-R9 generated property headers.
++	const auto &modeProps=camera_->properties();
++	auto findProperty=[&](const char *name,ControlType type,bool array,size_t count)->const ControlValue* {
++		if (!modeProps.idMap()) return nullptr;
++		for (const auto &[id,desc]: *modeProps.idMap()) {
++			if(desc->name()!=name || !modeProps.contains(id)) continue;
++			const auto &v=modeProps.get(id);
++			return v.type()==type && v.isArray()==array && v.numElements()==count ? &v : nullptr;
++		}
++		return nullptr;
++	};
++	auto exposure=findProperty("FlameExposureTimeRangeNs",ControlTypeInteger64,true,2);
++	auto again=findProperty("FlameAnalogueGainRange",ControlTypeFloat,true,2);
++	auto soe=findProperty("FlameTimestampIsStartOfExposure",ControlTypeBool,false,1);
++	if (!exposure || !again || !soe || !soe->get<bool>() || timing==controls.end())
++		return false;
++	auto exposureRange=exposure->get<Span<const int64_t>>();
++	auto gainRange=again->get<Span<const float>>();
++	int64_t minExp=exposureRange[0];
++	int64_t maxExp=exposureRange[1];
++	auto minIso=flame::raw::sensitivity(profile,gainRange[0]);
++	auto maxIso=flame::raw::sensitivity(profile,gainRange[1]);
++	int64_t minFrame=1000LL*timing->second.min().get<int64_t>();
++	int64_t maxFrame=1000LL*timing->second.max().get<int64_t>();
++	if (minExp<=0 || maxExp<minExp || maxExp>maxFrame || !minIso || !maxIso ||
++	    *maxIso<*minIso || minFrame<=0 || maxFrame<minFrame ||
++	    profile.rawMinFrameDurationNs>maxFrame)
++		return false;
++	flameRawIsoRange_={*minIso,*maxIso};
++	flameRawExposureRange_={minExp,maxExp};
++	flameRawCfa_=cfa;
++	formatsMap_[HAL_PIXEL_FORMAT_RAW16]=rawFormat;
++	streamConfigurations_.push_back({rawSize,HAL_PIXEL_FORMAT_RAW16,
++		std::max(minFrame,profile.rawMinFrameDurationNs),maxFrame});
++	return true;
++}
++
++bool CameraCapabilities::addFlameRawStaticMetadata()
++{
++	if (!rawStreamAvailable_)
++		return true;
++	const auto &p=flame::raw::kProfile;
++	auto order=flame::raw::channelOrder(flameRawCfa_);
++	if (!order) return false;
++	const auto areas=camera_->properties().get(properties::PixelArrayActiveAreas);
++	if(!areas || areas->size()!=1) return false;
++	const Rectangle &area=(*areas)[0];
++	if(area.size()!=Size(4032,3024)) return false;
++	const std::array<int32_t,4> preCorrection{area.x,area.y,
++						 int32_t(area.width),int32_t(area.height)};
++	const std::array<int32_t,2> mapSize{int32_t(p.width),int32_t(p.height)};
++	std::array<int32_t,4> black{};
++	for(unsigned i=0;i<4;++i) black[i]=p.black[(*order)[i]];
++	const std::array<uint8_t,2> shadingModes{ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF,
++						 ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON};
++	const uint8_t hotPixelMode=ANDROID_HOT_PIXEL_MODE_OFF;
++	const uint8_t hotPixelMapMode=ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF;
++	// Record keys only after the real corresponding data are present.
++	auto add=[&](uint32_t tag,const auto &value){
++		bool ok;
++		if constexpr(std::is_arithmetic_v<std::decay_t<decltype(value)>>)
++			ok=staticMetadata_->setEntry(tag,value);
++		else
++			ok=staticMetadata_->hasEntry(tag) ?
++				staticMetadata_->updateEntry(tag,value.data(),value.size()) :
++				staticMetadata_->addEntry(tag,value.data(),value.size());
++		if(ok) availableCharacteristicsKeys_.insert(tag);
++		return ok;
++	};
++	if(!add(ANDROID_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE,preCorrection) ||
++	   !add(ANDROID_SENSOR_INFO_WHITE_LEVEL,p.white) ||
++	   !add(ANDROID_SENSOR_INFO_LENS_SHADING_APPLIED,
++		uint8_t(ANDROID_SENSOR_INFO_LENS_SHADING_APPLIED_FALSE)) ||
++	   !add(ANDROID_SENSOR_BLACK_LEVEL_PATTERN,black) ||
++	   !add(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,flameRawIsoRange_) ||
++	   !add(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY,flameRawIsoRange_[1]) ||
++	   !add(ANDROID_SENSOR_INFO_EXPOSURE_TIME_RANGE,flameRawExposureRange_) ||
++	   !add(ANDROID_SENSOR_REFERENCE_ILLUMINANT1,p.illuminants[0]) ||
++	   !add(ANDROID_SENSOR_REFERENCE_ILLUMINANT2,p.illuminants[1]) ||
++	   !add(ANDROID_SENSOR_COLOR_TRANSFORM1,flame::raw::androidRational(p.color[0])) ||
++	   !add(ANDROID_SENSOR_COLOR_TRANSFORM2,flame::raw::androidRational(p.color[1])) ||
++	   !add(ANDROID_SENSOR_FORWARD_MATRIX1,flame::raw::androidRational(p.forward[0])) ||
++	   !add(ANDROID_SENSOR_FORWARD_MATRIX2,flame::raw::androidRational(p.forward[1])) ||
++	   !add(ANDROID_SENSOR_CALIBRATION_TRANSFORM1,flame::raw::androidRational(p.calibration[0])) ||
++	   !add(ANDROID_SENSOR_CALIBRATION_TRANSFORM2,flame::raw::androidRational(p.calibration[1])) ||
++	   !add(ANDROID_LENS_INFO_SHADING_MAP_SIZE,mapSize) ||
++	   !add(ANDROID_STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES,shadingModes) ||
++	   !add(ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES,hotPixelMode) ||
++	   !add(ANDROID_STATISTICS_INFO_AVAILABLE_HOT_PIXEL_MAP_MODES,hotPixelMapMode))
++		return false;
++	for (int32_t key : {ANDROID_SENSOR_SENSITIVITY,ANDROID_SENSOR_NEUTRAL_COLOR_POINT,
++			     ANDROID_SENSOR_NOISE_PROFILE,ANDROID_SENSOR_GREEN_SPLIT,ANDROID_SENSOR_DYNAMIC_BLACK_LEVEL,
++			     ANDROID_SENSOR_DYNAMIC_WHITE_LEVEL,ANDROID_STATISTICS_LENS_SHADING_MAP,
++			     ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,ANDROID_HOT_PIXEL_MODE})
++		availableResultKeys_.insert(key);
++	availableRequestKeys_.insert(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE);
++	availableRequestKeys_.insert(ANDROID_HOT_PIXEL_MODE);
++	availableRequestKeys_.insert(ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE);
++	return true;
++}
++#endif
++
+ int CameraCapabilities::initializeStreamConfigurations()
+ {
+ #ifdef FLAME_CAMERA_HAL
+@@ -531,6 +702,9 @@
+ 				HAL_PIXEL_FORMAT_BLOB})
+ 			streamConfigurations_.push_back({size,fmt,minimum,maximum});
+ 	}
++	rawStreamAvailable_ = initializeFlameRawStream();
++	if (!rawStreamAvailable_)
++		LOG(HAL, Info) << "RAW disabled: calibrated transport not yet verified";
+ 	/* Fixed upper bound instead of assuming worst-case JPEG <= raw NV12. */
+ 	uint64_t pixels = uint64_t(full.width) * full.height;
+ 	if (pixels > (INT32_MAX - 65536) / 3) return -EOVERFLOW;
+@@ -1511,13 +1685,23 @@
+ 
+ 	std::vector<int64_t> availableStallDurations;
+ 	for (const auto &entry : streamConfigurations_) {
++#ifdef FLAME_CAMERA_HAL
++		if (entry.androidFormat != HAL_PIXEL_FORMAT_BLOB &&
++		    entry.androidFormat != HAL_PIXEL_FORMAT_RAW16)
++#else
+ 		if (entry.androidFormat != HAL_PIXEL_FORMAT_BLOB)
++#endif
+ 			continue;
+ 
+ 		availableStallDurations.push_back(entry.androidFormat);
+ 		availableStallDurations.push_back(entry.resolution.width);
+ 		availableStallDurations.push_back(entry.resolution.height);
++		#ifdef FLAME_CAMERA_HAL
++		availableStallDurations.push_back(entry.androidFormat==HAL_PIXEL_FORMAT_RAW16 ?
++						 flame::raw::kProfile.rawStallDurationNs : entry.minFrameDurationNsec);
++#else
+ 		availableStallDurations.push_back(entry.minFrameDurationNsec);
++#endif
+ 	}
+ 	staticMetadata_->addEntry(ANDROID_SCALER_AVAILABLE_STALL_DURATIONS,
+ 				  availableStallDurations);
+@@ -1545,6 +1729,10 @@
+ 	staticMetadata_->addEntry(ANDROID_REQUEST_MAX_NUM_INPUT_STREAMS,
+ 				  maxNumInputStreams);
+ 
++#ifdef FLAME_CAMERA_HAL
++	if (!addFlameRawStaticMetadata())
++		return -EINVAL;
++#endif
+ 	/* Number of { RAW, YUV, JPEG } supported output streams */
+ 	int32_t numOutStreams[] = { rawStreamAvailable_, 2, 1 };
+ 	staticMetadata_->addEntry(ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS,
+@@ -1740,6 +1928,15 @@
+ 	requestTemplate->addEntry(ANDROID_CONTROL_CAPTURE_INTENT,
+ 				  captureIntent);
+ 
++#ifdef FLAME_CAMERA_HAL
++	if (rawStreamAvailable_) {
++		requestTemplate->addEntry(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,
++					  uint8_t(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF));
++		requestTemplate->addEntry(ANDROID_HOT_PIXEL_MODE,uint8_t(ANDROID_HOT_PIXEL_MODE_OFF));
++		requestTemplate->addEntry(ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE,
++					  uint8_t(ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF));
++	}
++#endif
+ 	return requestTemplate;
+ }
+ 
+--- a/src/android/camera_capabilities.h
++++ b/src/android/camera_capabilities.h
+@@ -7,6 +7,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <map>
+ #include <memory>
+ #include <set>
+@@ -35,6 +36,10 @@
+ #ifdef FLAME_CAMERA_HAL
+ 	bool supportsStream(int format, libcamera::Size size) const;
+ 	libcamera::Size flameSourceSize() const { return flameSourceSize_; }
++	bool flameRawReady() const { return rawStreamAvailable_; }
++	uint8_t flameRawCfa() const { return flameRawCfa_; }
++	const std::array<int32_t,2> &flameRawIsoRange() const { return flameRawIsoRange_; }
++
+ #endif
+ 	std::unique_ptr<CameraMetadata> requestTemplateManual() const;
+ 	std::unique_ptr<CameraMetadata> requestTemplatePreview() const;
+@@ -72,6 +77,12 @@
+ 
+ #ifdef FLAME_CAMERA_HAL
+ 	libcamera::Size flameSourceSize_;
++	uint8_t flameRawCfa_ = 255;
++	std::array<int32_t,2> flameRawIsoRange_{};
++	std::array<int64_t,2> flameRawExposureRange_{};
++	bool initializeFlameRawStream();
++	bool addFlameRawStaticMetadata();
++
+ #endif
+ 	std::shared_ptr<libcamera::Camera> camera_;
+ 
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -6,6 +6,9 @@
+  */
+ 
+ #include "camera_device.h"
++#ifdef FLAME_CAMERA_HAL
++#include "flame_raw_metadata.h"
++#endif
+ 
+ #include <algorithm>
+ #include <array>
+@@ -916,6 +919,19 @@
+ 	if (settings.getEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, &check) &&
+ 	    (check.type != TYPE_INT32 || check.count != 1 || check.data.i32[0] != ANDROID_SENSOR_TEST_PATTERN_MODE_OFF))
+ 		return -EINVAL;
++	if (capabilities_.flameRawReady()) {
++		if (settings.getEntry(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,&check) &&
++		    (check.type!=TYPE_BYTE || check.count!=1 ||
++		     (check.data.u8[0]!=ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF &&
++		      check.data.u8[0]!=ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON)))
++			return -EINVAL;
++		if (settings.getEntry(ANDROID_HOT_PIXEL_MODE,&check) &&
++		    (check.type!=TYPE_BYTE || check.count!=1 || check.data.u8[0]!=ANDROID_HOT_PIXEL_MODE_OFF))
++			return -EINVAL;
++		if (settings.getEntry(ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE,&check) &&
++		    (check.type!=TYPE_BYTE || check.count!=1 || check.data.u8[0]!=ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF))
++			return -EINVAL;
++	}
+ 	if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &check) &&
+ 	    (check.type != TYPE_INT32 || check.count != 4 || check.data.i32[2] <= 0 || check.data.i32[3] <= 0))
+ 		return -EINVAL;
+@@ -1720,8 +1736,17 @@
+ 	 * ANDROID_JPEG_THUMBNAIL_SIZE (int32 x 2) = 8 bytes
+ 	 * Total bytes for JPEG metadata: 82
+ 	 */
+-	std::unique_ptr<CameraMetadata> resultMetadata =
+-		std::make_unique<CameraMetadata>(88, 166);
++	size_t resultEntries=88, resultBytes=166;
++#ifdef FLAME_CAMERA_HAL
++	if (capabilities_.flameRawReady()) {
++		const auto &profile=flame::raw::kProfile;
++		if(!flame::raw::ready(profile)) return nullptr;
++		resultEntries=128;
++		resultBytes=4096+4u*profile.width*profile.height*sizeof(float);
++	}
++#endif
++	std::unique_ptr<CameraMetadata> resultMetadata=
++		std::make_unique<CameraMetadata>(resultEntries,resultBytes);
+ 	if (!resultMetadata->isValid()) {
+ 		LOG(HAL, Error) << "Failed to allocate result metadata";
+ 		return nullptr;
+@@ -1892,6 +1917,18 @@
+ 		resultMetadata->setEntry(ANDROID_SENSOR_FRAME_DURATION,
+ 					 *frameDuration * 1000);
+ 
++#ifdef FLAME_CAMERA_HAL
++	if (capabilities_.flameRawReady()) {
++		if (!flame::raw::addResult(*resultMetadata,settings,metadata,
++					     capabilities_.flameRawCfa(),
++					     capabilities_.flameRawIsoRange())) {
++			LOG(HAL,Error) << "Missing or invalid same-frame RAW sensor metadata";
++			return nullptr;
++		}
++		if(!resultMetadata->addEntry(ANDROID_HOT_PIXEL_MODE,uint8_t(ANDROID_HOT_PIXEL_MODE_OFF)))
++			return nullptr;
++	}
++#endif
+ 	const auto &faceDetectRectangles =
+ 		metadata.get(controls::draft::FaceDetectFaceRectangles);
+ 	if (faceDetectRectangles) {
+--- /dev/null
++++ b/src/android/flame_raw_profile.h
+@@ -0,0 +1,159 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Calibration contract for the Flame IMX363 RAW16 stream.
++ * RAW16 carries the original 10-bit samples in the low bits.
++ * No calibration is inferred from a different module or from an arbitrary gain.
++ */
++#pragma once
++
++#include <array>
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <limits>
++#include <optional>
++#include <vector>
++
++namespace flame::raw {
++struct Rational {
++    int32_t numerator, denominator;
++};
++using Matrix = std::array<Rational, 9>;
++using Noise = std::array<double, 4>; // S slope, S offset, O quadratic slope, O offset
++struct Profile {
++    bool unitCalibrationVerified; // actual same-device EEPROM/stock Camera2 evidence
++    bool pipelineVerified; // real RAW16 + NV12 + Mapper allocation/capture + request metadata
++    bool startOfExposureVerified; // CAMSS write completion/EOF is not SOE
++    int64_t rawMinFrameDurationNs; // sustained real concurrent capture cadence
++    int64_t rawStallDurationNs; // measured additional RAW delivery stall
++    double iso100Gain;
++    std::array<int32_t, 4> black; // R, Gr, Gb, B, original 10-bit codes
++    int32_t white;
++    float greenSplit; // measured worst-case green-channel split for this module
++    std::array<Noise, 4> noise; // R, Gr, Gb, B
++    std::array<uint8_t, 2> illuminants;
++    std::array<Matrix, 2> color;
++    std::array<Matrix, 2> forward;
++    std::array<Matrix, 2> calibration;
++    unsigned width, height;
++    // Correction mesh values in Camera2 R, Gr, Gb, B interleaved order.
++    // Both unit-calibrated meshes correspond to the same full active array.
++    std::array<std::vector<float>, 2> shading;
++    // Measured R and B gains for both calibration illuminants.
++    std::array<std::array<double, 2>, 2> gains;
++};
++
++inline bool validMatrix(const Matrix &m)
++{
++    double a[9];
++    for (unsigned i = 0; i < 9; ++i) {
++        if (m[i].denominator <= 0) return false;
++        a[i] = double(m[i].numerator) / m[i].denominator;
++        if (!std::isfinite(a[i]) || std::abs(a[i]) > 64) return false;
++    }
++    const double determinant = a[0]*(a[4]*a[8]-a[5]*a[7]) -
++        a[1]*(a[3]*a[8]-a[5]*a[6]) + a[2]*(a[3]*a[7]-a[4]*a[6]);
++    return std::isfinite(determinant) && std::abs(determinant) > 1e-6;
++}
++
++inline bool ready(const Profile &p)
++{
++    if (!p.unitCalibrationVerified || !p.pipelineVerified || !p.startOfExposureVerified ||
++        p.rawMinFrameDurationNs <= 0 || p.rawStallDurationNs < 0 ||
++        !std::isfinite(p.iso100Gain) || p.iso100Gain <= 0 ||
++        p.white != 1023 || !std::isfinite(p.greenSplit) || p.greenSplit < 1 ||
++        p.greenSplit > 8 || p.width < 2 || p.height < 2 ||
++        p.width > 64 || p.height > 64 || p.illuminants != std::array<uint8_t,2>{21,17})
++        return false;
++    for (size_t i = 0; i < 4; ++i) {
++        if (p.black[i] < 0 || p.black[i] >= p.white ||
++            !std::all_of(p.noise[i].begin(), p.noise[i].end(), [](double v){return std::isfinite(v);}) ||
++            p.noise[i][0] <= 0 || p.noise[i][2] < 0 || p.noise[i][3] <= 0)
++            return false;
++    }
++    bool nonUnity = false;
++    for (size_t i = 0; i < 2; ++i) {
++        if (!validMatrix(p.color[i]) || !validMatrix(p.forward[i]) ||
++            !validMatrix(p.calibration[i]) || p.shading[i].size() != 4u*p.width*p.height)
++            return false;
++        for (double g : p.gains[i])
++            if (!std::isfinite(g) || g <= 0 || g > 32) return false;
++        for (float g : p.shading[i]) {
++            if (!std::isfinite(g) || g < 1 || g > 32) return false;
++            nonUnity |= g > 1.05f;
++        }
++    }
++    const double x0 = std::log(p.gains[0][0]/p.gains[0][1]);
++    const double x1 = std::log(p.gains[1][0]/p.gains[1][1]);
++    return nonUnity && std::abs(x0-x1) > 1e-3;
++}
++
++inline std::optional<int32_t> sensitivity(const Profile &p, double appliedAnalogGain)
++{
++    if (!std::isfinite(p.iso100Gain) || p.iso100Gain <= 0 ||
++        !std::isfinite(appliedAnalogGain) || appliedAnalogGain <= 0)
++        return {};
++    double iso = appliedAnalogGain*100.0/p.iso100Gain;
++    if (iso < 1 || iso > std::numeric_limits<int32_t>::max()) return {};
++    return int32_t(std::lround(iso));
++}
++
++/* CFA row-major index → R/Gr/Gb/B. These are Android Bayer enumeration values. */
++inline std::optional<std::array<unsigned,4>> channelOrder(uint8_t cfa)
++{
++    switch (cfa) {
++    case 0: return std::array<unsigned,4>{0,1,2,3}; // RGGB
++    case 1: return std::array<unsigned,4>{1,0,3,2}; // GRBG
++    case 2: return std::array<unsigned,4>{2,3,0,1}; // GBRG
++    case 3: return std::array<unsigned,4>{3,2,1,0}; // BGGR
++    default: return {};
++    }
++}
++
++inline std::optional<std::array<double, 8>> noiseProfile(const Profile &p, int32_t iso, uint8_t cfa)
++{
++    auto order = channelOrder(cfa);
++    if (iso <= 0 || !order) return {};
++    std::array<double, 8> out{};
++    for (unsigned i=0; i<4; ++i) {
++        const auto &n = p.noise[(*order)[i]];
++        // No digital RAW gain is enabled. Read noise is quadratic in ISO.
++        const double s = std::max(0.0, n[0]*iso + n[1]);
++        const double o = std::max(0.0, n[2]*double(iso)*iso + n[3]);
++        if (!std::isfinite(s) || !std::isfinite(o) || s <= 0 || o <= 0) return {};
++        out[2*i] = s; out[2*i+1] = o;
++    }
++    return out;
++}
++
++inline std::optional<std::array<Rational,3>> neutral(double red, double blue)
++{
++    if (!std::isfinite(red) || !std::isfinite(blue) || red <= 0 || blue <= 0) return {};
++    const std::array<double,3> ratios{1.0/red,1.0,1.0/blue};
++    std::array<Rational,3> a{};
++    double scale=*std::max_element(ratios.begin(),ratios.end());
++    for (unsigned i=0;i<3;++i) {
++        double v=ratios[i]/scale;
++        if (!std::isfinite(v) || v <= 0) return {};
++        auto n=std::lround(v*1000000.0);
++        if (n <= 0 || n > 1000000) return {};
++        a[i]={int32_t(n),1000000};
++    }
++    return a;
++}
++
++/* Two measured shading surfaces; estimate the current one from the
++ * same-frame AWB gains, not from next-frame CCT. Interpolate between
++ * authenticated calibration endpoints in log R/B gain space. */
++inline std::optional<std::vector<float>> shadingMap(const Profile &p, double red, double blue)
++{
++    if (!ready(p) || !std::isfinite(red) || !std::isfinite(blue) ||
++        red <= 0 || blue <= 0) return {};
++    const double x0=std::log(p.gains[0][0]/p.gains[0][1]);
++    const double x1=std::log(p.gains[1][0]/p.gains[1][1]);
++    const double w=std::clamp((std::log(red/blue)-x0)/(x1-x0),0.0,1.0);
++    std::vector<float> map(p.shading[0].size());
++    for (size_t i=0;i<map.size();++i)
++        map[i]=float((1-w)*p.shading[0][i]+w*p.shading[1][i]);
++    return map;
++}
++} // namespace flame::raw
+--- /dev/null
++++ b/src/android/flame_raw_profile_generated.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Deliberately unavailable until authentic same-unit calibration and
++ * physical RAW/preview/Mapper validation exist. Never use fixture data here.
++ */
++#pragma once
++#include "flame_raw_profile.h"
++namespace flame::raw {
++inline const Profile kProfile{};
++}
+--- /dev/null
++++ b/src/android/flame_raw_metadata.h
+@@ -0,0 +1,71 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#pragma once
++#include "flame_raw_profile_generated.h"
++#include "camera_metadata.h"
++#include <libcamera/control_ids.h>
++#include <libcamera/controls.h>
++
++namespace flame::raw {
++template<size_t N>
++std::array<camera_metadata_rational_t,N> androidRational(const std::array<Rational,N> &in)
++{
++    std::array<camera_metadata_rational_t,N> out{};
++    for(unsigned i=0;i<N;++i) out[i]={in[i].numerator,in[i].denominator};
++    return out;
++}
++
++inline bool addResult(CameraMetadata &out, const CameraMetadata &settings,
++                      const libcamera::ControlList &md, uint8_t cfa,
++                      const std::array<int32_t,2>& isoRange)
++{
++    using namespace libcamera;
++    const auto gain=md.get(controls::AnalogueGain);
++    const auto exposure=md.get(controls::ExposureTime);
++    const auto timestamp=md.get(controls::SensorTimestamp);
++    const auto colour=md.get(controls::ColourGains);
++    if (!gain || !exposure || *exposure<=0 || !timestamp || *timestamp<=0 || !colour ||
++        colour->size()!=2) return false;
++    const auto iso=sensitivity(kProfile,*gain);
++    const auto whitePoint=neutral((*colour)[0],(*colour)[1]);
++    if (!iso || *iso<isoRange[0] || *iso>isoRange[1] || !whitePoint) return false;
++    const auto noise=noiseProfile(kProfile,*iso,cfa);
++    if (!noise) return false;
++
++    if (!out.addEntry(ANDROID_SENSOR_SENSITIVITY,*iso) ||
++        !out.addEntry(ANDROID_SENSOR_NEUTRAL_COLOR_POINT,androidRational(*whitePoint)) ||
++        !out.addEntry(ANDROID_SENSOR_NOISE_PROFILE,*noise) ||
++        !out.addEntry(ANDROID_SENSOR_GREEN_SPLIT,kProfile.greenSplit))
++        return false;
++
++    /* Current fixed black/white level for this mode has been independently
++     * measured. Only add dynamic fields when actual mode values are present.
++     * SensorBlackLevels uses R,Gr,Gb,B 16-bit scaled units. */
++    const auto black=md.get(controls::SensorBlackLevels);
++    if (!black || black->size()!=4) return false;
++    const auto order=channelOrder(cfa);
++    if (!order) return false;
++    std::array<float,4> resultBlack{};
++    for (unsigned i=0;i<4;++i) {
++        int32_t code=(*black)[(*order)[i]];
++        if (code<0 || code>65535 || code%64!=0) return false;
++        const int32_t rawCode=code/64;
++        if(rawCode!=kProfile.black[(*order)[i]]) return false;
++        resultBlack[i]=float(rawCode);
++    }
++    if (!out.addEntry(ANDROID_SENSOR_DYNAMIC_BLACK_LEVEL,resultBlack) ||
++        !out.addEntry(ANDROID_SENSOR_DYNAMIC_WHITE_LEVEL,kProfile.white))
++        return false;
++    camera_metadata_ro_entry_t entry{};
++    uint8_t mode=ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF;
++    if (settings.getEntry(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,&entry)) {
++        if(entry.type!=TYPE_BYTE || entry.count!=1) return false;
++        mode=entry.data.u8[0];
++    }
++    if (mode==ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON) {
++        auto map=shadingMap(kProfile,(*colour)[0],(*colour)[1]);
++        if(!map || !out.addEntry(ANDROID_STATISTICS_LENS_SHADING_MAP,*map))
++            return false;
++    } else if (mode!=ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF) return false;
++    return out.setEntry(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,mode);
++}
++} // namespace flame::raw
