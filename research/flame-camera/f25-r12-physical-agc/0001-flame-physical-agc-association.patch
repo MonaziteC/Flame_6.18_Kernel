@@ -1,0 +1,303 @@
+diff -ruN base/include/libcamera/internal/delayed_controls.h work/include/libcamera/internal/delayed_controls.h
+--- base/include/libcamera/internal/delayed_controls.h	2026-12-31 10:45:53.843583794 -0800
++++ work/include/libcamera/internal/delayed_controls.h	2026-12-31 10:45:53.981352438 -0800
+@@ -8,6 +8,7 @@
+ #pragma once
+ 
+ #include <stdint.h>
++#include <optional>
+ #include <unordered_map>
+ 
+ #include <libcamera/base/object.h>
+@@ -36,6 +37,12 @@
+ 
+ 	void applyControls(uint32_t sequence);
+ 
++	/* Checked variant for the Flame single rear physical-frame trial.
++	 * Uses the same scheduled-delay model, not optical applied proof. */
++	bool pushChecked(const ControlList &controls);
++	bool applyControlsChecked(uint32_t sequence);
++	std::optional<ControlList> getChecked(uint32_t sequence);
++
+ private:
+ 	class Info : public ControlValue
+ 	{
+diff -ruN base/include/libcamera/internal/flame_control_history.h work/include/libcamera/internal/flame_control_history.h
+--- base/include/libcamera/internal/flame_control_history.h	1969-12-31 16:00:00.000000000 -0800
++++ work/include/libcamera/internal/flame_control_history.h	2026-12-31 10:45:53.912970777 -0800
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#pragma once
++#include <cstdint>
++#include <optional>
++namespace libcamera::flame {
++/* Strict checked-mode only. The historic helper is unchanged for all
++ * existing pipelines. The relative history is never a physical-latch
++ * attestation: the sensor-specific delay still needs physical calibration. */
++inline bool controlPushRoom(uint32_t queued, uint32_t written,
++                            unsigned depth, unsigned delay)
++{
++    if (!queued || queued < written || delay >= depth || depth - delay <= 2 ||
++        queued == UINT32_MAX)
++        return false;
++    return queued - written < depth - delay - 2;
++}
++
++inline std::optional<uint32_t> controlHistoryIndex(uint32_t sequence,
++                      uint32_t queued, uint32_t written, unsigned depth,
++                      unsigned delay)
++{
++    if (!queued || sequence >= written || delay >= depth)
++        return {};
++    uint32_t index = sequence >= delay ? sequence - delay : 0;
++    if (index >= queued || queued - index > depth)
++        return {};
++    return index;
++}
++}
+diff -ruN base/src/libcamera/delayed_controls.cpp work/src/libcamera/delayed_controls.cpp
+--- base/src/libcamera/delayed_controls.cpp	2026-12-31 10:45:53.864969554 -0800
++++ work/src/libcamera/delayed_controls.cpp	2026-12-31 10:46:37.663270094 -0800
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "libcamera/internal/delayed_controls.h"
++#include "libcamera/internal/flame_control_history.h"
+ 
+ #include <libcamera/base/log.h>
+ 
+@@ -282,4 +283,78 @@
+ 	device_->setControls(&out);
+ }
+ 
++bool DelayedControls::pushChecked(const ControlList &controls)
++{
++	if (values_.empty() || values_.size() != controlParams_.size() ||
++	    !flame::controlPushRoom(queueCount_, writeCount_, listSize, maxDelay_))
++		return false;
++	const ControlIdMap &idmap = device_->controls().idmap();
++	for (const auto &control : controls) {
++		auto id = idmap.find(control.first);
++		if (id == idmap.end() || controlParams_.find(id->second) == controlParams_.end())
++			return false;
++	}
++	return push(controls);
++}
++
++std::optional<ControlList> DelayedControls::getChecked(uint32_t sequence)
++{
++	if (values_.empty() || values_.size() != controlParams_.size())
++		return {};
++	auto index = flame::controlHistoryIndex(sequence, queueCount_, writeCount_,
++						listSize, maxDelay_);
++	if (!index)
++		return {};
++	ControlList out(device_->controls());
++	for (const auto &ctrl : values_) {
++		const Info &info = ctrl.second[*index];
++		if (info.updated)
++			return {};
++		out.set(ctrl.first->id(), info);
++	}
++	return out;
++}
++
++bool DelayedControls::applyControlsChecked(uint32_t sequence)
++{
++	/* Refuse dropped/reordered start events, ambiguous history, partial
++	 * ioctl success and unsupported priority writes. Do not substitute
++	 * the request sequence for the physical capture/event sequence. */
++	if (sequence != writeCount_ || sequence == UINT32_MAX || values_.empty() ||
++	    values_.size() != controlParams_.size())
++		return false;
++	while (queueCount_ <= writeCount_)
++		if (!pushChecked({}))
++			return false;
++	ControlList out(device_->controls());
++	std::vector<Info *> updated;
++	for (auto &ctrl : values_) {
++		auto param = controlParams_.find(ctrl.first);
++		if (param == controlParams_.end() || param->second.priorityWrite ||
++		    param->second.delay > maxDelay_)
++			return false;
++		uint32_t delta = maxDelay_ - param->second.delay;
++		uint32_t index = writeCount_ >= delta ? writeCount_ - delta : 0;
++		if (index >= queueCount_ || queueCount_ - index > listSize)
++			return false;
++		Info &info = ctrl.second[index];
++		if (!info.updated)
++			continue;
++		out.set(ctrl.first->id(), info);
++		updated.push_back(&info);
++	}
++	/* setControls returns 0 only for complete success and updates any
++	 * clamped values in the list. A mismatched return is untrusted. */
++	ControlList expected = out;
++	if (device_->setControls(&out) || out.size() != expected.size())
++		return false;
++	for (const auto &control : expected)
++		if (!out.contains(control.first) || !(out.get(control.first) == control.second))
++			return false;
++	for (auto *info : updated)
++		info->updated = false;
++	writeCount_ = sequence + 1;
++	return true;
++}
++
+ } /* namespace libcamera */
+diff -ruN base/src/libcamera/pipeline/simple/simple.cpp work/src/libcamera/pipeline/simple/simple.cpp
+--- base/src/libcamera/pipeline/simple/simple.cpp	2026-12-31 10:45:53.892148304 -0800
++++ work/src/libcamera/pipeline/simple/simple.cpp	2026-12-31 10:46:15.337959295 -0800
+@@ -200,6 +200,9 @@
+ 	Request *request;
+ 	bool metadataRequired;
+ 	bool metadataProcessed;
++#ifdef FLAME_CAMERA_ANDROID
++	std::optional<uint32_t> flamePhysicalSequence;
++#endif
+ };
+ 
+ class SimpleFrames
+@@ -288,6 +291,9 @@
+ 	std::array<MediaLink *,2> flameOwnedLinks_{};
+ 	size_t flameOwnedCount_=0;
+ 	bool flameStopping_=false;
++	bool flameCheckedControls_=false;
++	bool flameControlsHealthy_=false;
++	void flameFrameStart(uint32_t sequence);
+ #endif
+ 	int setupFormats(V4L2SubdeviceFormat *format,
+ 			 V4L2Subdevice::Whence whence,
+@@ -1033,9 +1039,17 @@
+ 		}
+ 	}
+ 
+-	if (request)
++	if (request) {
+ 		request->metadata().set(controls::SensorTimestamp,
+ 					buffer->metadata().timestamp);
++#ifdef FLAME_CAMERA_ANDROID
++		if (flameCheckedControls_) {
++			auto *info = frameInfo_.find(request->sequence());
++			if (info)
++				info->flamePhysicalSequence = buffer->metadata().sequence;
++		}
++#endif
++	}
+ 
+ 	/*
+ 	 * Queue the captured and the request buffer to the converter or Software
+@@ -1133,6 +1147,24 @@
+ {
+ #ifdef FLAME_CAMERA_ANDROID
+ 	if (flameStopping_) return;
++	if (flameCheckedControls_) {
++		/* IPA frame is the request key. The delayed-control ledger uses
++		 * actual V4L2 capture/SOF sequence, not that request key. */
++		auto *info = frameInfo_.find(frame);
++		if (flameControlsHealthy_ && info && info->flamePhysicalSequence) {
++			auto scheduled = delayedCtrls_->getChecked(*info->flamePhysicalSequence);
++			if (scheduled) {
++				swIsp_->processStats(frame, bufferId, *scheduled);
++				return;
++			}
++		}
++		/* The actual Flame IPA explicitly accepts missing controls:
++		 * AE/AWB searching, no synthetic exposure/gain and no next
++		 * control request. Do not falsely report stale ring values. */
++		LOG(SimplePipeline, Warning) << "Flame physical controls association unavailable";
++		swIsp_->processStats(frame, bufferId, ControlList(sensor_->controls()));
++		return;
++	}
+ #endif
+ 	swIsp_->processStats(frame, bufferId,
+ 			     delayedCtrls_->get(frame));
+@@ -1153,6 +1185,13 @@
+ {
+ #ifdef FLAME_CAMERA_ANDROID
+ 	if (flameStopping_) return;
++	if (flameCheckedControls_) {
++		if (flameControlsHealthy_ && !delayedCtrls_->pushChecked(sensorControls)) {
++			flameControlsHealthy_ = false;
++			LOG(SimplePipeline, Error) << "Flame physical control queue invalid";
++		}
++		return;
++	}
+ #endif
+ 	delayedCtrls_->push(sensorControls);
+ 	/*
+@@ -1169,6 +1208,18 @@
+ 	}
+ }
+ 
++#ifdef FLAME_CAMERA_ANDROID
++void SimpleCameraData::flameFrameStart(uint32_t sequence)
++{
++	if (flameStopping_ || !flameControlsHealthy_)
++		return;
++	if (!delayedCtrls_->applyControlsChecked(sequence)) {
++		flameControlsHealthy_ = false;
++		LOG(SimplePipeline, Error) << "Flame physical SOF/controls sequence or ioctl failed";
++	}
++}
++#endif
++
+ /* Retrieve all source pads connected to a sink pad through active routes. */
+ std::vector<const MediaPad *> SimpleCameraData::routedSourcePads(MediaPad *sink)
+ {
+@@ -1756,14 +1807,25 @@
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
+ 	data->delayedCtrls_->reset();
++#ifdef FLAME_CAMERA_ANDROID
++	data->flameCheckedControls_ = frameStartEmitter &&
++		data->sensor_->model() == "imx363" && data->sensor_->id() == flame::rearId &&
++		frameStartEmitter->entity()->name() == "msm_csid0";
++	data->flameControlsHealthy_ = data->flameCheckedControls_;
++#endif
+ 	if (frameStartEmitter) {
+ 		ret = frameStartEmitter->setFrameStartEnabled(true);
+ 		if (ret) {
+ 			stop(camera);
+ 			return ret;
+ 		}
+-		frameStartEmitter->frameStart.connect(data->delayedCtrls_.get(),
+-						      &DelayedControls::applyControls);
++		#ifdef FLAME_CAMERA_ANDROID
++		if (data->flameCheckedControls_)
++			frameStartEmitter->frameStart.connect(data, &SimpleCameraData::flameFrameStart);
++		else
++#endif
++			frameStartEmitter->frameStart.connect(data->delayedCtrls_.get(),
++							      &DelayedControls::applyControls);
+ 	}
+ 
+ 	ret = video->streamOn();
+@@ -1810,7 +1872,12 @@
+ 
+ 	if (frameStartEmitter) {
+ 		frameStartEmitter->setFrameStartEnabled(false);
+-		frameStartEmitter->frameStart.disconnect(data->delayedCtrls_.get(),
++		#ifdef FLAME_CAMERA_ANDROID
++		if (data->flameCheckedControls_)
++			frameStartEmitter->frameStart.disconnect(data, &SimpleCameraData::flameFrameStart);
++		else
++#endif
++			frameStartEmitter->frameStart.disconnect(data->delayedCtrls_.get(),
+ 							 &DelayedControls::applyControls);
+ 	}
+ 
+diff -ruN base/src/libcamera/v4l2_device.cpp work/src/libcamera/v4l2_device.cpp
+--- base/src/libcamera/v4l2_device.cpp	2026-12-31 10:45:53.909033833 -0800
++++ work/src/libcamera/v4l2_device.cpp	2026-12-31 10:46:15.338771582 -0800
+@@ -846,6 +846,10 @@
+ {
+ 	struct v4l2_event event{};
+ 	int ret = ioctl(VIDIOC_DQEVENT, &event);
++	/* Linux v4l2_event_dequeue returns ENOENT for an empty nonblocking
++	 * queue. A normal drain must not disable future real frame events. */
++	if (ret == -ENOENT || ret == -EAGAIN)
++		return;
+ 	if (ret < 0) {
+ 		LOG(V4L2, Error)
+ 			<< "Failed to dequeue event, disabling event notifier";

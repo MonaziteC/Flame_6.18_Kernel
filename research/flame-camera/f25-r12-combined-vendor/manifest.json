@@ -1,0 +1,29 @@
+{
+  "schema": "flame-f25-r12-camera-only-v1",
+  "r12_sha256": "3af36e3bcd16db00ed597148ca0d18d6d75e3f94c21f51b1113bc8b696b2810b",
+  "path": "/lib64/libcamera.so",
+  "inode": 3285,
+  "old_sha256": "78a3875103361d03bf6ae0d3d89846a609d350c7d658703f17b2148ce14392b0",
+  "old_bytes": 1388312,
+  "sha256": "aa68808681fd3faea2f22423925bf0647bb219c323a45a076a0411c4b1792f58",
+  "bytes": 1398560,
+  "needed": [
+    "libcamera-base.so",
+    "libcrypto.so",
+    "libc++_shared.so",
+    "libdl.so",
+    "libc.so"
+  ],
+  "consumer_sha256": {
+    "/lib64/hw/camera.msmnile.so": "f2b6f7dca9b45b0bf0ac0b51882dd4c8854e10db364876f8a4b749e7d8a4766d",
+    "/lib64/libcamera/ipa/ipa_soft_simple.so": "5fa51c1a734ce33f13204b299e4a19893c6187f3b62c4cac0c6538b6b4b2ab5e",
+    "/lib64/libcamera/ipa/ipa_soft_simple.so.sign": "0e1e9fc495b38e837cfa345e05e94fe8c23d361907dd11708d02740a7c839214",
+    "/lib64/libflame_camera_metadata.so": "7d67b898ee0a7bf59e3461c429b42aa61da69c09a030ff75cd0b698aba0b64bb",
+    "/bin/hw/android.hardware.camera.provider@2.4-service_64": "2f292f6aa6aba70c9a53a6162aad25e56aef350616b46e6f3ac27c29e47be4d1"
+  },
+  "dependency_sha256": {
+    "libcamera-base.so": "db0dc3c0e01431a284ca9d7391bf16df654e0162b7838582a378af563c0df29d",
+    "libcrypto.so": "ba2c136138784fbd59f5f3e8eae3a2af510ff3777ff4fb43c1b4bf92ccf5b73e",
+    "libc++_shared.so": "f9992c4ba6b7c5a716e3a202fceb1ce029d6a2b0605838ac6b3219f489dd7970"
+  }
+}

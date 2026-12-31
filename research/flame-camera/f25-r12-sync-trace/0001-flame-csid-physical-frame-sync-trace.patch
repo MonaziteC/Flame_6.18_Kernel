@@ -1,0 +1,524 @@
+diff -ruN base/drivers/media/platform/qcom/camss/camss-csid-gen2.c work/drivers/media/platform/qcom/camss/camss-csid-gen2.c
+--- base/drivers/media/platform/qcom/camss/camss-csid-gen2.c	2026-12-31 10:40:48.583029150 -0800
++++ work/drivers/media/platform/qcom/camss/camss-csid-gen2.c	2026-12-31 10:48:09.319740239 -0800
+@@ -11,6 +11,7 @@
+ #include <linux/io.h>
+ #include <linux/kernel.h>
+ #include <linux/of.h>
++#include <media/v4l2-event.h>
+ 
+ #include "camss-csid.h"
+ #include "camss-csid-gen2.h"
+@@ -39,6 +40,8 @@
+ #define CSID_CSI2_RDIN_IRQ_SET(rdi)		((csid_is_lite(csid) ? 0x3C : 0x4C) \
+ 						 + 0x10 * (rdi))
+ 
++#define FLAME_CSID_INPUT_SOF BIT(12) /* stock SM8150 CSID_PATH_INFO_INPUT_SOF */
++
+ #define CSID_TOP_IRQ_STATUS	0x70
+ #define		TOP_IRQ_STATUS_RESET_DONE 0
+ #define CSID_TOP_IRQ_MASK	0x74
+@@ -413,6 +416,109 @@
+ 	return ret;
+ }
+ 
++/* Same IRQ/SMEM lifetime as the existing per-CSID power/stream latch lock.
++ * Mask only the documented RDI0 input-SOF bit; no debug/test generator. */
++int camss_csid_flame_sync_set(struct csid_device *csid, bool enable)
++{
++	unsigned long flags;
++	u32 mask;
++	int ret = 0;
++
++	if (!camss_csid_flame_sync_supported(csid))
++		return -EOPNOTSUPP;
++
++	/* Balance the line disable even if power is already off. Drain a
++	 * previously sampled IRQ before clearing/arming a new generation,
++	 * and serialize actual registers/ledger with the VFE IRQ. */
++	disable_irq(csid->irq);
++	spin_lock_irqsave(&csid->flame_timing_lock, flags);
++	if (!csid->flame_timing_powered) {
++		ret = enable ? -ENODEV : 0;
++		goto out;
++	}
++	if (enable == csid->flame_sof_active)
++		goto out;
++	if (enable && csid->flame_timing_streams != BIT(0)) {
++		ret = -ENOLINK;
++		goto out;
++	}
++	mask = readl(csid->base + CSID_CSI2_RDIN_IRQ_MASK(0));
++	writel(mask & ~FLAME_CSID_INPUT_SOF, csid->base + CSID_CSI2_RDIN_IRQ_MASK(0));
++	writel(FLAME_CSID_INPUT_SOF, csid->base + CSID_CSI2_RDIN_IRQ_CLEAR(0));
++	writel(BIT(IRQ_CMD_CLEAR), csid->base + CSID_IRQ_CMD);
++	csid->flame_sof_active = enable;
++	csid->flame_sof = (struct flame_sof_ledger) {};
++	if (enable) {
++		csid->flame_sof_restore_mask = mask & FLAME_CSID_INPUT_SOF;
++		writel(mask | FLAME_CSID_INPUT_SOF, csid->base + CSID_CSI2_RDIN_IRQ_MASK(0));
++		if (!(readl(csid->base + CSID_CSI2_RDIN_IRQ_MASK(0)) & FLAME_CSID_INPUT_SOF)) {
++			csid->flame_sof_active = false;
++			writel(mask, csid->base + CSID_CSI2_RDIN_IRQ_MASK(0));
++			ret = -EIO;
++		}
++	} else if (csid->flame_sof_restore_mask) {
++		writel(mask | FLAME_CSID_INPUT_SOF, csid->base + CSID_CSI2_RDIN_IRQ_MASK(0));
++	}
++out:
++	spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
++	enable_irq(csid->irq);
++	if (enable && !ret)
++		dev_info(csid->camss->dev, "Flame CSID0 RDI0 input-SOF sync enabled (not optical SOE)\n");
++	return ret;
++}
++
++bool camss_csid_flame_sync_match(struct csid_device *csid, u64 ticks, u32 sequence)
++{
++	unsigned long flags;
++	bool ok;
++
++	spin_lock_irqsave(&csid->flame_timing_lock, flags);
++	ok = csid->flame_sof_active &&
++	     flame_sof_match(&csid->flame_sof, ticks, sequence);
++	spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
++	return ok;
++}
++
++/* Read the exact stock current/previous SOF QTimer latch from the real
++ * input-SOF IRQ, never synthesize a frame event from VFE EOF or a counter. */
++static void flame_csid_handle_sof(struct csid_device *csid, unsigned int rdi,
++				 u32 status)
++{
++	struct v4l2_event ev = { .type = V4L2_EVENT_FRAME_SYNC };
++	unsigned long flags;
++	unsigned int base;
++	u64 curr, prev, curr2, prev2;
++	u32 sequence;
++
++	if (rdi || !(status & FLAME_CSID_INPUT_SOF) ||
++	    !READ_ONCE(csid->flame_sof_active))
++		return;
++	spin_lock_irqsave(&csid->flame_timing_lock, flags);
++	if (!csid->flame_sof_active || csid->flame_sof.fault)
++		goto out;
++	base = CSID_RDI_CFG0(0) + 0x90;
++	if (!csid_timing_read64(csid, base, &curr) ||
++	    !csid_timing_read64(csid, base + 8, &prev) ||
++	    !csid_timing_read64(csid, base, &curr2) ||
++	    !csid_timing_read64(csid, base + 8, &prev2) ||
++	    curr != curr2 || prev != prev2) {
++		csid->flame_sof.fault = true;
++		goto fault;
++	}
++	if (!flame_sof_record(&csid->flame_sof, curr, prev, &sequence)) {
++		if (csid->flame_sof.fault)
++			goto fault;
++		goto out;
++	}
++	ev.u.frame_sync.frame_sequence = sequence;
++	v4l2_event_queue(csid->subdev.devnode, &ev);
++	goto out;
++fault:
++	dev_err_ratelimited(csid->camss->dev, "Flame CSID0 RDI0 SOF latch discontinuity\n");
++out:
++	spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
++}
++
+ static int csid_configure_testgen_pattern(struct csid_device *csid, s32 val)
+ {
+ 	if (val > 0 && val <= csid->testgen.nmodes)
+@@ -446,6 +552,7 @@
+ 	for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++)
+ 		if (csid->phy.en_vc & BIT(i)) {
+ 			val = readl_relaxed(csid->base + CSID_CSI2_RDIN_IRQ_STATUS(i));
++			flame_csid_handle_sof(csid, i, val);
+ 			writel_relaxed(val, csid->base + CSID_CSI2_RDIN_IRQ_CLEAR(i));
+ 		}
+ 
+diff -ruN base/drivers/media/platform/qcom/camss/camss-csid.c work/drivers/media/platform/qcom/camss/camss-csid.c
+--- base/drivers/media/platform/qcom/camss/camss-csid.c	2026-12-31 10:40:48.571688619 -0800
++++ work/drivers/media/platform/qcom/camss/camss-csid.c	2026-12-31 10:42:03.637972795 -0800
+@@ -12,6 +12,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/kernel.h>
++#include <linux/moduleparam.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+@@ -25,6 +26,7 @@
+ #include "camss-csid.h"
+ #include "camss-csid-gen1.h"
+ #include "camss.h"
++#include "camss-vfe.h"
+ 
+ /* offset of CSID registers in VFE region for VFE 480 */
+ #define VFE_480_CSID_OFFSET 0x1200
+@@ -37,6 +39,63 @@
+ 
+ #define MSM_CSID_NAME "msm_csid"
+ 
++/* Source candidate only. Default false: ordinary preview/import stays as-is.
++ * Enable at boot only for the physical rear-frame synchronization trial. */
++static bool flame_csid_frame_sync;
++module_param(flame_csid_frame_sync, bool, 0400);
++MODULE_PARM_DESC(flame_csid_frame_sync, "Flame rear CSID0 real frame-sync trial (not optical SOE)");
++
++bool camss_flame_sync_requested(void)
++{
++	return flame_csid_frame_sync;
++}
++
++bool camss_csid_flame_sync_supported(struct csid_device *csid)
++{
++	const char *model = NULL;
++
++	return camss_flame_sync_requested() && csid->id == 0 &&
++	       csid->camss->res->version == CAMSS_8150 &&
++	       csid->res->hw_ops == &csid_ops_gen2 &&
++	       !csid_is_lite(csid) &&
++	       of_machine_is_compatible("google,floral-sm8150") &&
++	       !of_property_read_string(of_root, "model", &model) &&
++	       !strcmp(model, "Google Pixel 4");
++}
++
++static bool flame_csid_exact_route(struct csid_device *csid)
++{
++	struct media_pad *sensor, *source;
++	struct v4l2_subdev *sd;
++
++	if (csid->phy.csiphy_id != 3 || csid->phy.en_vc != BIT(0) ||
++	    csid->testgen.enabled || !csid->camss->res->vfe_num)
++		return false;
++
++	sensor = camss_find_sensor_pad(&csid->subdev.entity);
++	if (!sensor)
++		return false;
++	sd = media_entity_to_v4l2_subdev(sensor->entity);
++	if (!sd->dev || !of_device_is_compatible(sd->dev->of_node, "google,flame-imx363"))
++		return false;
++
++	source = media_pad_remote_pad_first(&csid->pads[MSM_CSID_PAD_FIRST_SRC]);
++	return source && source->index == MSM_VFE_PAD_SINK &&
++	       source->entity == &csid->camss->vfe[0].line[VFE_LINE_RDI0].subdev.entity;
++}
++
++static int csid_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
++				struct v4l2_event_subscription *sub)
++{
++	struct csid_device *csid = v4l2_get_subdevdata(sd);
++
++	if (sub->type != V4L2_EVENT_FRAME_SYNC)
++		return v4l2_ctrl_subdev_subscribe_event(sd, fh, sub);
++	if (!camss_csid_flame_sync_supported(csid) || sub->id || sub->flags)
++		return -EINVAL;
++	return v4l2_event_subscribe(fh, sub, 32, NULL);
++}
++
+ const char * const csid_testgen_modes[] = {
+ 	"Disabled",
+ 	"Incrementing",
+@@ -742,6 +801,8 @@
+ 			spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
+ 		}
+ 	} else {
++		if (camss_csid_flame_sync_supported(csid))
++			camss_csid_flame_sync_set(csid, false);
+ 		/* A VFE IRQ may be sampling CSID. Invalidate and wait for its
+ 		 * bounded reads before disabling clocks or releasing the domain.
+ 		 */
+@@ -779,6 +840,8 @@
+ 	int ret;
+ 
+ 	if (enable) {
++		if (camss_csid_flame_sync_supported(csid) && !flame_csid_exact_route(csid))
++			return -ENOLINK;
+ 		if (csid->testgen.nmodes != CSID_PAYLOAD_MODE_DISABLED) {
+ 			ret = v4l2_ctrl_handler_setup(&csid->ctrls);
+ 			if (ret < 0) {
+@@ -793,6 +856,8 @@
+ 			return -ENOLINK;
+ 	}
+ 
++	if (!enable && camss_csid_flame_sync_supported(csid))
++		camss_csid_flame_sync_set(csid, false);
+ 	if (!enable && csid->camss->res->version == CAMSS_8150) {
+ 		unsigned long flags;
+ 
+@@ -811,6 +876,20 @@
+ 		if (csid->flame_timing_powered && !csid->testgen.enabled)
+ 			csid->flame_timing_streams = csid->phy.en_vc;
+ 		spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
++		if (camss_csid_flame_sync_supported(csid)) {
++			ret = camss_csid_flame_sync_set(csid, true);
++			if (ret) {
++				spin_lock_irqsave(&csid->flame_timing_lock, flags);
++				csid->flame_timing_streams = 0;
++				spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
++				/* Undo only our own live CSID start. A power failure
++				 * must not touch registers. */
++				if (ret != -ENODEV)
++					csid->res->hw_ops->configure_stream(csid, 0);
++				csid->phy.need_vc_update = true;
++				return ret;
++			}
++		}
+ 	}
+ 
+ 	return 0;
+@@ -1346,7 +1425,7 @@
+ 
+ static const struct v4l2_subdev_core_ops csid_core_ops = {
+ 	.s_power = csid_set_power,
+-	.subscribe_event = v4l2_ctrl_subdev_subscribe_event,
++	.subscribe_event = csid_subscribe_event,
+ 	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
+ };
+ 
+diff -ruN base/drivers/media/platform/qcom/camss/camss-csid.h work/drivers/media/platform/qcom/camss/camss-csid.h
+--- base/drivers/media/platform/qcom/camss/camss-csid.h	2026-12-31 10:40:48.596468469 -0800
++++ work/drivers/media/platform/qcom/camss/camss-csid.h	2026-12-31 10:48:09.319245571 -0800
+@@ -18,6 +18,7 @@
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-mediabus.h>
+ #include <media/v4l2-subdev.h>
++#include "camss-flame-sof.h"
+ 
+ #define MSM_CSID_PAD_SINK 0
+ #define MSM_CSID_PAD_FIRST_SRC 1
+@@ -166,6 +167,9 @@
+ 	spinlock_t flame_timing_lock;
+ 	bool flame_timing_powered;
+ 	u8 flame_timing_streams;
++	bool flame_sof_active;
++	bool flame_sof_restore_mask;
++	struct flame_sof_ledger flame_sof;
+ 	struct csid_testgen_config testgen;
+ 	struct csid_phy_config phy;
+ 	struct v4l2_mbus_framefmt fmt[MSM_CSID_PADS_NUM];
+@@ -174,6 +178,11 @@
+ 	const struct csid_subdev_resources *res;
+ };
+ 
++bool camss_flame_sync_requested(void);
++bool camss_csid_flame_sync_supported(struct csid_device *csid);
++int camss_csid_flame_sync_set(struct csid_device *csid, bool enable);
++bool camss_csid_flame_sync_match(struct csid_device *csid, u64 ticks, u32 sequence);
++
+ int camss_csid_flame_timing_read(struct csid_device *csid, unsigned int rdi,
+ 				struct camss_flame_ticks *ticks);
+ 
+diff -ruN base/drivers/media/platform/qcom/camss/camss-flame-sof.h work/drivers/media/platform/qcom/camss/camss-flame-sof.h
+--- base/drivers/media/platform/qcom/camss/camss-flame-sof.h	1969-12-31 16:00:00.000000000 -0800
++++ work/drivers/media/platform/qcom/camss/camss-flame-sof.h	2026-12-31 10:40:48.641146876 -0800
+@@ -0,0 +1,71 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef CAMSS_FLAME_SOF_H
++#define CAMSS_FLAME_SOF_H
++
++#ifdef __KERNEL__
++#include <linux/types.h>
++#else
++#include <stdint.h>
++#include <stdbool.h>
++typedef uint32_t u32;
++typedef uint64_t u64;
++#endif
++
++#define FLAME_SOF_DEPTH 16
++struct flame_sof_entry {
++	u64 ticks;
++	u32 sequence;
++};
++struct flame_sof_ledger {
++	struct flame_sof_entry entries[FLAME_SOF_DEPTH];
++	u64 previous;
++	u32 next;
++	u32 consumed;
++	bool fault;
++};
++
++/* The register's previous latch must agree with the last observed IRQ.
++ * No inferred missing sequence numbers, one event per real fresh latch. */
++static inline bool flame_sof_record(struct flame_sof_ledger *l, u64 curr,
++				    u64 prev, u32 *sequence)
++{
++	struct flame_sof_entry *e;
++
++	if (l->fault)
++		return false;
++	if (!curr || (prev && prev >= curr) ||
++	    (l->previous && curr < l->previous) || l->next == (u32)~0U) {
++		l->fault = true;
++		return false;
++	}
++	if (curr == l->previous)
++		return false; /* duplicate IRQ/latch */
++	if (l->previous && prev != l->previous) {
++		l->fault = true; /* coalesced/lost SOF; never relabel */
++		return false;
++	}
++	*sequence = l->next++;
++	e = &l->entries[*sequence % FLAME_SOF_DEPTH];
++	e->sequence = *sequence;
++	e->ticks = curr;
++	l->previous = curr;
++	return true;
++}
++
++/* Only exact tick lookup in the known physical stream; require the actual
++ * existing VFE sequence to agree and every earlier frame to have matched.
++ * This deliberately refuses a warm-up/drop/IRQ gap rather than guessing. */
++static inline bool flame_sof_match(struct flame_sof_ledger *l, u64 ticks,
++				   u32 sequence)
++{
++	struct flame_sof_entry *e = &l->entries[sequence % FLAME_SOF_DEPTH];
++
++	if (l->fault || !ticks || sequence != l->consumed ||
++	    sequence >= l->next || e->sequence != sequence || e->ticks != ticks) {
++		l->fault = true;
++		return false;
++	}
++	l->consumed++;
++	return true;
++}
++#endif
+diff -ruN base/drivers/media/platform/qcom/camss/camss-flame-timing-trace.h work/drivers/media/platform/qcom/camss/camss-flame-timing-trace.h
+--- base/drivers/media/platform/qcom/camss/camss-flame-timing-trace.h	2026-12-31 10:53:00.544843190 -0800
++++ work/drivers/media/platform/qcom/camss/camss-flame-timing-trace.h	2026-12-31 10:53:00.690438690 -0800
+@@ -19,6 +19,7 @@
+ 		__field(u32, rdi)
+ 		__field(u32, sequence)
+ 		__field(u32, pair)
++		__field(u32, framesync)
+ 		__field(int, read_error)
+ 		__field(u64, vfe_eof_monotonic_ns)
+ 		__field(u64, host_boot_before_ns)
+@@ -40,6 +41,7 @@
+ 		__entry->rdi = s->rdi;
+ 		__entry->sequence = s->sequence;
+ 		__entry->pair = s->pair;
++		__entry->framesync = s->framesync;
+ 		__entry->read_error = s->read_error;
+ 		__entry->vfe_eof_monotonic_ns = s->vfe_eof_monotonic_ns;
+ 		__entry->host_boot_before_ns = s->host_boot_before_ns;
+@@ -53,9 +55,9 @@
+ 		__entry->candidate_sof = s->candidate_sof;
+ 		__entry->candidate_eof = s->candidate_eof;
+ 	),
+-	TP_printk("vfe=%u line=%u wm=%u csid=%u rdi=%u seq=%u pair=%u err=%d vb2_eof_mono=%llu boot_before=%llu boot_after=%llu counter_before=%llu counter_after=%llu sof_curr=%llu sof_prev=%llu eof_curr=%llu eof_prev=%llu candidate_sof=%llu candidate_eof=%llu",
++	TP_printk("vfe=%u line=%u wm=%u csid=%u rdi=%u seq=%u pair=%u framesync=%u err=%d vb2_eof_mono=%llu boot_before=%llu boot_after=%llu counter_before=%llu counter_after=%llu sof_curr=%llu sof_prev=%llu eof_curr=%llu eof_prev=%llu candidate_sof=%llu candidate_eof=%llu",
+ 		__entry->vfe, __entry->line, __entry->wm, __entry->csid, __entry->rdi,
+-		__entry->sequence, __entry->pair, __entry->read_error,
++		__entry->sequence, __entry->pair, __entry->framesync, __entry->read_error,
+ 		__entry->vfe_eof_monotonic_ns, __entry->host_boot_before_ns,
+ 		__entry->host_boot_after_ns, __entry->host_counter_before,
+ 		__entry->host_counter_after, __entry->sof_curr, __entry->sof_prev,
+diff -ruN base/drivers/media/platform/qcom/camss/camss-flame-timing.h work/drivers/media/platform/qcom/camss/camss-flame-timing.h
+--- base/drivers/media/platform/qcom/camss/camss-flame-timing.h	2026-12-31 10:53:00.511832956 -0800
++++ work/drivers/media/platform/qcom/camss/camss-flame-timing.h	2026-12-31 10:53:00.690073308 -0800
+@@ -75,6 +75,7 @@
+ struct camss_flame_timing_sample {
+ 	u32 vfe, line, wm, csid, rdi, sequence;
+ 	u32 pair;
++	u32 framesync; /* 0 not attempted, 1 exact physical ledger, 2 fault */
+ 	int read_error;
+ 	u64 vfe_eof_monotonic_ns; /* actually assigned to the VB2 buffer */
+ 	u64 host_boot_before_ns, host_boot_after_ns;
+diff -ruN base/drivers/media/platform/qcom/camss/camss-vfe-17x.c work/drivers/media/platform/qcom/camss/camss-vfe-17x.c
+--- base/drivers/media/platform/qcom/camss/camss-vfe-17x.c	2026-12-31 10:40:48.606333577 -0800
++++ work/drivers/media/platform/qcom/camss/camss-vfe-17x.c	2026-12-31 10:53:00.690739224 -0800
+@@ -473,7 +473,8 @@
+ 	unsigned int i, rdi;
+ 	unsigned long flags;
+ 
+-	if (!trace_rdi_timing_enabled() || camss->res->version != CAMSS_8150 ||
++	if ((!trace_rdi_timing_enabled() && !camss_flame_sync_requested()) ||
++	    camss->res->version != CAMSS_8150 ||
+ 	    line->id > VFE_LINE_RDI2 ||
+ 	    !of_machine_is_compatible("google,floral-sm8150"))
+ 		return;
+@@ -499,6 +500,9 @@
+ 	spin_lock_irqsave(&vfe->output_lock, flags);
+ 	line->output.flame_timing_csid = csid;
+ 	line->output.flame_timing_rdi = rdi;
++	line->output.flame_sync_expected = vfe->id == 0 && line->id == VFE_LINE_RDI0 &&
++			rdi == 0 && camss_csid_flame_sync_supported(csid);
++	line->output.flame_sync_fault = false;
+ 	line->output.flame_timing_pair = (struct camss_flame_pair_state) {};
+ 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+ }
+@@ -512,6 +516,8 @@
+ 		return;
+ 	spin_lock_irqsave(&vfe->output_lock, flags);
+ 	line->output.flame_timing_csid = NULL;
++	line->output.flame_sync_expected = false;
++	line->output.flame_sync_fault = false;
+ 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+ }
+ 
+@@ -616,7 +622,7 @@
+ 	u32 index;
+ 	u64 ts = ktime_get_ns();
+ 	struct camss_flame_timing_sample sample = {};
+-	bool emit = false;
++	bool emit = false, sync_error = false;
+ 
+ 	spin_lock_irqsave(&vfe->output_lock, flags);
+ 
+@@ -640,7 +646,8 @@
+ 	ready_buf->vb.vb2_buf.timestamp = ts;
+ 	ready_buf->vb.sequence = output->sequence++;
+ 
+-	if (output->flame_timing_csid && trace_rdi_timing_enabled()) {
++	if (output->flame_timing_csid &&
++	    (trace_rdi_timing_enabled() || output->flame_sync_expected)) {
+ 		struct csid_device *csid = output->flame_timing_csid;
+ 
+ 		sample.vfe = vfe->id;
+@@ -663,7 +670,22 @@
+ 						      &sample.candidate_eof);
+ 		else
+ 			output->flame_timing_pair = (struct camss_flame_pair_state) {};
+-		emit = true;
++		if (output->flame_sync_expected) {
++			/* Never change the VFE sequence or EOF timestamp. Confirm
++			 * exact QTimer latch correspondence or reject this trial. */
++			sync_error = output->flame_sync_fault || sample.read_error ||
++				(sample.pair != FLAME_PAIR_FIRST &&
++				 sample.pair != FLAME_PAIR_CONTIGUOUS_CANDIDATE) ||
++				!camss_csid_flame_sync_match(csid, sample.candidate_sof,
++							    sample.sequence);
++			if (sync_error && !output->flame_sync_fault)
++				dev_err_ratelimited(vfe->camss->dev,
++					"Flame CSID/VFE frame sync mismatch seq=%u pair=%u err=%d\n",
++					sample.sequence, sample.pair, sample.read_error);
++			output->flame_sync_fault |= sync_error;
++			sample.framesync = sync_error ? 2 : 1;
++		}
++		emit = trace_rdi_timing_enabled();
+ 	}
+ 
+ 	index = 0;
+@@ -682,7 +704,7 @@
+ 
+ 	if (emit)
+ 		trace_rdi_timing(&sample);
+-	vb2_buffer_done(&ready_buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
++	vb2_buffer_done(&ready_buf->vb.vb2_buf, sync_error ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+ 
+ 	return;
+ 
+diff -ruN base/drivers/media/platform/qcom/camss/camss-vfe.h work/drivers/media/platform/qcom/camss/camss-vfe.h
+--- base/drivers/media/platform/qcom/camss/camss-vfe.h	2026-12-31 10:40:48.627082796 -0800
++++ work/drivers/media/platform/qcom/camss/camss-vfe.h	2026-12-31 10:40:48.747444993 -0800
+@@ -83,6 +83,8 @@
+ 	/* Optional tracing-only graph binding; under vfe->output_lock. */
+ 	struct csid_device *flame_timing_csid;
+ 	u8 flame_timing_rdi;
++	bool flame_sync_expected;
++	bool flame_sync_fault;
+ 	struct camss_flame_pair_state flame_timing_pair;
+ 
+ 	int wait_reg_update;
