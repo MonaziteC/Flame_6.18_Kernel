@@ -1,0 +1,117 @@
+--- a/listener.c
++++ b/listener.c
+@@ -3,6 +3,7 @@
+ #include <stdint.h>
+ #include <stdbool.h>
+ #include <stddef.h>
++#include "flame_ssc_recovery_contract.h"
+ extern int __system_property_get(const char*,char*),__system_property_set(const char*,const char*);
+ extern int __android_log_print(int,const char*,const char*,...);
+ extern int * __errno(void);
+@@ -25,10 +26,51 @@
+ static bool is(const char*k,const char*v){
+  char b[96]={0};return __system_property_get(k,b)>0&&!strcmp(b,v);
+ }
+-static bool allowed(void){
++static bool allowed_base(void){
+  return getuid()==1000&&geteuid()==1000&&getgid()==1000&&getegid()==1000&&
+  is("ro.product.vendor.device","flame")&&is("ro.boot.flame_sensor_registry","1")&&
+- is(BASE "registry_ready","1")&&is(BASE "ssc_ready","1")&&is(BASE "first_hal_released","0");
++ is(BASE "registry_ready","1")&&is(BASE "ssc_ready","1");
++}
++static bool allowed(void){
++ return allowed_base()&&is(BASE "first_hal_released","0");
++}
++static struct flame_epoch get_epoch(const char *key){
++ char b[96]={0};
++ int n=__system_property_get(key,b);
++ if(n<0||n>=(int)sizeof b||b[n])
++  return (struct flame_epoch){FLAME_EPOCH_INVALID,0};
++ if(!n)return (struct flame_epoch){FLAME_EPOCH_ABSENT,0};
++ return flame_parse_epoch(b);
++}
++static int set_epoch(const char *key,uint32_t epoch){
++ char b[16];
++ int n=snprintf(b,sizeof b,"%u",epoch);
++ if(n<1||(size_t)n>=sizeof b)return -1;
++ return __system_property_set(key,b);
++}
++static struct flame_recovery_view recovery_view(void){
++ return (struct flame_recovery_view){
++  .paired_registry_ssc=allowed_base(),
++  .initial_hal_released=is(BASE "first_hal_released","1"),
++  .init_recovery_armed=is(BASE "recovery_attempted","1"),
++  .gate_attach=is(BASE "recovery_phase","attach"),
++  .ack_cleared=is(ACK,"0"),
++  .boot_epoch=get_epoch(BASE "boot_epoch"),
++  .old_listener_epoch=get_epoch(BASE "listener_epoch"),
++  .desired_epoch=get_epoch(BASE "recovery_epoch"),
++  .attempt_epoch=get_epoch(BASE "listener_attempt_epoch")
++ };
++}
++static void record_boot_epoch(struct flame_epoch initial){
++ /* Optional for the old first boot. Never withhold its genuine ACK solely
++  * because the new read-only epoch observer is unavailable. In that case
++  * runtime recovery remains unauthorized. */
++ struct flame_epoch now=get_epoch(BASE "boot_epoch");
++ struct flame_epoch previous=get_epoch(BASE "listener_epoch");
++ if(flame_epoch_eq(initial,now)&&
++    (previous.state==FLAME_EPOCH_ABSENT||flame_epoch_eq(previous,initial))&&
++    !set_epoch(BASE "listener_epoch",initial.value))return;
++ __android_log_print(5,TAG,"SLPI epoch baseline unavailable; runtime re-attach not armed");
+ }
+ static bool ack;
+ static void mark(const char*s,int rc,int e){
+@@ -41,10 +83,31 @@
+ }
+ #define STEP(label,call) do {mark(label,0,0);*__errno()=0;int r=(call);if(r)return fail(label,r);}while(0)
+ int main(int argc,char**argv){
+- if(argc!=2||strcmp(argv[1],"sensorspd")||!allowed()||is(ACK,"1"))return fail("guard",-1);
++ if(argc!=2||strcmp(argv[1],"sensorspd"))return fail("guard",-1);
++ const bool first=allowed()&&!is(ACK,"1");
++ uint32_t retry_epoch=0;
++ struct flame_epoch initial_epoch={FLAME_EPOCH_ABSENT,0};
++ if(first){
++  initial_epoch=get_epoch(BASE "boot_epoch");
++ }else{
++  struct flame_recovery_view v=recovery_view();
++  if(!flame_recovery_entry(&v))return fail("recovery_guard",-1);
++  retry_epoch=v.desired_epoch.value;
++ }
+  unsigned long set=1UL<<13;
+  if(signal(14,0)==(void*)-1||sigprocmask(1,&set,0))return fail("timer",-1);
+  alarm(27);
++ if(!first){
++  /* Commit the one-shot process latch before opening a native handle.
++   * A stale old ACK may be cleared only after the gate's attach phase
++   * (old service STOPPED, real later kernel epoch) authorizes this process.
++   * Init must still serialize starts: properties themselves are not CAS. */
++  STEP("recovery_attempt",set_epoch(BASE "listener_attempt_epoch",retry_epoch));
++  STEP("recovery_clear_ack",__system_property_set(ACK,"0"));
++  STEP("recovery_clear_error",__system_property_set(BASE "rpc_failed","0"));
++  struct flame_recovery_view v=recovery_view();
++  if(!flame_recovery_finish(&v,retry_epoch))return fail("recovery_window_closed",-1);
++ }
+  STEP("registry",flame_registry_ready());
+  unsigned pd=~0u,h=~0u,ev=~0u;
+  STEP("static_pd",remote_handle_open(PREFIX "createstaticpd:sensorspd",&pd));
+@@ -58,7 +121,18 @@
+  long n=readlink(path,target,63);
+  if(n<1||n>=63)return fail("readlink",-1);
+  target[n]=0;if(strcmp(target,"anon_inode:[eventfd]"))return fail("fd_kind",-1);
+- if(!allowed())return fail("window_closed",-1);
++ if(first){
++  if(!allowed())return fail("window_closed",-1);
++  record_boot_epoch(initial_epoch);
++ }else{
++  struct flame_recovery_view v=recovery_view();
++  if(!flame_recovery_finish(&v,retry_epoch))return fail("recovery_window_closed",-1);
++  /* Actual register method0 and validated eventfd have succeeded.
++   * Publish the desired listener epoch before ACK so the gate cannot
++   * mistake an old ACK for this registration. The gate must verify the
++   * real current kernel epoch again, actual inventory and service alive. */
++  STEP("recovery_epoch",set_epoch(BASE "listener_epoch",retry_epoch));
++ }
+  STEP("publish",__system_property_set(ACK,"1"));
+  ack=true;alarm(0);mark("registered",0,0);
+  struct pfd p={(int)ev,1,0};bool seen=false;

@@ -1,0 +1,34 @@
+--- a/flame_ssc_gate.c
++++ b/flame_ssc_gate.c
+@@ -233,9 +233,10 @@
+     for(unsigned i=0;i<3;i++)if(pf[i].fd>=0)close(pf[i].fd);
+     snapshot(lanes,why);return ok;
+ }
+-static int publish(void *unused) {
+-    (void)unused;
++#include "recovery_gate.inc"
++static int publish(void *opaque) {
+     if(native_sdsp()!=1)return -1;
++    rp_record_cold_epoch((struct ctx*)opaque);
+     return __system_property_set(SSC_READY_PROP,"1")==0?1:-1;
+ }
+ int main(int argc,char **argv) {
+@@ -246,14 +247,16 @@
+         return pause_ms(NULL,50000)!=0;
+     }
+     bool waiter=argc==2&&!strcmp(argv[1],"--wait");
+-    if((argc!=1&&!waiter)||getuid()!=1000||geteuid()!=1000||getgid()!=1000||getegid()!=1000)return 1;
++    bool recovery=argc==2&&!strcmp(argv[1],"--recover");
++    if((argc!=1&&!waiter&&!recovery)||getuid()!=1000||geteuid()!=1000||getgid()!=1000||getegid()!=1000)return 1;
+     /* Startup is finite even if kernel IO or the property service hangs. */
+     struct sigaction sa={.sa_handler=SIG_DFL};sigset_t set;
+     sigemptyset(&sa.sa_mask);sigemptyset(&set);sigaddset(&set,SIGALRM);
+     if(sigaction(SIGALRM,&sa,NULL)||sigprocmask(SIG_UNBLOCK,&set,NULL))return 1;
+-    alarm(waiter?34:22);
++    alarm(recovery?73:waiter?34:22);
+     struct ctx c={.sysfs=sys_root()};
+     if(c.sysfs<0)return 1;
++    if(recovery){int rc=rp_runtime(&c);close(c.sysfs);return rc;}
+     if(waiter){
+         int64_t now=monotonic_ms(NULL);if(now<0)goto wait_fail;
+         int64_t end=now+30000;

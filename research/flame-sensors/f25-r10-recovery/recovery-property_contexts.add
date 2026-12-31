@@ -1,0 +1,10 @@
+# Existing three narrowly scoped property authorities are retained.
+vendor.flame.sensor.boot_epoch u:object_r:vendor_flame_ssc_ready_prop:s0 exact string
+vendor.flame.sensor.recovery_epoch u:object_r:vendor_flame_ssc_ready_prop:s0 exact string
+vendor.flame.sensor.recovery_phase u:object_r:vendor_flame_ssc_ready_prop:s0 exact enum idle armed reuse retire attach ready failed
+vendor.flame.sensor.listener_epoch u:object_r:vendor_flame_listener_reg_prop:s0 exact string
+vendor.flame.sensor.listener_attempt_epoch u:object_r:vendor_flame_listener_reg_prop:s0 exact string
+vendor.flame.sensor.first_hal_started u:object_r:vendor_flame_first_hal_prop:s0 exact bool
+vendor.flame.sensor.recovery_attempted u:object_r:vendor_flame_first_hal_prop:s0 exact bool
+vendor.flame.sensor.recovery_listener_started u:object_r:vendor_flame_first_hal_prop:s0 exact bool
+vendor.flame.sensor.recovery_hal_started u:object_r:vendor_flame_first_hal_prop:s0 exact bool
