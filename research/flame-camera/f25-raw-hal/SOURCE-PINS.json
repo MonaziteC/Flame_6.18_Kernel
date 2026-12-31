@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "public_sparse_archive_pins": {
+    "libnativewindow": {
+      "repo": "platform/frameworks/native",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "libs/nativewindow/include",
+      "archive_sha256": "fbb3bcdfc1c28994d3d74a1541841e2bf8d5378dcade52eb008f461d96aa23ed"
+    },
+    "arect": {
+      "repo": "platform/frameworks/native",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "libs/arect/include",
+      "archive_sha256": "1aea5f4da1bef4e16682d31868c3fb868f6229f217984659aa23a458e4b44973"
+    },
+    "binder-ndk-cpp": {
+      "repo": "platform/frameworks/native",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "libs/binder/ndk/include_cpp",
+      "archive_sha256": "2d69c05db0bcc16062f8c805a161035f307e37b7f9203e10b57c7a56071b8017"
+    },
+    "binder-ndk-ndk": {
+      "repo": "platform/frameworks/native",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "libs/binder/ndk/include_ndk",
+      "archive_sha256": "34c15a35c8be5967f46f07bfa1f070fca43ae4c30b6d6c30350fe2c86155b9ab"
+    },
+    "binder-ndk-platform": {
+      "repo": "platform/frameworks/native",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "libs/binder/ndk/include_platform",
+      "archive_sha256": "d025d4e58fa41536fed19d1fd16fff7b253812419457b76a018ce6e4d6bd6991"
+    },
+    "mapper-stable-c": {
+      "repo": "platform/hardware/interfaces",
+      "revision": "0162af698935100a590b7359581ac8b1b80693e5",
+      "subtree": "graphics/mapper/stable-c",
+      "archive_sha256": "11563964c9464dba858ca1d88192ee8dd4c9275edd484d38e22688f54696a4a0"
+    },
+    "common-aidl-v2": {
+      "repo": "platform/hardware/interfaces",
+      "revision": "0162af698935100a590b7359581ac8b1b80693e5",
+      "subtree": "common/aidl/aidl_api/android.hardware.common/2",
+      "archive_sha256": "0186840857cba773391e3e8393c69bd72a8dd474a23a12a74e179990006bb4a1"
+    },
+    "graphics-aidl-v7": {
+      "repo": "platform/hardware/interfaces",
+      "revision": "0162af698935100a590b7359581ac8b1b80693e5",
+      "subtree": "graphics/common/aidl/aidl_api/android.hardware.graphics.common/7",
+      "archive_sha256": "01437fdb765e0cc11a24cb03fddc7381e593a7f8abd5c62ac590cf6a6bd12635"
+    },
+    "libdrm": {
+      "repo": "platform/external/libdrm",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "",
+      "archive_sha256": "3287e1a359948c87879b16f498c2210580e9ce2dbbf25cf80a2960f484c60b4b"
+    },
+    "libbase": {
+      "repo": "platform/system/libbase",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "include",
+      "archive_sha256": "eadde2225c07911c85d0ac05bda73a89279f3068ff38a2af4bc5df2287264c62"
+    },
+    "libdmabufheap": {
+      "repo": "platform/system/memory/libdmabufheap",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "include",
+      "archive_sha256": "11b5e807f87866daf8c7398c5c0d9f05b14fd08cd67c8602818c9698efd0b075"
+    },
+    "nativebase": {
+      "repo": "platform/frameworks/native",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "libs/nativebase/include",
+      "archive_sha256": "94b034bcf4c176c885041bf869e3d872201b6a00f5eb55186355159e60968b72"
+    },
+    "libsystem": {
+      "repo": "platform/system/core",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "libsystem/include",
+      "archive_sha256": "8ef577bfb7a6d1e9db2090e064a9a40bbdf2f2a8658f7225380dbfb7b4fe1ee2"
+    },
+    "libsync": {
+      "repo": "platform/system/core",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "libsync/include",
+      "archive_sha256": "5d773b7c427193315f8e64a0480fd1e9305ed7e1201d0a344d11f69e8ecbfae0"
+    },
+    "liblog-inc": {
+      "repo": "platform/system/logging",
+      "revision": "refs/tags/android-17.0.0_r1",
+      "subtree": "liblog/include",
+      "archive_sha256": "347c2db43a9dbe739848d290d273ed1bdcd3b12d71a0e7294e18f4c3ab0f2d79"
+    },
+    "minigbm": {
+      "repo": "platform/external/minigbm",
+      "revision": "ce79bbee67b3e2ea7abb110e1415e9ceceaa6471",
+      "subtree": "",
+      "archive_sha256": "1ac5dce9231619a95f3e9108e95f32a3a7212ba3a223504767be29999dadd067"
+    }
+  },
+  "host_aidl": {
+    "repo": "platform/prebuilts/build-tools",
+    "tag": "android-17.0.0_r1",
+    "binary": "linux-x86/bin/aidl",
+    "aidl_sha256": "ef7dbae179835f556eeda07c09820d392727cc19db0e41218b9b20e348b4dfe5",
+    "host_libcxx_sha256": "613fd08cc473b0a3ebbe51550cf5166c1c7561af7d8562051e10910335cd35f4"
+  },
+  "clang21": {
+    "repo": "platform/prebuilts/clang/host/linux-x86",
+    "tag": "android-16.0.0_r4",
+    "directory": "clang-r574158",
+    "compiler_blob_git_sha1": "056581a619d6facd0ccba8d7f473470f03bd1d66",
+    "llvm_source_revision": "9f872551d3c681d06fd303b36f16ed5c274735eb",
+    "compiler_binary_sha256": "41dc865dd95e0639e75e14335fad5c486fb4a36324359c027fffac938b59efe2",
+    "arm64_platform_config_sha256": "868f5541abf63f98e42552e35dd41b7623781746300f9381d4e3f003d0c5e700"
+  },
+  "component_source_pins": {
+    "R6_core_patch_sha256": "f0e7e7c6772f471d90be4ac1fbe1f0dfeb8338b8c97efc522b7c7bcd2b7f2509",
+    "R7_equivalent_patch_sha256": "cfba6c65ac44799e4496fca7541a0ac0106c06a254dae3c5aadb18497ea385e0",
+    "metadata5_sha256": "95ed77069d39c84bbe1980257198a6bfa33033dc9a6c05655d3491b75453e61f",
+    "metadata5_review2_sha256": "34b445cbebd1f906dd18a70cca246fe8bd24e50eb84e54e99dad609af0d5d7ba"
+  }
+}

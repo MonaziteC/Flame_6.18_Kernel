@@ -1,0 +1,15 @@
+--- a/build-media-deps.py
++++ b/build-media-deps.py
+@@ -10,9 +10,9 @@
+ cc=str(bin/'aarch64-linux-android35-clang');cxx=cc+'++';ar=str(bin/'llvm-ar')
+ p=out/'prefix';inc=p/'include';lib=p/'lib';pc=lib/'pkgconfig'
+ inc.mkdir(parents=True,exist_ok=resume);pc.mkdir(parents=True,exist_ok=resume)
+-expected={'libjpeg-turbo':'6a656a99011af1bbbaf5929c8ee767117eab287a225e5406f91c2e439b5454ed',
+-          'libexif':'17999b51a13c9220bb5abde992c793c89ad32c88d1b0173607c879c4820dd7a4',
+-          'libyuv':'b8fefb078042f5c2a8ae82068fce51fbc206aa13d44946f7f470b14501ea9b48'}
++expected={'libjpeg-turbo':'99cec5b194b467f12374d09928b0ccb06450c500edd7c56da244569a86dc9556',
++          'libexif':'0598fa1a5e1918f5fe6faa08c7aacd36004afe5740b72e9ea5c5d50ee7abf4fb',
++          'libyuv':'14cbc0bfddfb6daeb04cc9b2c52ba9538b6482790e9bc1d015b89821d1e61d5c'}
+ def digest(f):return hashlib.file_digest(f.open('rb'),'sha256').hexdigest()
+ for k,h in expected.items():assert digest(src/(k+'.tgz'))==h
+ def lists(s,key='srcs'):

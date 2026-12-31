@@ -1,0 +1,17 @@
+--- a/msm.c
++++ b/msm.c
+@@ -266,6 +266,14 @@
+ 	drv_modify_combination(drv, DRM_FORMAT_YVU420, &LINEAR_METADATA,
+ 			       BO_USE_CAMERA_READ | BO_USE_CAMERA_WRITE);
+ 
++	/* Flame Android RAW_SENSOR (HAL RAW16 -> DRM R16). Camera producer
++	 * and CPU ImageReader only, strictly linear single plane. Never add
++	 * R16 to render/texture lists or UBWC combination generation. */
++	drv_add_combination(drv, DRM_FORMAT_R16, &LINEAR_METADATA,
++			    BO_USE_CAMERA_WRITE | BO_USE_LINEAR |
++			    BO_USE_SW_READ_OFTEN | BO_USE_SW_READ_RARELY |
++			    BO_USE_SW_WRITE_OFTEN | BO_USE_SW_WRITE_RARELY);
++
+ 	/* Android CTS tests require this. */
+ 	drv_add_combination(drv, DRM_FORMAT_BGR888, &LINEAR_METADATA, BO_USE_SW_MASK);
+ 

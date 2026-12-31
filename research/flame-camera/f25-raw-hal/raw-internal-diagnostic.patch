@@ -1,0 +1,195 @@
+--- a/src/android/camera_device.h
++++ b/src/android/camera_device.h
+@@ -8,6 +8,10 @@
+ #pragma once
+ 
+ #include <map>
++#if defined(FLAME_RAW_DIAGNOSTIC) && FLAME_RAW_DIAGNOSTIC
++#include <chrono>
++#include <libcamera/framebuffer_allocator.h>
++#endif
+ #include <memory>
+ #include <queue>
+ #include <vector>
+@@ -122,6 +126,13 @@
+ 	const camera3_callback_ops_t *callbacks_;
+ 
+ 	std::vector<CameraStream> streams_;
++#if defined(FLAME_RAW_DIAGNOSTIC) && FLAME_RAW_DIAGNOSTIC
++	/* Research-only: no Android stream advertised, no app buffer or image saved. */
++	std::unique_ptr<libcamera::FrameBufferAllocator> rawDiagAllocator_;
++	libcamera::Stream *rawDiagStream_ = nullptr;
++	unsigned int rawDiagIssued_ = 0;
++	std::chrono::steady_clock::time_point rawDiagDeadline_{};
++#endif
+ 
+ 	libcamera::Mutex descriptorsMutex_ LIBCAMERA_TSA_ACQUIRED_AFTER(stateMutex_);
+ 	std::queue<std::unique_ptr<Camera3RequestDescriptor>> descriptors_
+--- a/src/android/camera_request.h
++++ b/src/android/camera_request.h
+@@ -79,6 +79,9 @@
+ 	libcamera::FrameBuffer *internalFrame_ = nullptr;
+ 	CameraStream *secondInternalOwner_ = nullptr;
+ 	libcamera::FrameBuffer *secondInternalFrame_ = nullptr;
++#if defined(FLAME_RAW_DIAGNOSTIC) && FLAME_RAW_DIAGNOSTIC
++	libcamera::FrameBuffer *rawDiagFrame_ = nullptr; // no ownership; held by CameraDevice until flush
++#endif
+ #endif
+ 
+ 	uint32_t frameNumber_ = 0;
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -6,6 +6,13 @@
+  */
+ 
+ #include "camera_device.h"
++#if defined(FLAME_RAW_DIAGNOSTIC) && FLAME_RAW_DIAGNOSTIC
++#include <atomic>
++#include <chrono>
++#include <libcamera/property_ids.h>
++#include <libcamera/internal/dma_buf_allocator.h>
++#include <libcamera/internal/mapped_framebuffer.h>
++#endif
+ #ifdef FLAME_CAMERA_HAL
+ #include "flame_raw_metadata.h"
+ #endif
+@@ -470,6 +477,10 @@
+ 	flushLocked();
+ 	MutexLocker stateLock(stateMutex_);
+ 	streams_.clear();
++#if defined(FLAME_RAW_DIAGNOSTIC) && FLAME_RAW_DIAGNOSTIC
++	if(rawDiagAllocator_) LOG(HAL,Info)<<"FlameRawDiag finished submitted="<<rawDiagIssued_;
++	rawDiagAllocator_.reset();rawDiagStream_=nullptr;rawDiagIssued_=0;
++#endif
+ 	config_.reset();
+ 	lastSettings_ = {};
+ 	state_ = State::Stopped;
+@@ -605,7 +616,49 @@
+ 	if(config->validate()==CameraConfiguration::Invalid||config->size()!=roles.size())return -EINVAL;
+ 	if(processed){const auto&cfg=config->at(0);if(cfg.pixelFormat!=formats::NV12||cfg.size!=expected||cfg.stride<expected.width)return -EINVAL;}
+ 	if(raw){const auto&cfg=config->at(rawIndex);if(cfg.pixelFormat!=rawFormat||cfg.size!=rawSize||cfg.stride!=rawSize.width*2||cfg.frameSize!=cfg.stride*rawSize.height)return -EINVAL;}
+-	int ret=camera_->configure(config.get());if(ret)return ret;config_=std::move(config);
++	int ret;
++#if defined(FLAME_RAW_DIAGNOSTIC) && FLAME_RAW_DIAGNOSTIC
++	/* One controlled attempt per loaded HAL process, only when the normal RAW
++	 * capability remains gated off. Never create an Android RAW stream or
++	 * change advertised capabilities. Any validation/allocation failure falls
++	 * back to the original processed configuration before starting capture. */
++	static std::atomic<bool> attempted{false};
++	if(processed&&!raw&&!capabilities_.flameRawReady()&&!attempted.exchange(true)){
++		try {
++			auto test=camera_->generateConfiguration({StreamRole::StillCapture,StreamRole::Raw});
++			if(test&&test->size()==2){
++				auto &preview=test->at(0);auto &native=test->at(1);
++				preview.pixelFormat=formats::NV12;preview.size=expected;preview.colorSpace=ColorSpace::Sycc;
++				const PixelFormat actual=native.pixelFormat;
++				native.size=Size(4032,3024);native.colorSpace=ColorSpace::Raw;
++				const auto cfa=camera_->properties().get(properties::draft::ColorFilterArrangement);
++				int order=actual==formats::SRGGB16?0:actual==formats::SGRBG16?1:
++				          actual==formats::SGBRG16?2:actual==formats::SBGGR16?3:-1;
++				if(cfa&&*cfa==order&&order>=0&&
++				   test->validate()!=CameraConfiguration::Invalid&&test->size()==2&&
++				   preview.pixelFormat==formats::NV12&&preview.size==expected&&
++				   native.pixelFormat==actual&&native.size==Size(4032,3024)&&
++				   native.stride==8064&&native.frameSize==24385536&&
++				   native.bufferCount<=4&&!camera_->configure(test.get())){
++					auto alloc=std::make_unique<FrameBufferAllocator>(camera_);
++					Stream *st=test->at(1).stream();
++					if(st&&alloc->allocate(st)>0&&alloc->buffers(st).size()<=4&&!alloc->buffers(st).empty()){
++						rawDiagStream_=st;rawDiagAllocator_=std::move(alloc);
++						rawDiagIssued_=0;rawDiagDeadline_=std::chrono::steady_clock::now()+std::chrono::seconds(8);
++						config_=std::move(test);
++						LOG(HAL,Info)<<"FlameRawDiag configured raw="<<actual.toString()<<" 4032x3024 stride=8064 max=4 deadline_s=8 CALIBRATION_UNVERIFIED";
++					}
++				}
++			}
++		} catch(...) {rawDiagAllocator_.reset();rawDiagStream_=nullptr;config_.reset();}
++		if(!rawDiagAllocator_)LOG(HAL,Warning)<<"FlameRawDiag skipped: dual configure/allocate not established; preview fallback";
++	}
++	if(!config_){
++		ret=camera_->configure(config.get());if(ret)return ret;config_=std::move(config);
++	}
++#else
++	ret=camera_->configure(config.get());if(ret)return ret;config_=std::move(config);
++#endif
+ 	streams_.reserve(stream_list->num_streams);
+ 	CameraStream *owners[2]={};
+ 	for(unsigned i=0;i<stream_list->num_streams;i++){
+@@ -614,7 +667,11 @@
+ 		s->usage|=GRALLOC_USAGE_HW_CAMERA_WRITE|GRALLOC_USAGE_SW_WRITE_OFTEN;
+ 		streams_.emplace_back(this,config_.get(),owners[idx]?CameraStream::Type::Mapped:CameraStream::Type::Internal,s,owners[idx],idx);
+ 		ret=streams_.back().configure();
+-		if(ret){streams_.clear();config_.reset();return ret;}
++		if(ret){streams_.clear();
++#if defined(FLAME_RAW_DIAGNOSTIC) && FLAME_RAW_DIAGNOSTIC
++			rawDiagAllocator_.reset();rawDiagStream_=nullptr;
++#endif
++			config_.reset();return ret;}
+ 		if(!owners[idx])owners[idx]=&streams_.back();
+ 	}
+ 	for (auto &stream : streams_) stream.camera3Stream()->priv = &stream;
+@@ -1125,6 +1182,19 @@
+ 		}
+ 		ret=processControls(descriptor.get());
+ 		if (ret) return ret;
++#if defined(FLAME_RAW_DIAGNOSTIC) && FLAME_RAW_DIAGNOSTIC
++		/* Use different allocator buffers exactly once. No descriptor needs to
++		 * return them to a pool, and camera_->stop drains them before freeing. */
++		if(rawDiagAllocator_&&rawDiagStream_&&rawDiagIssued_<4&&
++		   std::chrono::steady_clock::now()<rawDiagDeadline_){
++			const auto &bufs=rawDiagAllocator_->buffers(rawDiagStream_);
++			if(rawDiagIssued_<bufs.size()){
++				FrameBuffer *b=bufs[rawDiagIssued_++].get();
++				if(!descriptor->request_->addBuffer(rawDiagStream_,b))descriptor->rawDiagFrame_=b;
++				else LOG(HAL,Warning)<<"FlameRawDiag addBuffer refused";
++			}
++		}
++#endif
+ 		request=descriptor->request_.get();
+ 		auto *raw=descriptor.get();
+ 		{
+@@ -1376,6 +1446,44 @@
+ {
+ 	Camera3RequestDescriptor *descriptor =
+ 		reinterpret_cast<Camera3RequestDescriptor *>(request->cookie());
++#if defined(FLAME_RAW_DIAGNOSTIC) && FLAME_RAW_DIAGNOSTIC
++	if(auto *r=descriptor->rawDiagFrame_){
++		const auto *p=descriptor->internalFrame_;
++		const auto &m=r->metadata();
++		bool pair=request->status()==Request::RequestComplete&&p&&
++			m.status==FrameMetadata::FrameSuccess&&p->metadata().status==FrameMetadata::FrameSuccess&&
++			m.sequence==p->metadata().sequence&&m.timestamp&&m.timestamp==p->metadata().timestamp&&
++			r->planes().size()==1&&m.planes().size()==1&&m.planes()[0].bytesused==24385536;
++		unsigned sampled=0,above10=0,lowBits=0,zero=0;
++		try {
++			if(pair){
++				DmaSyncer sync(r->planes()[0].fd,DmaSyncer::SyncType::Read);
++				if(!sync.isActive())pair=false;
++				if(pair){
++					MappedFrameBuffer map(r,MappedFrameBuffer::MapFlag::Read);
++					pair=map.isValid()&&map.planes().size()==1&&map.planes()[0].size()>=24385536;
++					if(pair){
++						const uint8_t *data=map.planes()[0].data();
++						/* Non-image aggregate only; bounded full-frame sample scan, never save
++						 * pixel values, spatial positions or a frame fingerprint. */
++						for(size_t off=0;off<24385536;off+=2){
++							unsigned v=unsigned(data[off])|(unsigned(data[off+1])<<8);
++							++sampled;above10+=v>1023;lowBits+=(v&3)!=0;zero+=v==0;
++						}
++					}
++				}
++				if(!sync.finish())pair=false;
++			}
++		} catch(...) {pair=false;}
++		const auto &md=request->metadata();
++		LOG(HAL,Info)<<"FlameRawDiag paired="<<pair<<" reqSeq="<<request->sequence()
++			<<" rawSeq="<<m.sequence<<" previewSeq="<<(p?p->metadata().sequence:0)
++			<<" eofNs="<<m.timestamp<<" used="<<(m.planes().empty()?0:m.planes()[0].bytesused)
++			<<" samples="<<sampled<<" invalid10="<<above10<<" lowBits="<<lowBits<<" zeros="<<zero
++			<<" gainField="<<bool(md.get(controls::AnalogueGain))<<" expField="<<bool(md.get(controls::ExposureTime))
++			<<" SOE_UNVERIFIED APPLIED_CONTROLS_UNVERIFIED NO_ANDROID_RAW";
++	}
++#endif
+ 
+ 	/*
+ 	 * Prepare the capture result for the Android camera stack.

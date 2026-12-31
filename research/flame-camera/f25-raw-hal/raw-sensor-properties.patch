@@ -1,0 +1,73 @@
+--- a/src/libcamera/property_ids_core.yaml
++++ b/src/libcamera/property_ids_core.yaml
+@@ -701,4 +701,22 @@
+ 
+         Different cameras may report identical devices.
+ 
++  - FlameExposureTimeRangeNs:
++      type: int64_t
++      size: [2]
++      description: |
++        Flame rear sensor read-only programmed exposure range in nanoseconds,
++        calculated from actual V4L2 line time and exposure bounds after a
++        successful camera configuration. Zero pair means unverified. This
++        property does not advertise manual exposure control.
++
++  - FlameAnalogueGainRange:
++      type: float
++      size: [2]
++      description: |
++        Flame rear sensor read-only analogue gain range (unitless), calculated
++        using the IMX363 register-code transfer function and actual configured
++        V4L2 control bounds. Zero pair means unverified. This property does not
++        advertise manual gain control or ISO calibration.
++
+ ...
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -28,6 +28,7 @@
+ #include <libcamera/camera.h>
+ #include <libcamera/control_ids.h>
+ #include <libcamera/formats.h>
++#include <libcamera/property_ids.h>
+ #include <libcamera/request.h>
+ #include <libcamera/stream.h>
+ 
+@@ -1581,6 +1582,37 @@
+ 		ControlInfoMap::Map map(data->controlInfo_.begin(), data->controlInfo_.end());
+ 		map.insert_or_assign(&controls::FrameDurationLimits, ControlInfo(frameUs, frameUs));
+ 		data->controlInfo_ = ControlInfoMap(std::move(map), controls::controls);
++		/* Read-only bounds, not permission to send manual sensor controls.
++		 * The configured mode refreshes V4L2 controls (including exposure
++		 * max after VBLANK). Use actual line length and pixel rate. */
++		std::array<int64_t, 2> exposureNs{};
++		std::array<float, 2> gainRange{};
++		const auto &sensorControls = data->sensor_->controls();
++		auto exp = sensorControls.find(V4L2_CID_EXPOSURE);
++		auto gain = sensorControls.find(V4L2_CID_ANALOGUE_GAIN);
++		if (exp != sensorControls.end()) {
++			int32_t low = exp->second.min().get<int32_t>();
++			int32_t high = exp->second.max().get<int32_t>();
++			/* V4L2 lines, first-row integration time. Bound multiplications
++			 * and verify the programmed frame can contain the range. */
++			if (low > 0 && high >= low && uint64_t(high) < frame &&
++			    line <= uint64_t(INT64_MAX) / 1000000000ULL / uint64_t(high)) {
++				uint64_t lo = line * uint64_t(low) * 1000000000ULL;
++				uint64_t hi = line * uint64_t(high) * 1000000000ULL;
++				exposureNs = { int64_t(lo / info.pixelRate), int64_t(hi / info.pixelRate) };
++			}
++		}
++		if (gain != sensorControls.end()) {
++			int32_t low = gain->second.min().get<int32_t>();
++			int32_t high = gain->second.max().get<int32_t>();
++			/* Same sensor-specific transfer function as the IMX363 IPA helper;
++			 * do not publish nominal ISO as raw register value. */
++			if (low >= 0 && high >= low && high <= 480)
++				gainRange = { 512.f / (512 - low), 512.f / (512 - high) };
++		}
++		data->properties_.set(properties::FlameExposureTimeRangeNs, exposureNs);
++		data->properties_.set(properties::FlameAnalogueGainRange, gainRange);
++
+ 	}
+ #endif
+ 

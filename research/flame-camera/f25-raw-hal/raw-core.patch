@@ -1,0 +1,458 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -42,6 +42,7 @@
+ #ifdef FLAME_CAMERA_ANDROID
+ #include "libcamera/internal/flame_rear_route.h"
+ #include "flame_raw10.h"
++#include "../../software_isp/flame_raw16_format.h"
+ #endif
+ #include "libcamera/internal/pipeline_handler.h"
+ #include "libcamera/internal/software_isp/software_isp.h"
+@@ -667,6 +668,13 @@
+ 		return -EINVAL;
+ 	}
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	if(swIsp_&&sensor_->model()=="imx363"&&sensor_->id()==flame::rearId&&
++	    std::any_of(configs_.begin(),configs_.end(),[](const auto &cfg){
++		return std::any_of(cfg.outputFormats.begin(),cfg.outputFormats.end(),flame::isRaw16);
++	    }))streams_.resize(2); /* registration follows init; no pointer invalidation */
++#endif
++
+ 	/* Map the pixel formats to configurations. */
+ 	for (const Configuration &config : configs_) {
+ 		formats_[config.captureFormat].push_back(&config);
+@@ -1039,17 +1047,22 @@
+ 			return;
+ 		}
+ 
+-		if (converter_)
+-			converter_->queueBuffers(buffer, conversionQueue_.front().outputs);
+-		else
+-			/*
+-			 * request->sequence() cannot be retrieved from `buffer' inside
+-			 * queueBuffers because unique_ptr's make buffer->request() invalid
+-			 * already here.
+-			 */
+-			swIsp_->queueBuffers(request->sequence(), buffer,
+-					     conversionQueue_.front().outputs);
+-
++		int ret=converter_
++			? converter_->queueBuffers(buffer, conversionQueue_.front().outputs)
++			: swIsp_->queueBuffers(request->sequence(),buffer,conversionQueue_.front().outputs);
++		if(ret){
++			auto &out=conversionQueue_.front();
++			for(auto &[stream,buf]:out.outputs){
++				auto &m=buf->_d()->metadata();
++				m.status=FrameMetadata::FrameError;m.sequence=buffer->metadata().sequence;
++				m.timestamp=buffer->metadata().timestamp;
++				for(auto&p:m.planes())p.bytesused=0;
++				pipe->completeBuffer(out.request,buf);
++			}
++			if(auto *info=frameInfo_.find(out.request->sequence()))info->metadataRequired=false;
++			tryCompleteRequest(out.request);
++			video_->queueBuffer(buffer);
++		}
+ 		conversionQueue_.pop();
+ 		return;
+ 	}
+@@ -1249,6 +1262,13 @@
+ 		status = Adjusted;
+ 	}
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	unsigned rawCount=0,processedCount=0;
++	for(const auto&cfg:config_) {
++		if(flame::isRaw16(cfg.pixelFormat))rawCount++;else processedCount++;
++	}
++	if(rawCount>1||processedCount>1||(rawCount&&!data_->swIsp_))return Invalid;
++#endif
+ 	/* Find the largest stream size. */
+ 	Size maxStreamSize;
+ 	for (const StreamConfiguration &cfg : config_)
+@@ -1268,6 +1288,9 @@
+ 		&data_->formats_.begin()->second;
+ 
+ 	for (const StreamConfiguration &cfg : config_) {
++#ifdef FLAME_CAMERA_ANDROID
++		if(rawCount&&!flame::isRaw16(cfg.pixelFormat))continue;
++#endif
+ 		auto it = data_->formats_.find(cfg.pixelFormat);
+ 		if (it != data_->formats_.end()) {
+ 			configs = &it->second;
+@@ -1335,8 +1358,12 @@
+ 		auto it = std::find(pipeConfig_->outputFormats.begin(),
+ 				    pipeConfig_->outputFormats.end(),
+ 				    cfg.pixelFormat);
+-		if (it == pipeConfig_->outputFormats.end())
++		if (it == pipeConfig_->outputFormats.end()) {
++#ifdef FLAME_CAMERA_ANDROID
++			if(flame::isRaw16(cfg.pixelFormat))return Invalid;
++#endif
+ 			it = pipeConfig_->outputFormats.begin();
++		}
+ 
+ 		PixelFormat pixelFormat = *it;
+ 		if (cfg.pixelFormat != pixelFormat) {
+@@ -1345,6 +1372,12 @@
+ 			status = Adjusted;
+ 		}
+ 
++#ifdef FLAME_CAMERA_ANDROID
++		if(flame::isRaw16(cfg.pixelFormat)) {
++			if(cfg.pixelFormat!=flame::raw16For(pipeConfig_->captureFormat))return Invalid;
++			if(cfg.size!=pipeConfig_->captureSize){cfg.size=pipeConfig_->captureSize;status=Adjusted;}
++		} else
++#endif
+ 		if (!pipeConfig_->outputSizes.contains(cfg.size)) {
+ 			Size adjustedSize = pipeConfig_->captureSize;
+ 			/*
+@@ -1427,8 +1460,13 @@
+ 	std::map<PixelFormat, std::vector<SizeRange>> formats;
+ 
+ 	for (const SimpleCameraData::Configuration &cfg : data->configs_) {
+-		for (PixelFormat format : cfg.outputFormats)
++		for (PixelFormat format : cfg.outputFormats) {
++#ifdef FLAME_CAMERA_ANDROID
++			if(flame::isRaw16(format))formats[format].push_back(SizeRange(cfg.captureSize));
++			else
++#endif
+ 			formats[format].push_back(cfg.outputSizes);
++		}
+ 	}
+ 
+ 	/* Sort the sizes and merge any consecutive overlapping ranges. */
+@@ -1462,6 +1500,15 @@
+ 		StreamConfiguration cfg{ StreamFormats{ formats } };
+ 		cfg.pixelFormat = formats.begin()->first;
+ 		cfg.size = formats.begin()->second[0].max;
++#ifdef FLAME_CAMERA_ANDROID
++		if(role==StreamRole::Raw) {
++			auto it=std::find_if(formats.begin(),formats.end(),[](const auto&v){return flame::isRaw16(v.first);});
++			if(it==formats.end())return nullptr;
++			cfg.pixelFormat=it->first;cfg.size=it->second[0].max;
++		} else if(auto it=formats.find(formats::NV12);it!=formats.end()) {
++			cfg.pixelFormat=it->first;cfg.size=it->second[0].max;
++		}
++#endif
+ 
+ 		config->addConfiguration(cfg);
+ 	}
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -11,6 +11,11 @@
+ 
+ #include "debayer_cpu.h"
+ #include "flame_bgr_nv12.h"
++#ifdef FLAME_CAMERA_ANDROID
++#include "flame_raw16_unpack.h"
++#include "flame_raw16_format.h"
++#include <sys/stat.h>
++#endif
+ 
+ #include <algorithm>
+ #include <limits>
+@@ -338,6 +343,10 @@
+ 								  formats::BGR888,
+ 								  formats::XBGR8888,
+ 								  formats::ABGR8888, formats::NV12 });
++		#ifdef FLAME_CAMERA_ANDROID
++		if (auto raw=flame::raw16For(inputFormat);raw.isValid())
++			config.outputFormats.push_back(raw);
++#endif
+ 		return 0;
+ 	}
+ 
+@@ -348,6 +357,9 @@
+ 
+ int DebayerCpu::getOutputConfig(PixelFormat outputFormat, DebayerOutputConfig &config)
+ {
++#ifdef FLAME_CAMERA_ANDROID
++	if (flame::isRaw16(outputFormat)) {config.bpp=16;return 0;}
++#endif
+ 	if (outputFormat == formats::NV12) {
+ 		config.bpp = 8;
+ 		return 0;
+@@ -529,6 +541,32 @@
+ 	if (inputCfg.frameSize < minInputBytes_)
+ 		return -EINVAL;
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	rawFrameSize_=rawStride_=0;rawSize_={};
++	const StreamConfiguration *processed=nullptr;
++	if (outputCfgs.empty()||outputCfgs.size()>2) return -EINVAL;
++	for (const StreamConfiguration &cfg : outputCfgs) {
++		if (flame::isRaw16(cfg.pixelFormat)) {
++			if(rawFrameSize_||cfg.pixelFormat!=flame::raw16For(inputCfg.pixelFormat)||
++			   cfg.size!=inputCfg.size||cfg.size!=Size(4032,3024)) return -EINVAL;
++			std::tie(rawStride_,rawFrameSize_)=strideAndFrameSize(cfg.pixelFormat,cfg.size);
++			if(!rawStride_||rawStride_!=cfg.stride||rawFrameSize_!=cfg.frameSize) return -EINVAL;
++			rawSize_=cfg.size;
++		} else {
++			if(processed)return -EINVAL;
++			processed=&cfg;
++		}
++	}
++	StreamConfiguration statsConfig;
++	if(!processed) {
++		if(!rawFrameSize_)return -EINVAL;
++		statsConfig.pixelFormat=formats::NV12;
++		statsConfig.size=sizes(inputCfg.pixelFormat,inputCfg.size).max;
++		std::tie(statsConfig.stride,statsConfig.frameSize)=strideAndFrameSize(statsConfig.pixelFormat,statsConfig.size);
++		processed=&statsConfig;
++	}
++	const StreamConfiguration &outputCfg=*processed;
++#else
+ 	if (outputCfgs.size() != 1) {
+ 		LOG(Debayer, Error)
+ 			<< "Unsupported number of output streams: "
+@@ -537,6 +575,7 @@
+ 	}
+ 
+ 	const StreamConfiguration &outputCfg = outputCfgs[0];
++#endif
+ 	SizeRange outSizeRange = sizes(inputCfg.pixelFormat, inputCfg.size);
+ 	std::tie(outputConfig_.stride, outputConfig_.frameSize) =
+ 		strideAndFrameSize(outputCfg.pixelFormat, outputCfg.size);
+@@ -1018,6 +1057,79 @@
+ 	inputBufferReady.emit(input);
+ }
+ 
++#ifdef FLAME_CAMERA_ANDROID
++namespace {
++bool sameDma(const SharedFD &a,const SharedFD &b)
++{
++    struct stat x{},y{};
++    if(fstat(a.get(),&x)||fstat(b.get(),&y))return true; /* unknown -> reject */
++    return x.st_dev==y.st_dev&&x.st_ino==y.st_ino;
++}
++}
++void DebayerCpu::processWithRaw(uint32_t frame,FrameBuffer *input,FrameBuffer *output,
++                                FrameBuffer *raw,DebayerParams params)
++{
++    if(!raw) {
++        if(output)process(frame,input,output,params);
++        else inputBufferReady.emit(input);
++        return;
++    }
++    const auto &captured=input->metadata();
++    auto mark=[&](FrameBuffer *buf,bool valid,unsigned used) {
++        auto &m=buf->_d()->metadata();
++        m.status=valid?FrameMetadata::FrameSuccess:
++            (captured.status==FrameMetadata::FrameCancelled?FrameMetadata::FrameCancelled:FrameMetadata::FrameError);
++        m.sequence=captured.sequence;m.timestamp=captured.timestamp;
++        for(auto &p:m.planes())p.bytesused=valid?used:0;
++    };
++    bool ok=rawFrameSize_&&rawStride_&&captured.status==FrameMetadata::FrameSuccess&&
++        input->planes().size()==1&&captured.planes().size()==1&&
++        raw->planes().size()==1&&raw->metadata().planes().size()==1&&
++        captured.planes()[0].bytesused>=minInputBytes_&&
++        captured.planes()[0].bytesused<=input->planes()[0].length&&
++        raw->planes()[0].length>=rawFrameSize_&&
++        !sameDma(input->planes()[0].fd,raw->planes()[0].fd);
++    if(ok&&output)for(const auto&p:output->planes())if(sameDma(raw->planes()[0].fd,p.fd))ok=false;
++    if(ok) {
++        DmaSyncer inSync(input->planes()[0].fd,DmaSyncer::SyncType::Read);
++        DmaSyncer rawSync(raw->planes()[0].fd,DmaSyncer::SyncType::Write);
++        ok=inSync.isActive()&&rawSync.isActive();
++        if(ok) {
++            MappedFrameBuffer in(input,MappedFrameBuffer::MapFlag::Read);
++            MappedFrameBuffer dst(raw,MappedFrameBuffer::MapFlag::Write);
++            ok=in.isValid()&&dst.isValid()&&in.planes().size()==1&&dst.planes().size()==1&&
++               in.planes()[0].size()>=captured.planes()[0].bytesused&&dst.planes()[0].size()>=rawFrameSize_&&
++               flame_raw::unpack10(in.planes()[0].data(),captured.planes()[0].bytesused,inputConfig_.stride,
++                   dst.planes()[0].data(),rawFrameSize_,rawStride_,rawSize_.width,rawSize_.height);
++            if(ok&&!output) {
++                /* RAW-only still gathers real Bayer statistics. Same crop/phase used by
++                 * the preview ISP; no fake metadata or second sensor request. */
++                stats_->startFrame();
++                auto *base=in.planes()[0].data()+window_.x*5/4;
++                for(unsigned y=window_.y;y<window_.y+window_.height;y+=2) {
++                    const uint8_t *lines[3]={base+y*inputConfig_.stride,
++                        base+y*inputConfig_.stride,base+(y+1)*inputConfig_.stride};
++                    stats_->processLine0(y,lines);
++                }
++            }
++        }
++        bool i=inSync.finish(),r=rawSync.finish();
++        ok=ok&&i&&r;
++    }
++    mark(raw,ok,rawFrameSize_);
++    if(!ok) {
++        outputBufferReady.emit(raw);
++        if(output){mark(output,false,0);outputBufferReady.emit(output);}
++        inputBufferReady.emit(input);
++        return;
++    }
++    if(!output)stats_->finishFrame(frame,0);
++    outputBufferReady.emit(raw);
++    if(output)process(frame,input,output,params);
++    else inputBufferReady.emit(input);
++}
++#endif
++
+ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+ {
+ 	Size patternSize = this->patternSize(inputFormat);
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -38,6 +38,10 @@
+ 	std::tuple<unsigned int, unsigned int>
+ 	strideAndFrameSize(const PixelFormat &outputFormat, const Size &size);
+ 	void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, DebayerParams params);
++#ifdef FLAME_CAMERA_ANDROID
++	void processWithRaw(uint32_t frame, FrameBuffer *input, FrameBuffer *output, FrameBuffer *raw, DebayerParams params);
++	unsigned int rawFrameSize() const { return rawFrameSize_; }
++#endif
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize);
+ 
+ 	/**
+@@ -159,6 +163,10 @@
+ 	bool nv12_ = false;
+ 	unsigned int debayerStride_ = 0;
+ 	size_t minInputBytes_ = 0;
++#ifdef FLAME_CAMERA_ANDROID
++	unsigned int rawFrameSize_=0,rawStride_=0;
++	Size rawSize_;
++#endif
+ 	std::vector<unsigned int> outputPlaneSizes_;
+ 	std::vector<uint8_t> rgbScratch_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
+--- /dev/null
++++ b/src/libcamera/software_isp/flame_raw16_format.h
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#pragma once
++#include <libcamera/formats.h>
++#include "libcamera/internal/bayer_format.h"
++namespace libcamera::flame {
++inline bool isRaw16(PixelFormat f) {
++ return f==formats::SBGGR16||f==formats::SGBRG16||f==formats::SGRBG16||f==formats::SRGGB16;
++}
++inline PixelFormat raw16For(PixelFormat packed) {
++ BayerFormat b=BayerFormat::fromPixelFormat(packed);
++ if (b.bitDepth!=10||b.packing!=BayerFormat::Packing::CSI2) return {};
++ b.bitDepth=16;b.packing=BayerFormat::Packing::None;
++ PixelFormat f=b.toPixelFormat();return isRaw16(f)?f:PixelFormat{};
++}
++}
+--- /dev/null
++++ b/src/libcamera/software_isp/flame_raw16_unpack.h
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#pragma once
++#include <cstdint>
++#include <cstddef>
++#include <limits>
++namespace flame_raw {
++inline bool extent(size_t stride, size_t row, size_t height, size_t length)
++{
++    return row && height && stride >= row &&
++           height - 1 <= (SIZE_MAX - row) / stride &&
++           (height - 1) * stride + row <= length;
++}
++/* MIPI CSI-2 RAW10: 4 MSB bytes plus one byte containing four 2-bit LSBs.
++ * Right-justify the original 10-bit values in little-endian uint16 containers.
++ * No Bayer phase change, scaling, clipping, gamma or color correction. */
++inline bool unpack10(const uint8_t *src,size_t inputBytes,size_t inStride,
++                     uint8_t *dst,size_t outputBytes,size_t outStride,
++                     size_t width,size_t height)
++{
++    if(!src||!dst||!width||width%4||!height||width>SIZE_MAX/2)
++        return false;
++    size_t inRow=width/4*5,outRow=width*2;
++    if(!extent(inStride,inRow,height,inputBytes)||
++       !extent(outStride,outRow,height,outputBytes))return false;
++    uintptr_t a=reinterpret_cast<uintptr_t>(src), b=reinterpret_cast<uintptr_t>(dst);
++    if(a>UINTPTR_MAX-inputBytes||b>UINTPTR_MAX-outputBytes||
++       !(a+inputBytes<=b||b+outputBytes<=a))return false;
++    for(size_t y=0;y<height;y++){
++        const uint8_t *s=src+y*inStride;
++        uint8_t *d=dst+y*outStride;
++        for(size_t x=0;x<width;x+=4,s+=5,d+=8){
++            const uint8_t low=s[4];
++            for(size_t i=0;i<4;i++){
++                uint16_t p=(uint16_t(s[i])<<2)|((low>>(2*i))&3);
++                d[2*i]=uint8_t(p);d[2*i+1]=uint8_t(p>>8);
++            }
++        }
++    }
++    return true;
++}
++inline bool copy16(const uint8_t *src,size_t srcBytes,size_t srcStride,
++                   uint8_t *dst,size_t dstBytes,size_t dstStride,
++                   size_t width,size_t height)
++{
++    if(!src||!dst||!width||width>SIZE_MAX/2)return false;
++    const size_t row=width*2;
++    if(!extent(srcStride,row,height,srcBytes)||!extent(dstStride,row,height,dstBytes))return false;
++    const uintptr_t a=reinterpret_cast<uintptr_t>(src),b=reinterpret_cast<uintptr_t>(dst);
++    if(a>UINTPTR_MAX-srcBytes||b>UINTPTR_MAX-dstBytes||!(a+srcBytes<=b||b+dstBytes<=a))return false;
++    for(size_t y=0;y<height;y++)for(size_t i=0;i<row;i++)dst[y*dstStride+i]=src[y*srcStride+i];
++    return true;
++}
++}
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -25,6 +25,9 @@
+ #include "libcamera/internal/software_isp/debayer_params.h"
+ 
+ #include "debayer_cpu.h"
++#ifdef FLAME_CAMERA_ANDROID
++#include "flame_raw16_format.h"
++#endif
+ 
+ /**
+  * \file software_isp.cpp
+@@ -286,6 +289,13 @@
+ 	if (stream == nullptr)
+ 		return -EINVAL;
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	if(flame::isRaw16(stream->configuration().pixelFormat)) {
++		unsigned bytes=debayer_->rawFrameSize();
++		if(!bytes||stream->configuration().frameSize!=bytes)return -EINVAL;
++		return dmaHeap_.exportBuffers(count,{bytes},buffers);
++	}
++#endif
+ 	return dmaHeap_.exportBuffers(count, debayer_->planeSizes(), buffers);
+ }
+ 
+@@ -317,6 +327,29 @@
+ 	if (outputs.empty())
+ 		return -EINVAL;
+ 
++#ifdef FLAME_CAMERA_ANDROID
++	if(outputs.size()>2)return -EINVAL;
++	FrameBuffer *raw=nullptr,*processed=nullptr;
++	for(const auto &[stream,buffer]:outputs){
++		if(!stream||!buffer)return -EINVAL;
++		FrameBuffer *&slot=flame::isRaw16(stream->configuration().pixelFormat)?raw:processed;
++		if(slot)return -EINVAL;
++		slot=buffer;
++	}
++	if(raw) {
++		if(!debayer_->rawFrameSize()||raw==processed)return -EINVAL;
++		queuedInputBuffers_.push_back(input);
++		queuedOutputBuffers_.push_back(raw);
++		if(processed)queuedOutputBuffers_.push_back(processed);
++		ipa_->computeParams(frame);
++		debayer_->invokeMethod(&DebayerCpu::processWithRaw,ConnectionTypeQueued,
++			frame,input,processed,raw,debayerParams_);
++	} else {
++		queuedInputBuffers_.push_back(input);
++		queuedOutputBuffers_.push_back(processed);
++		process(frame,input,processed);
++	}
++#else
+ 	/* We only support a single stream for now. */
+ 	if (outputs.size() != 1)
+ 		return -EINVAL;
+@@ -334,6 +367,7 @@
+ 		process(frame, input, buffer);
+ 	}
+ 
++#endif
+ 	return 0;
+ }
+ 

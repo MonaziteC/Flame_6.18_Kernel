@@ -1,0 +1,281 @@
+--- a/provider/flame_mapper5_bridge.h
++++ b/provider/flame_mapper5_bridge.h
+@@ -12,7 +12,7 @@
+     uint64_t length[2], stride[2];
+     uint32_t width, height, kind, chroma_order;
+ };
+-enum { FLAME_MAPPER_NV = 1, FLAME_MAPPER_BLOB = 2 };
++enum { FLAME_MAPPER_NV = 1, FLAME_MAPPER_BLOB = 2, FLAME_MAPPER_RAW16 = 3 };
+ enum { FLAME_MAPPER_NV12 = 0, FLAME_MAPPER_NV21 = 1 };
+ /* Caller has waited on and closed the acquire fence. All output is CPU-write
+  * only, non-protected linear memory. Lock success transfers ownership of an
+--- a/provider/flame_mapper5_stablec.cpp
++++ b/provider/flame_mapper5_stablec.cpp
+@@ -36,7 +36,7 @@
+     return uint32_t(a)|(uint32_t(b)<<8)|(uint32_t(c)<<16)|(uint32_t(d)<<24);
+ }
+ constexpr uint32_t nv12=fourcc('N','V','1','2'), nv21=fourcc('N','V','2','1'),
+-                   r8=fourcc('R','8',' ',' ');
++                   r8=fourcc('R','8',' ',' '),r16=fourcc('R','1','6',' ');
+ constexpr uint64_t cpu_write=static_cast<uint64_t>(BufferUsage::CPU_WRITE_OFTEN);
+ constexpr uint64_t cpu_write_mask=static_cast<uint64_t>(BufferUsage::CPU_WRITE_MASK);
+ constexpr uint64_t protected_usage=static_cast<uint64_t>(BufferUsage::PROTECTED);
+@@ -209,7 +209,7 @@
+     *token=nullptr;
+     memset(layout,0,sizeof(*layout));
+     if (!raw||!width||!height||width>INT_MAX||height>INT_MAX||
+-        (kind!=FLAME_MAPPER_NV&&kind!=FLAME_MAPPER_BLOB)) return -EINVAL;
++        (kind!=FLAME_MAPPER_NV&&kind!=FLAME_MAPPER_BLOB&&kind!=FLAME_MAPPER_RAW16)) return -EINVAL;
+     if (mapperPoisoned.load()) return -EIO;
+     auto *m=loadMapper();
+     if (!m) return -ENOTSUP;
+@@ -243,6 +243,19 @@
+         o.stride[0]=a.plane[0].strideInBytes;
+         o.stride[1]=a.plane[1].strideInBytes;
+         o.chroma_order=a.format==nv12?FLAME_MAPPER_NV12:FLAME_MAPPER_NV21;
++    } else if(kind==FLAME_MAPPER_RAW16) {
++        using C=gc::PlaneLayoutComponentType;
++        uint64_t logical=0;
++        if(a.requested!=PixelFormat::RAW16||a.format!=r16||a.count!=1||
++           a.w!=width||a.h!=height||width%4||height%2||
++           a.plane[0].horizontalSubsampling!=1||a.plane[0].verticalSubsampling!=1||
++           a.plane[0].components.size()!=1||
++           a.plane[0].components[0].type.name!=componentName||
++           a.plane[0].components[0].type.value!=static_cast<int64_t>(C::R)||
++           a.plane[0].components[0].offsetInBits!=0||a.plane[0].components[0].sizeInBits!=16||
++           !within(a.plane[0],uint64_t(width)*2,height,width,16,a.allocation,logical))
++            return fail(t,-ENOTSUP);
++        o.length[0]=logical;o.stride[0]=a.plane[0].strideInBytes;
+     } else {
+         uint64_t logical=0;
+         if (a.requested!=PixelFormat::BLOB||a.format!=r8||a.h!=1||!a.w||
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -571,48 +571,48 @@
+ 	    stream_list->operation_mode != CAMERA3_STREAM_CONFIGURATION_NORMAL_MODE)
+ 		return -EINVAL;
+ 	std::set<camera3_stream_t *> unique;
+-	unsigned int yuv = 0, jpeg = 0;
+-	for (unsigned int i = 0; i < stream_list->num_streams; i++) {
+-		auto *s = stream_list->streams[i];
+-		if (!s || !unique.insert(s).second || s->stream_type != CAMERA3_STREAM_OUTPUT ||
+-		    s->rotation != CAMERA3_STREAM_ROTATION_0 || !s->width || !s->height ||
+-		    (s->data_space != HAL_DATASPACE_UNKNOWN &&
+-		     s->data_space != HAL_DATASPACE_JFIF &&
+-		     s->data_space != HAL_DATASPACE_V0_JFIF) ||
+-		    (s->width | s->height) & 1U || s->usage & GRALLOC_USAGE_PROTECTED ||
+-		    !capabilities_.supportsStream(s->format, Size(s->width, s->height)))
+-			return -EINVAL;
+-		if (s->format == HAL_PIXEL_FORMAT_BLOB) jpeg++;
+-		else yuv++;
+-	}
+-	if (jpeg > 1 || yuv > 2) return -EINVAL;
+-	auto config = camera_->generateConfiguration({ StreamRole::StillCapture });
+-	if (!config || config->size() != 1) return -EINVAL;
+-	auto &cfg = config->at(0);
+-	cfg.pixelFormat = formats::NV12;
+-	cfg.size = capabilities_.flameSourceSize();
+-	cfg.colorSpace = ColorSpace::Sycc;
+-	const Size expected = cfg.size;
+-	if (config->validate() == CameraConfiguration::Invalid ||
+-	    cfg.pixelFormat != formats::NV12 || cfg.size != expected ||
+-	    cfg.stride < cfg.size.width)
+-		return -EINVAL;
+-	int ret = camera_->configure(config.get());
+-	if (ret) return ret;
+-	config_ = std::move(config);
++	unsigned yuv=0,jpeg=0,raw=0;Size rawSize;
++	for(unsigned i=0;i<stream_list->num_streams;i++){
++		auto *s=stream_list->streams[i];
++		if(!s||!unique.insert(s).second||s->stream_type!=CAMERA3_STREAM_OUTPUT||
++		   s->rotation!=CAMERA3_STREAM_ROTATION_0||!s->width||!s->height||
++		   ((s->width|s->height)&1U)||s->usage&GRALLOC_USAGE_PROTECTED||
++		   !capabilities_.supportsStream(s->format,Size(s->width,s->height)))return -EINVAL;
++		if(s->format==HAL_PIXEL_FORMAT_RAW16){
++			if(s->data_space!=HAL_DATASPACE_UNKNOWN&&s->data_space!=HAL_DATASPACE_ARBITRARY)return -EINVAL;
++			raw++;rawSize=Size(s->width,s->height);
++		}else{
++			if(s->data_space!=HAL_DATASPACE_UNKNOWN&&s->data_space!=HAL_DATASPACE_JFIF&&s->data_space!=HAL_DATASPACE_V0_JFIF)return -EINVAL;
++			if(s->format==HAL_PIXEL_FORMAT_BLOB)jpeg++;else yuv++;
++		}
++	}
++	if(raw>1||jpeg>1||yuv>2)return -EINVAL;
++	bool processed=yuv||jpeg;
++	std::vector<StreamRole> roles;
++	if(processed)roles.push_back(StreamRole::StillCapture);
++	if(raw)roles.push_back(StreamRole::Raw);
++	auto config=camera_->generateConfiguration(roles);
++	if(!config||config->size()!=roles.size())return -EINVAL;
++	const Size expected=capabilities_.flameSourceSize();
++	const unsigned rawIndex=processed?1:0;
++	const PixelFormat rawFormat=raw?capabilities_.toPixelFormat(HAL_PIXEL_FORMAT_RAW16):PixelFormat{};
++	if(processed){auto &cfg=config->at(0);cfg.pixelFormat=formats::NV12;cfg.size=expected;cfg.colorSpace=ColorSpace::Sycc;}
++	if(raw){auto &cfg=config->at(rawIndex);if(!rawFormat.isValid()||rawSize!=Size(4032,3024))return -EINVAL;
++		cfg.pixelFormat=rawFormat;cfg.size=rawSize;cfg.colorSpace=ColorSpace::Raw;}
++	if(config->validate()==CameraConfiguration::Invalid||config->size()!=roles.size())return -EINVAL;
++	if(processed){const auto&cfg=config->at(0);if(cfg.pixelFormat!=formats::NV12||cfg.size!=expected||cfg.stride<expected.width)return -EINVAL;}
++	if(raw){const auto&cfg=config->at(rawIndex);if(cfg.pixelFormat!=rawFormat||cfg.size!=rawSize||cfg.stride!=rawSize.width*2||cfg.frameSize!=cfg.stride*rawSize.height)return -EINVAL;}
++	int ret=camera_->configure(config.get());if(ret)return ret;config_=std::move(config);
+ 	streams_.reserve(stream_list->num_streams);
+-	for (unsigned int i = 0; i < stream_list->num_streams; i++) {
+-		auto *s = stream_list->streams[i];
+-		s->usage |= GRALLOC_USAGE_HW_CAMERA_WRITE | GRALLOC_USAGE_SW_WRITE_OFTEN;
+-		streams_.emplace_back(this, config_.get(),
+-			i ? CameraStream::Type::Mapped : CameraStream::Type::Internal,
+-			s, i ? &streams_.front() : nullptr, 0);
+-		ret = streams_.back().configure();
+-		if (ret) {
+-			streams_.clear();
+-			config_.reset();
+-			return ret;
+-		}
++	CameraStream *owners[2]={};
++	for(unsigned i=0;i<stream_list->num_streams;i++){
++		auto*s=stream_list->streams[i];
++		unsigned idx=s->format==HAL_PIXEL_FORMAT_RAW16?rawIndex:0;
++		s->usage|=GRALLOC_USAGE_HW_CAMERA_WRITE|GRALLOC_USAGE_SW_WRITE_OFTEN;
++		streams_.emplace_back(this,config_.get(),owners[idx]?CameraStream::Type::Mapped:CameraStream::Type::Internal,s,owners[idx],idx);
++		ret=streams_.back().configure();
++		if(ret){streams_.clear();config_.reset();return ret;}
++		if(!owners[idx])owners[idx]=&streams_.back();
+ 	}
+ 	for (auto &stream : streams_) stream.camera3Stream()->priv = &stream;
+ 	return 0;
+@@ -1088,11 +1088,20 @@
+ 		if (!camera3Request->settings) descriptor->settings_=lastSettings_;
+ 		if (!descriptor->settings_.isValid()) return -EINVAL;
+ 
+-		descriptor->internalOwner_=&streams_.front();
+-		descriptor->internalFrame_=streams_.front().getBuffer();
+-		if (!descriptor->internalFrame_) return -ENOMEM;
+-		ret=descriptor->request_->addBuffer(streams_.front().stream(),descriptor->internalFrame_);
+-		if (ret) return ret;
++		std::set<CameraStream *> owners;
++		for(auto &b:descriptor->buffers_){
++			auto *owner=b.stream->type()==CameraStream::Type::Mapped?b.stream->sourceStream():b.stream;
++			if(!owner||owner->type()!=CameraStream::Type::Internal)return -EINVAL;
++			owners.insert(owner);
++		}
++		for(auto *owner:owners){
++			FrameBuffer *buffer=owner->getBuffer();
++			if(!buffer)return -ENOMEM;
++			if(!descriptor->internalFrame_){descriptor->internalOwner_=owner;descriptor->internalFrame_=buffer;}
++			else if(!descriptor->secondInternalFrame_){descriptor->secondInternalOwner_=owner;descriptor->secondInternalFrame_=buffer;}
++			else{owner->putBuffer(buffer);return -EINVAL;}
++			ret=descriptor->request_->addBuffer(owner->stream(),buffer);if(ret)return ret;
++		}
+ 		{
+ 			MutexLocker lock(descriptor->streamsProcessMutex_);
+ 			for (auto &b:descriptor->buffers_)
+@@ -1385,7 +1394,11 @@
+ 	if (request->status() != Request::RequestComplete
+ #ifdef FLAME_CAMERA_HAL
+ 	    || !descriptor->internalFrame_ ||
+-	    descriptor->internalFrame_->metadata().status != FrameMetadata::FrameSuccess
++	    descriptor->internalFrame_->metadata().status != FrameMetadata::FrameSuccess||
++	    (descriptor->secondInternalFrame_&&
++	     (descriptor->secondInternalFrame_->metadata().status!=FrameMetadata::FrameSuccess||
++	      descriptor->secondInternalFrame_->metadata().timestamp!=descriptor->internalFrame_->metadata().timestamp||
++	      descriptor->secondInternalFrame_->metadata().sequence!=descriptor->internalFrame_->metadata().sequence))
+ #endif
+ 	    ) {
+ 		LOG(HAL, Error) << "Request " << request->cookie()
+--- a/src/android/camera_request.cpp
++++ b/src/android/camera_request.cpp
+@@ -148,6 +148,7 @@
+ 	request_.reset();
+ 	if (internalOwner_ && internalFrame_)
+ 		internalOwner_->putBuffer(internalFrame_);
++	if(secondInternalOwner_&&secondInternalFrame_)secondInternalOwner_->putBuffer(secondInternalFrame_);
+ }
+ #else
+ Camera3RequestDescriptor::~Camera3RequestDescriptor() = default;
+--- a/src/android/camera_request.h
++++ b/src/android/camera_request.h
+@@ -77,6 +77,8 @@
+ 	libcamera::Mutex processingMutex_;
+ 	CameraStream *internalOwner_ = nullptr;
+ 	libcamera::FrameBuffer *internalFrame_ = nullptr;
++	CameraStream *secondInternalOwner_ = nullptr;
++	libcamera::FrameBuffer *secondInternalFrame_ = nullptr;
+ #endif
+ 
+ 	uint32_t frameNumber_ = 0;
+--- a/src/android/flame_post_processor.cpp
++++ b/src/android/flame_post_processor.cpp
+@@ -11,6 +11,8 @@
+ #include <set>
+ #include <sys/mman.h>
+ #include <libcamera/formats.h>
++#include "../libcamera/software_isp/flame_raw16_format.h"
++#include "../libcamera/software_isp/flame_raw16_unpack.h"
+ #include <libcamera/internal/dma_buf_allocator.h>
+ #include <libcamera/internal/mapped_framebuffer.h>
+ 
+@@ -63,6 +65,11 @@
+ }
+ int FlamePostProcessor::configure(const StreamConfiguration &in, const StreamConfiguration &out)
+ {
++	if(flame::isRaw16(in.pixelFormat)){
++		if(in.pixelFormat!=out.pixelFormat||in.size!=out.size||in.size!=Size(4032,3024)||
++		   in.stride!=in.size.width*2||in.frameSize!=in.stride*in.size.height)return -EINVAL;
++		input_=in;output_=out;return 0;
++	}
+ 	if (in.pixelFormat != formats::NV12 ||
+ 	    (out.pixelFormat != formats::NV12 && out.pixelFormat != formats::MJPEG) ||
+ 	    !out.size.width || !out.size.height ||
+@@ -98,6 +105,25 @@
+ int FlamePostProcessor::processFrame(Camera3RequestDescriptor::StreamBuffer *buffer)
+ {
+ 	auto *source = buffer->srcBuffer;
++	if(flame::isRaw16(input_.pixelFormat)){
++		if(!source||source->metadata().status!=FrameMetadata::FrameSuccess||
++		   source->planes().size()!=1||source->metadata().planes().size()!=1||
++		   source->metadata().planes()[0].bytesused!=input_.frameSize)return -EIO;
++		int ret=awaitFence(buffer->fence);if(ret)return ret;
++		buffer->dstBuffer=std::make_unique<CameraBuffer>(buffer->camera3Buffer,output_.pixelFormat,output_.size,PROT_WRITE,0);
++		if(!buffer->dstBuffer->isValid()||buffer->dstBuffer->numPlanes()!=1)return -EINVAL;
++		DmaSyncer sync(source->planes()[0].fd,DmaSyncer::SyncType::Read);
++		if(!sync.isActive())return -EIO;
++		MappedFrameBuffer mapping(source,MappedFrameBuffer::MapFlag::Read);
++		bool ok=false;
++		if(mapping.isValid()&&mapping.planes().size()==1&&mapping.planes()[0].size()>=input_.frameSize){
++			auto out=buffer->dstBuffer->plane(0);
++			ok=flame_raw::copy16(mapping.planes()[0].data(),input_.frameSize,input_.stride,
++			    out.data(),out.size(),buffer->dstBuffer->stride(0),input_.size.width,input_.size.height);
++		}
++		bool ended=sync.finish();
++		return ok&&ended?0:-EIO;
++	}
+ 	if (!source || source->metadata().status != FrameMetadata::FrameSuccess ||
+ 	    source->planes().size() != 2 || source->metadata().planes().size() != 2)
+ 		return -EIO;
+--- a/src/android/mm/flame_camera_buffer.cpp
++++ b/src/android/mm/flame_camera_buffer.cpp
+@@ -5,6 +5,7 @@
+ #include <cerrno>
+ #include <unistd.h>
+ #include <libcamera/formats.h>
++#include "../../libcamera/software_isp/flame_raw16_format.h"
+ 
+ using namespace libcamera;
+ 
+@@ -19,6 +20,7 @@
+ 			kind = FLAME_MAPPER_NV;
+ 		else if (format == formats::MJPEG)
+ 			kind = FLAME_MAPPER_BLOB;
++		else if(flame::isRaw16(format))kind=FLAME_MAPPER_RAW16;
+ 		else
+ 			return;
+ 		if (flame_mapper5_lock(raw, size.width, size.height, kind,
+--- a/src/android/mm/flame_mapper5_bridge.h
++++ b/src/android/mm/flame_mapper5_bridge.h
+@@ -12,7 +12,7 @@
+     uint64_t length[2], stride[2];
+     uint32_t width, height, kind, chroma_order;
+ };
+-enum { FLAME_MAPPER_NV = 1, FLAME_MAPPER_BLOB = 2 };
++enum { FLAME_MAPPER_NV = 1, FLAME_MAPPER_BLOB = 2, FLAME_MAPPER_RAW16 = 3 };
+ enum { FLAME_MAPPER_NV12 = 0, FLAME_MAPPER_NV21 = 1 };
+ /* Caller has waited on and closed the acquire fence. All output is CPU-write
+  * only, non-protected linear memory. Lock success transfers ownership of an
