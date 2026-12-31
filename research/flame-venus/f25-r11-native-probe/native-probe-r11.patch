@@ -1,0 +1,177 @@
+--- a/venus_probe.c
++++ b/venus_probe.c
+@@ -49,7 +49,10 @@
+     if(!dq)note("ioctl begin %s",name);
+     int r;do{r=ioctl(fd,cmd,arg);}while(r<0&&errno==EINTR&&!cancelled);
+     int e=errno;
+-    if(!dq||r>=0||(e!=EAGAIN&&e!=EPIPE))note("ioctl end %s rc=%d errno=%d",name,r,r<0?e:0);
++    /* ACK V4L2 event queue: an empty nonblocking VIDIOC_DQEVENT is ENOENT;
++     * DQBUF uses EAGAIN. Never generalize ENOENT to any other ioctl. */
++    bool empty_event=(cmd==VIDIOC_DQEVENT&&(e==ENOENT||e==EAGAIN));
++    if(!dq||r>=0||(!empty_event&&e!=EAGAIN&&e!=EPIPE))note("ioctl end %s rc=%d errno=%d",name,r,r<0?e:0);
+     errno=e;return r;
+ }
+ #define IO(fd,cmd,arg) xio(fd,cmd,arg,#cmd,false)
+@@ -121,14 +124,17 @@
+     char*end=NULL;errno=0;unsigned long long caps=strtoull(p+8,&end,16);
+     return end&&end>p+8&&!errno&&(caps&(UINT64_C(1)<<21));
+ }
++static bool hfi_ready_text(const char *status,const char *profile){
++    char wanted[64];snprintf(wanted,sizeof wanted,"HFI_READY_UNVERIFIED_FRAME profile=%s",profile);
++    return !strcmp(status,wanted);
++}
+ static bool preflight(const char *dev,const char*boot,const char*profile){
+     char a[PATH_MAX],b[PATH_MAX],name[64],id[64];struct stat st;
+     if(!valid_dev(dev)||!uuid_ok(boot)||(strcmp(profile,"192")&&strcmp(profile,"456")))return bad("args");
+     if(!read_text("/proc/sys/kernel/random/boot_id",id,sizeof id)||strcmp(id,boot))return bad("boot_id_changed");
+     if(!read_text("/sys/fs/selinux/enforce",name,sizeof name)||strcmp(name,"1"))return bad("selinux_not_confirmed_enforcing");
+     if(!cap_sys_admin())return bad("reviewed_driver_requires_admin");
+-    char wanted[64];snprintf(wanted,sizeof wanted,"HFI_READY_UNVERIFIED_FRAME profile=%s",profile);
+-    if(!read_text("/sys/bus/platform/devices/aa00000.video-codec/flame_status",name,sizeof name)||strcmp(name,wanted))return bad("hfi_not_ready_or_wrong_profile");
++    if(!read_text("/sys/bus/platform/devices/aa00000.video-codec/flame_status",name,sizeof name)||!hfi_ready_text(name,profile))return bad("hfi_not_ready_or_wrong_profile");
+     if(!read_text("/sys/module/venus_core/parameters/flame_sm8150_decode",name,sizeof name)||strcmp(name,"Y")||
+        !read_text("/sys/module/venus_core/parameters/flame_sm8150_qtbl",name,sizeof name)||strcmp(name,profile)||
+        !read_text("/sys/module/flame_venus_gate/parameters/enumerate",name,sizeof name)||strcmp(name,"Y"))return bad("reviewed_module_parameter_mismatch");
+@@ -223,14 +229,22 @@
+     d->visible=s.r;note("COMPOSE left=%d top=%d %ux%u",s.r.left,s.r.top,s.r.width,s.r.height);
+     if(s.r.left<0||s.r.top<0||s.r.width!=FIX_W||s.r.height!=FIX_H||(uint64_t)s.r.left+s.r.width>d->w||(uint64_t)s.r.top+s.r.height>d->h)return bad("capture_visible_geometry");
+     struct v4l2_control ctrl={.id=V4L2_CID_MIN_BUFFERS_FOR_CAPTURE};if(IO(d->fd,VIDIOC_G_CTRL,&ctrl))return bad("capture_min_buffers");
+-    if(ctrl.value<1||ctrl.value>MAX_BUFS-4)return bad("capture_min_range");
+-    if(!reqbuf(d,&d->cap,(unsigned)ctrl.value+4)||d->cap.count<(unsigned)ctrl.value)return bad("capture_alloc");
++    if(ctrl.value<1||ctrl.value>MAX_BUFS)return bad("capture_min_range");
++    unsigned want=(unsigned)ctrl.value+4;
++    if(want>MAX_BUFS)want=MAX_BUFS;
++    if(!reqbuf(d,&d->cap,want)||d->cap.count<(unsigned)ctrl.value)return bad("capture_alloc");
+     for(unsigned i=0;i<d->cap.count;i++)if(!qbuf(d,&d->cap,i))return false;
+     return streamon(d,&d->cap);
+ }
+ static bool events(struct dec*d,bool*progress){
+     for(unsigned i=0;i<16;i++){
+-        struct v4l2_event e={0};if(DQ(d->fd,VIDIOC_DQEVENT,&e)){if(errno==EAGAIN)return true;return bad("dqevent");}
++        struct v4l2_event e={0};if(DQ(d->fd,VIDIOC_DQEVENT,&e)){
++            /* Linux 6.18 v4l2_event.c returns ENOENT for the empty event list;
++             * also accept EAGAIN for nonblocking event implementations.
++             * Neither is progress: the poll/8s/30s/45s bounds remain active. */
++            if(errno==ENOENT||errno==EAGAIN)return true;
++            return bad("dqevent");
++        }
+         *progress=true;note("EVENT type=%u changes=%u pending=%u",e.type,e.type==V4L2_EVENT_SOURCE_CHANGE?e.u.src_change.changes:0,e.pending);
+         if(e.type==V4L2_EVENT_SOURCE_CHANGE){
+             if(!(e.u.src_change.changes&V4L2_EVENT_SRC_CH_RESOLUTION)||d->source_changes++)return bad("unexpected_source_change");
+@@ -240,8 +254,11 @@
+     return bad("event_flood");
+ }
+ static bool capture_frame(struct dec*d,struct v4l2_buffer*b,struct v4l2_plane*p){
+-    if(!p[0].bytesused)return true;
+-    if(d->frames>=FIX_N||p[0].data_offset>p[0].bytesused||p[0].bytesused>d->cap.b[b->index].len)return bad("capture_payload_bounds");
++    if(p[0].data_offset>p[0].bytesused||p[0].bytesused>d->cap.b[b->index].len)return bad("capture_payload_bounds");
++    /* V4L2 plane bytesused includes data_offset. An empty LAST may have a
++     * nonzero valid offset; it is not an extra picture. */
++    if(p[0].bytesused==p[0].data_offset)return true;
++    if(d->frames>=FIX_N)return bad("capture_payload_bounds");
+     unsigned y[4];if(!means((uint8_t*)d->cap.b[b->index].p+p[0].data_offset,p[0].bytesused-p[0].data_offset,d->stride,d->visible.left,d->visible.top,d->visible.width,d->visible.height,y))return bad("capture_luma_bounds");
+     unsigned i=d->frames++;bool good=match(i,y);
+     bool ts=(b->timestamp.tv_sec==(long)(1+i/FIX_FPS)&&b->timestamp.tv_usec==(long)((i%FIX_FPS)*(1000000/FIX_FPS)));
+@@ -266,7 +283,7 @@
+         if(q->type==OUT){d->consumed++;if(d->consumed>d->submitted)return bad("input_count");}
+         else{
+             if(d->last)return bad("capture_after_last");
+-            if(!p[0].bytesused&&!(b.flags&V4L2_BUF_FLAG_LAST))return bad("empty_capture_not_last");
++            if(p[0].bytesused==p[0].data_offset&&!(b.flags&V4L2_BUF_FLAG_LAST))return bad("empty_capture_not_last");
+             if(!capture_frame(d,&b,p))return false;
+             if(b.flags&V4L2_BUF_FLAG_LAST){if(!d->stop)return bad("last_before_stop");d->last=true;return true;}
+             if(!qbuf(d,q,b.index))return false;
+@@ -286,9 +303,13 @@
+     while(running()){
+         bool progress=false;
+         if(!events(d,&progress)||!dequeue(d,&d->out,&progress)||!dequeue(d,&d->cap,&progress))return false;
+-        if(d->cap.streaming&&!d->last){
++        if(!d->last){
++            /* Stateful decoder initialization may consume multiple coded
++             * buffers before SOURCE_CHANGE. Recycle real completed OUTPUT
++             * slots even before CAPTURE is configured; never exceed the
++             * allocated queue or the 24 fixture AUs. */
+             for(unsigned i=0;i<d->out.count&&d->submitted<FIX_N;i++)if(!d->out.b[i].queued){if(!qbuf(d,&d->out,i))return false;progress=true;}
+-            if(d->submitted==FIX_N&&!d->stop){cmd=(struct v4l2_decoder_cmd){.cmd=V4L2_DEC_CMD_STOP};if(IO(d->fd,VIDIOC_DECODER_CMD,&cmd))return bad("decoder_drain");d->stop=true;progress=true;note("DRAIN submitted=%u consumed=%u",d->submitted,d->consumed);}
++            if(d->cap.streaming&&d->submitted==FIX_N&&!d->stop){cmd=(struct v4l2_decoder_cmd){.cmd=V4L2_DEC_CMD_STOP};if(IO(d->fd,VIDIOC_DECODER_CMD,&cmd))return bad("decoder_drain");d->stop=true;progress=true;note("DRAIN submitted=%u consumed=%u",d->submitted,d->consumed);}
+         }
+         if(d->last&&d->eos&&d->consumed==FIX_N){
+             if(d->frames!=FIX_N||d->matched!=FIX_N||d->source_changes!=1)return bad("not_all_real_frames");
+@@ -305,18 +326,60 @@
+     }
+     return bad(cancelled?"cancelled":"logical_deadline");
+ }
+-static bool repurge(struct dec*d,struct queue*q){
++static bool stop_queue(struct dec*d,struct queue*q){
++    if(!q->streaming)return true;
++    enum v4l2_buf_type t=q->type;
++    if(IO(d->fd,VIDIOC_STREAMOFF,&t))return false;
++    q->streaming=false;return true;
++}
++static bool unmap_queue(struct queue*q){
+     bool ok=true;
+-    if(q->streaming){enum v4l2_buf_type t=q->type;if(IO(d->fd,VIDIOC_STREAMOFF,&t))ok=false;q->streaming=false;}
+-    for(unsigned i=0;i<q->count;i++)if(q->b[i].p&&munmap(q->b[i].p,q->b[i].len))ok=false;
+-    if(q->allocated){struct v4l2_requestbuffers r={.count=0,.type=q->type,.memory=V4L2_MEMORY_MMAP};if(IO(d->fd,VIDIOC_REQBUFS,&r))ok=false;}
++    for(unsigned i=0;i<q->count;i++)if(q->b[i].p){
++        if(munmap(q->b[i].p,q->b[i].len))ok=false;
++        else q->b[i].p=NULL;
++    }
+     return ok;
+ }
++static bool free_queue(struct dec*d,struct queue*q){
++    if(!q->allocated)return true;
++    struct v4l2_requestbuffers r={.count=0,.type=q->type,.memory=V4L2_MEMORY_MMAP};
++    if(IO(d->fd,VIDIOC_REQBUFS,&r))return false;
++    q->allocated=false;return true;
++}
+ static bool cleanup(struct dec*d){
+-    bool ok=true;if(d->fd>=0){note("CLEANUP begin");bool a=repurge(d,&d->cap),b=repurge(d,&d->out);if(close(d->fd))ok=false;d->fd=-1;ok=ok&&a&&b;note("CLEANUP end rc=%d",ok?0:1);}
++    bool ok=true;
++    if(d->fd>=0){
++        note("CLEANUP begin");
++        /* Stop both queues before issuing either REQBUFS(0). On a real stop
++         * failure do not submit more explicit firmware operations; unmap the
++         * process' own VMAs and close. Driver teardown/quarantine is authoritative. */
++        bool stopped=stop_queue(d,&d->cap)&&stop_queue(d,&d->out);
++        bool unmap_cap=unmap_queue(&d->cap),unmap_out=unmap_queue(&d->out);
++        ok=stopped&&unmap_cap&&unmap_out;
++        if(ok)ok=free_queue(d,&d->cap)&&free_queue(d,&d->out);
++        if(close(d->fd))ok=false;
++        d->fd=-1;note("CLEANUP end rc=%d",ok?0:1);
++    }
+     if(d->once>=0)close(d->once);
+     return ok;
+ }
++/* A zero close()/STREAMOFF return alone did not prove firmware release on
++ * R10. Recheck physical core state after closing the session. The outer host
++ * must ALSO check the real firmware END-ack log and all teardown errors. */
++static bool post_release_ready(const char *boot,const char *profile){
++    char id[64],status[64],enforce[16];
++    if(!read_text("/proc/sys/kernel/random/boot_id",id,sizeof id)||strcmp(id,boot)){
++        note("POST_RELEASE boot identity unverified");return false;
++    }
++    if(!read_text("/sys/fs/selinux/enforce",enforce,sizeof enforce)||strcmp(enforce,"1")){
++        note("POST_RELEASE Enforcing unverified");return false;
++    }
++    if(!read_text("/sys/bus/platform/devices/aa00000.video-codec/flame_status",status,sizeof status)){
++        note("POST_RELEASE core status unreadable");return false;
++    }
++    note("POST_RELEASE core status=%s",status);
++    return hfi_ready_text(status,profile);
++}
+ int main(int argc,char**argv){
+     setvbuf(stdout,NULL,_IOLBF,0);start_ms=now_ms();deadline=start_ms+30000;
+     if(argc==3&&!strcmp(argv[1],"--selftest"))return read_fixture(argv[2])?selftest():1;
+@@ -333,7 +396,10 @@
+     if(ok){rc=5;ok=running()?query_cap(&d,argv[2]):bad("deadline_before_video_open");}
+     if(ok){rc=7;ok=decode(&d);}
+     if(ok){rc=d.ts_ok==FIX_N?0:8;}
+-    bool cleaned=cleanup(&d);if(!cleaned){rc=9;}
++    bool had_video=d.fd>=0;
++    bool cleaned=cleanup(&d);
++    if(had_video&&!post_release_ready(argv[4],argv[5]))cleaned=false;
++    if(!cleaned){rc=9;}
+     alarm(0);
+     const char*status=rc==0?"PASS_HW_DECODE":(rc==8?"HW_CONTENT_OK_TIMESTAMP_BAD":(rc==9?"CLEANUP_FAILED":"FAIL"));
+     note("RESULT status=%s code=%d stage=%s submitted=%u consumed=%u frames=%u matched=%u ts_matches=%u source=%u stop=%u last=%u eos=%u cleaned=%u",status,rc,ok?"complete":fail,d.submitted,d.consumed,d.frames,d.matched,d.ts_ok,d.source_changes,d.stop,d.last,d.eos,cleaned);

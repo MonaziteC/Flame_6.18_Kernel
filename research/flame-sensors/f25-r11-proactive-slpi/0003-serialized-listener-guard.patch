@@ -1,0 +1,24 @@
+--- a/listener.c
++++ b/listener.c
+@@ -49,11 +49,19 @@
+  return __system_property_set(key,b);
+ }
+ static struct flame_recovery_view recovery_view(void){
++ /* Only the existing stopped-HAL attempt or the distinct init-owned
++  * live watcher claim. The same physical next-epoch and native attempt
++  * checks below apply to both. Proactive path is valid only while the
++  * exclusive watcher process is observed running. */
++ bool dead=is(BASE "recovery_attempted","1")&&is(BASE "recovery_phase","attach");
++ bool live=is(BASE "recovery_attempted","0")&&is(BASE "proactive_attempted","1")&&
++  is(BASE "proactive_listener_started","1")&&is(BASE "proactive_phase","attach")&&
++  is("init.svc.vendor.flame-ssc-watch","running");
+  return (struct flame_recovery_view){
+   .paired_registry_ssc=allowed_base(),
+   .initial_hal_released=is(BASE "first_hal_released","1"),
+-  .init_recovery_armed=is(BASE "recovery_attempted","1"),
+-  .gate_attach=is(BASE "recovery_phase","attach"),
++  .init_recovery_armed=dead||live,
++  .gate_attach=dead||live,
+   .ack_cleared=is(ACK,"0"),
+   .boot_epoch=get_epoch(BASE "boot_epoch"),
+   .old_listener_epoch=get_epoch(BASE "listener_epoch"),

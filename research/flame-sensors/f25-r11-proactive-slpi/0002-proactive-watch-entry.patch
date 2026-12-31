@@ -1,0 +1,22 @@
+--- a/flame_ssc_gate.c
++++ b/flame_ssc_gate.c
+@@ -248,15 +248,17 @@
+     }
+     bool waiter=argc==2&&!strcmp(argv[1],"--wait");
+     bool recovery=argc==2&&!strcmp(argv[1],"--recover");
+-    if((argc!=1&&!waiter&&!recovery)||getuid()!=1000||geteuid()!=1000||getgid()!=1000||getegid()!=1000)return 1;
++    bool watch=argc==2&&!strcmp(argv[1],"--watch-epoch");
++    if((argc!=1&&!waiter&&!recovery&&!watch)||getuid()!=1000||geteuid()!=1000||getgid()!=1000||getegid()!=1000)return 1;
+     /* Startup is finite even if kernel IO or the property service hangs. */
+     struct sigaction sa={.sa_handler=SIG_DFL};sigset_t set;
+     sigemptyset(&sa.sa_mask);sigemptyset(&set);sigaddset(&set,SIGALRM);
+     if(sigaction(SIGALRM,&sa,NULL)||sigprocmask(SIG_UNBLOCK,&set,NULL))return 1;
+-    alarm(recovery?73:waiter?34:22);
++    if(!watch)alarm(recovery?73:waiter?34:22);
+     struct ctx c={.sysfs=sys_root()};
+     if(c.sysfs<0)return 1;
+     if(recovery){int rc=rp_runtime(&c);close(c.sysfs);return rc;}
++    if(watch){int rc=rp_watch(&c);close(c.sysfs);return rc;}
+     if(waiter){
+         int64_t now=monotonic_ms(NULL);if(now<0)goto wait_fail;
+         int64_t end=now+30000;

@@ -1,0 +1,663 @@
+--- a/v4l2/V4L2Device.cpp
++++ b/v4l2/V4L2Device.cpp
+@@ -115,6 +115,7 @@
+     V4L2Buffer& operator=(const V4L2Buffer&) = delete;
+ 
+     void* getPlaneMapping(const size_t plane);
++    bool unmapPlanes();
+     size_t getMemoryUsage() const;
+     const struct v4l2_buffer& v4l2_buffer() const { return mV4l2Buffer; }
+ 
+@@ -166,13 +167,21 @@
+ }
+ 
+ V4L2Buffer::~V4L2Buffer() {
++    unmapPlanes(); // best effort only; explicit healthy path checks result first
++}
++
++bool V4L2Buffer::unmapPlanes() {
++    bool ok=true;
+     if (mV4l2Buffer.memory == V4L2_MEMORY_MMAP) {
+-        for (size_t i = 0; i < mPlaneMappings.size(); i++) {
++        for (size_t i = 0; i < mPlaneMappings.size(); ++i) {
+             if (mPlaneMappings[i] != nullptr) {
+-                mDevice->munmap(mPlaneMappings[i], mV4l2Buffer.m.planes[i].length);
++                if (mDevice->munmap(mPlaneMappings[i], mV4l2Buffer.m.planes[i].length))
++                    mPlaneMappings[i]=nullptr;
++                else ok=false;
+             }
+         }
+     }
++    return ok;
+ }
+ 
+ bool V4L2Buffer::query() {
+@@ -833,8 +842,14 @@
+ 
+     mMemory = memory;
+     if (!reqbufs.count || reqbufs.count > 32) {
+-        reqbufs.count = 0;
+-        mDevice->ioctl(VIDIOC_REQBUFS, &reqbufs);
++        // In MMAP mode keep bookkeeping for staged close rather than issue
++        // REQBUFS(0) while the other queue may still be streaming.
++        if (reqbufs.count && memory == V4L2_MEMORY_MMAP)
++            mFreeBuffers = new V4L2BuffersList();
++        else if (reqbufs.count) {
++            reqbufs.count = 0;
++            mDevice->ioctl(VIDIOC_REQBUFS, &reqbufs);
++        }
+         return 0;
+     }
+     mFreeBuffers = new V4L2BuffersList();
+@@ -844,8 +859,8 @@
+         auto buffer = V4L2Buffer::create(mDevice, mType, mMemory, format, i);
+ 
+         if (!buffer) {
+-            deallocateBuffers();
+-
++            // MMAP decoder closes both queues in order on partial QUERYBUF.
++            if (memory != V4L2_MEMORY_MMAP) deallocateBuffers();
+             return 0;
+         }
+ 
+@@ -868,6 +883,18 @@
+     mQueuedBuffers.clear();
+     mFreeBuffers = nullptr;
+     mBuffers.clear(); // munmap releases VMA/file refs; kernel owns DMA pins
++}
++
++bool V4L2Queue::unmapMmapBuffersForRelease() {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(mSequenceChecker);
++    if (!mFreeBuffers && mBuffers.empty()) return true;
++    if (mMemory != V4L2_MEMORY_MMAP || isStreaming() || !mQueuedBuffers.empty() ||
++        !mFreeBuffers || mFreeBuffers->size() != mBuffers.size()) return false;
++    // No outstanding client reference may touch these mappings after unmap.
++    mWeakThisFactory.InvalidateWeakPtrs();
++    bool ok=true;
++    for (const auto& buffer : mBuffers) ok=buffer->unmapPlanes() && ok;
++    return ok;
+ }
+ 
+ bool V4L2Queue::deallocateBuffers() {
+@@ -1248,8 +1275,10 @@
+     return ::mmap(addr, len, prot, flags, mDeviceFd.get(), offset);
+ }
+ 
+-void V4L2Device::munmap(void* addr, unsigned int len) {
+-    ::munmap(addr, len);
++bool V4L2Device::munmap(void* addr, unsigned int len) {
++    if (::munmap(addr, len) == 0) return true;
++    ALOGE("MMAP release munmap failed errno=%d",errno);
++    return false;
+ }
+ 
+ bool V4L2Device::setDevicePollInterrupt() {
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
+@@ -261,6 +261,7 @@
+     // Deallocate all buffers previously allocated by |allocateBuffers|. Any references to buffers
+     // previously allocated held by the client must be released, or this call will fail.
+     bool deallocateBuffers();
++    bool unmapMmapBuffersForRelease(); // only after both queues stopped
+ 
+     // Returns the memory usage of v4l2 buffers owned by this V4L2Queue which are mapped in user
+     // space memory.
+@@ -448,7 +449,7 @@
+ 
+     // Wrappers for standard mmap/munmap system calls.
+     void* mmap(void* addr, unsigned int len, int prot, int flags, unsigned int offset);
+-    void munmap(void* addr, unsigned int len);
++    bool munmap(void* addr, unsigned int len);
+ 
+     // Return a vector of dmabuf file descriptors, exported for V4L2 buffer with |index|, assuming
+     // the buffer contains |numPlanes| V4L2 planes and is of |bufType|. Return an empty vector on
+--- a/components/include/v4l2_codec2/components/DecodeComponent.h
++++ b/components/include/v4l2_codec2/components/DecodeComponent.h
+@@ -55,9 +55,10 @@
+ 
+     // Handle C2Component's public methods on |mDecoderTaskRunner|.
+     virtual void startTask(c2_status_t* status, ::base::WaitableEvent* done) = 0;
+-    void stopTask();
+-    void releaseTask();
++    void stopTask(c2_status_t* status);
++    void releaseTask(c2_status_t* status);
+     void queueTask(std::unique_ptr<C2Work> work);
++    void queuePostedWork(std::shared_ptr<std::unique_ptr<C2Work>> work);
+     void flushTask();
+     void drainTask();
+     void setListenerTask(const std::shared_ptr<Listener>& listener, ::base::WaitableEvent* done);
+--- a/components/include/v4l2_codec2/components/VideoDecoder.h
++++ b/components/include/v4l2_codec2/components/VideoDecoder.h
+@@ -37,6 +37,7 @@
+     virtual void decode(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB decodeCb) = 0;
+     virtual void drain(DecodeCB drainCb) = 0;
+     virtual void flush() = 0;
++    virtual bool stop() = 0; // real close/explicit teardown status, no retry
+ };
+ 
+ }  // namespace android
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -85,24 +85,40 @@
+ bool V4L2Decoder::closeSession() {
+     mWeakThisFactory.InvalidateWeakPtrs();
+     mTickPending = mFetchPending = false;
+-    mVideoFramePool.reset();
++    // Fetch worker owns only a C2 block, never the V4L2 MMAP. Invalidate
++    // callbacks and return held CAPTURE refs before stopping both queues.
+     mPendingCapture.clear();
+     mExpectedFrames.clear();
+     bool ok = true;
+     if (mDevice) {
+-        // Try real STREAMOFF for both queues, but even failure must close the
+-        // file. Kernel MMAP ownership quarantine, not userspace, owns DMA safety.
++        // Both STREAMOFF first. A later R11 kernel must expose actual sticky
++        // HFI teardown failures through these ioctls and final REQBUFS(0).
++        // Never interpret close() alone as firmware release confirmation.
+         if (mOutputQueue && (mOutputQueue->isStreaming() || mOutputQueue->queuedBuffersCount()))
+             ok = mOutputQueue->streamoff() && ok;
+-        if (mInputQueue && (mInputQueue->isStreaming() || mInputQueue->queuedBuffersCount()))
+-            ok = mInputQueue->streamoff() && ok;
++        if (ok && mInputQueue && (mInputQueue->isStreaming() || mInputQueue->queuedBuffersCount()))
++            ok = mInputQueue->streamoff();
++        // Both CPU MMAP sets must be unmapped before either REQBUFS(0).
++        if (ok) {
++            const bool capUnmapped = !mOutputQueue || mOutputQueue->unmapMmapBuffersForRelease();
++            const bool outUnmapped = !mInputQueue || mInputQueue->unmapMmapBuffersForRelease();
++            ok = capUnmapped && outUnmapped;
++        }
++        // With both queues stopped and unmapped, last cleanup reaches END.
++        // If any stop/free fails, don't retry ioctls; close/munmap only and let
++        // the kernel keep uncertain DMA allocations quarantined.
++        if (ok && mOutputQueue) ok = mOutputQueue->deallocateBuffers();
++        if (ok && mInputQueue) ok = mInputQueue->deallocateBuffers();
+         ok = mDevice->closeMmapDecoderSession() && ok;
+     }
++    // Close hardware before joining the independent block fetch thread.
++    mVideoFramePool.reset();
+     mOutputQueue = nullptr;
+     mInputQueue = nullptr;
+     mDevice = nullptr;
+-    mSourceSeen = mLastSeen = mEosSeen = false;
++    mSourceSeen = mLastSeen = mEosSeen = mDrainQueued = false;
+     mWeakThis = mWeakThisFactory.GetWeakPtr();
++    mCloseFailed |= !ok;
+     return ok;
+ }
+ 
+@@ -124,9 +140,10 @@
+     v4l2_control ctrl{};
+     ctrl.id = V4L2_CID_MIN_BUFFERS_FOR_CAPTURE;
+     if (mDevice->ioctl(VIDIOC_G_CTRL,&ctrl) || ctrl.value < 1 ||
+-        ctrl.value > static_cast<int>(kMaxBuffers-4)) return false;
+-    const size_t count = mOutputQueue->allocateBuffers(
+-        std::max(static_cast<size_t>(ctrl.value)+4,mMinNumOutputBuffers), V4L2_MEMORY_MMAP);
++        ctrl.value > static_cast<int>(kMaxBuffers)) return false;
++    const size_t wanted = std::max(std::min(static_cast<size_t>(ctrl.value)+4,kMaxBuffers),
++                                   mMinNumOutputBuffers);
++    const size_t count = mOutputQueue->allocateBuffers(wanted, V4L2_MEMORY_MMAP);
+     if (count < static_cast<size_t>(ctrl.value) || count > kMaxBuffers) return false;
+     mCodedSize = ui::Size(p.width,p.height);
+     mVisibleRect = Rect(sel.r.width,sel.r.height);
+@@ -154,7 +171,7 @@
+ }
+ 
+ void V4L2Decoder::decode(std::unique_ptr<ConstBitstreamBuffer> b, DecodeCB cb) {
+-    if (mState == State::Error || mState == State::Draining || !b ||
++    if (mState == State::Error || mState == State::Draining || mDrainQueued || !b ||
+         mDecodeRequests.size() >= kMaxPendingRequests) {
+         std::move(cb).Run(DecodeStatus::kError);
+         onError(); return;
+@@ -169,9 +186,10 @@
+ }
+ void V4L2Decoder::drain(DecodeCB cb) {
+     if (mState==State::Idle) { std::move(cb).Run(DecodeStatus::kOk); return; }
+-    if (mState!=State::Decoding || mDrainCb || mDecodeRequests.size()>=kMaxPendingRequests) {
++    if (mState!=State::Decoding || mDrainQueued || mDrainCb || mDecodeRequests.size()>=kMaxPendingRequests) {
+         std::move(cb).Run(DecodeStatus::kError); onError(); return;
+     }
++    mDrainQueued=true;
+     mDecodeRequests.push({nullptr,std::move(cb)});
+     if (!pumpDecodeRequest()) { onError(); return; }
+     scheduleTick();
+@@ -221,7 +239,15 @@
+ bool V4L2Decoder::serviceEvents() {
+     for (size_t i=0;i<16;i++) {
+         v4l2_event e{};
+-        if (mDevice->ioctl(VIDIOC_DQEVENT,&e)) return errno==EAGAIN;
++        if (mDevice->ioctl(VIDIOC_DQEVENT,&e)) {
++            // ACK 6.18 v4l2_event.c::__v4l2_event_dequeue returns ENOENT
++            // for an empty nonblocking event list. This is not progress.
++            // DQBUF and other ioctls retain their separate error semantics.
++            const int error=errno;
++            if (error==ENOENT || error==EAGAIN) return true;
++            ALOGE("Venus VIDIOC_DQEVENT failed errno=%d",error);
++            return false;
++        }
+         if (e.type==V4L2_EVENT_SOURCE_CHANGE) {
+             if (!(e.u.src_change.changes&V4L2_EVENT_SRC_CH_RESOLUTION) || !setupCapture()) return false;
+         } else if (e.type==V4L2_EVENT_EOS) {
+@@ -323,8 +349,11 @@
+ void V4L2Decoder::scheduleTick() {
+     if (mTickPending || mState==State::Error || mState==State::Idle) return;
+     mTickPending=true;
+-    mTaskRunner->PostDelayedTask(FROM_HERE,::base::BindOnce(&V4L2Decoder::tick,mWeakThis),
+-                                 ::base::TimeDelta::FromMilliseconds(5));
++    if (!mTaskRunner->PostDelayedTask(FROM_HERE,::base::BindOnce(&V4L2Decoder::tick,mWeakThis),
++                                      ::base::TimeDelta::FromMilliseconds(5))) {
++        mTickPending=false;
++        onError();
++    }
+ }
+ void V4L2Decoder::progress() { mLastProgress=std::chrono::steady_clock::now(); }
+ bool V4L2Decoder::sendV4L2DecoderCmd(bool start,bool tryOnly) {
+@@ -344,6 +373,14 @@
+     if (mState==State::Error || mState==State::Idle) return;
+     cancelRequests(DecodeStatus::kAborted);
+     if (!closeSession()) onError(); else mState=State::Idle;
++}
++bool V4L2Decoder::stop() {
++    // Intentional caller stop returns outstanding requests to the component
++    // without fabricating successful work or retrying failed hardware teardown.
++    const bool ok = closeSession();
++    cancelRequests(DecodeStatus::kAborted);
++    mState = ok && !mCloseFailed ? State::Idle : State::Error;
++    return ok && !mCloseFailed;
+ }
+ void V4L2Decoder::onError() {
+     if (mState==State::Error) return;
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -48,6 +48,7 @@
+     void decode(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB decodeCb) override;
+     void drain(DecodeCB drainCb) override;
+     void flush() override;
++    bool stop() override;
+ 
+ private:
+     static constexpr size_t kNumInputBuffers = 4;
+@@ -97,6 +98,8 @@
+     std::deque<V4L2ReadableBufferRef> mPendingCapture;
+     ui::Size mCodedSize;
+     Rect mVisibleRect;
++    bool mCloseFailed = false; // sticky through error/stop; do not hide failed END
++    bool mDrainQueued = false; // Set at caller drain, even before SOURCE_CHANGE.
+     bool mSourceSeen = false;
+     bool mLastSeen = false;
+     bool mEosSeen = false;
+--- a/components/VideoFramePool.cpp
++++ b/components/VideoFramePool.cpp
+@@ -102,8 +102,11 @@
+     }
+ 
+     mOutputCb = std::move(cb);
+-    mFetchTaskRunner->PostTask(
+-            FROM_HERE, ::base::BindOnce(&VideoFramePool::getVideoFrameTask, mFetchWeakThis));
++    if (!mFetchTaskRunner->PostTask(
++            FROM_HERE, ::base::BindOnce(&VideoFramePool::getVideoFrameTask, mFetchWeakThis))) {
++        mOutputCb.Reset();
++        return false;
++    }
+     return true;
+ }
+ 
+@@ -123,11 +126,9 @@
+     ALOG_ASSERT(mFetchTaskRunner->RunsTasksInCurrentSequence());
+ 
+     // Variables used to exponential backoff retry when buffer fetching times out.
+-    constexpr size_t kFetchRetryDelayInit = 256;   // Initial delay: 256us
+     constexpr size_t kFetchRetryDelayMax = 16384;  // Max delay: 16ms (1 frame at 60fps)
+     constexpr size_t kFenceWaitTimeoutNs = 16000000;  // 16ms (1 frame at 60fps)
+-    static size_t sNumRetries = 0;
+-    static size_t sDelay = kFetchRetryDelayInit;
++    // Retry state is worker-sequence-owned per pool, not process static.
+ 
+     C2Fence fence;
+     std::shared_ptr<C2GraphicBlock> block;
+@@ -163,20 +164,20 @@
+     }
+ 
+     if (err == C2_TIMED_OUT || err == C2_BLOCKING) {
+-        ALOGV("%s(): fetchGraphicBlock() timeout, waiting %zuus (%zu retry)", __func__, sDelay,
+-              sNumRetries + 1);
++        ALOGV("%s(): fetchGraphicBlock() timeout, waiting %zuus (%zu retry)", __func__, mFetchDelay,
++              mNumFetchRetries + 1);
+         mFetchTaskRunner->PostDelayedTask(
+                 FROM_HERE, ::base::BindOnce(&VideoFramePool::getVideoFrameTask, mFetchWeakThis),
+-                ::base::TimeDelta::FromMicroseconds(sDelay));
+-
+-        sDelay = std::min(sDelay * 4, kFetchRetryDelayMax);  // Exponential backoff
+-        sNumRetries++;
++                ::base::TimeDelta::FromMicroseconds(mFetchDelay));
++
++        mFetchDelay = std::min(mFetchDelay * 4, kFetchRetryDelayMax);  // Exponential backoff
++        mNumFetchRetries++;
+         return;
+     }
+ 
+     // Reset to the default value.
+-    sNumRetries = 0;
+-    sDelay = kFetchRetryDelayInit;
++    mNumFetchRetries = 0;
++    mFetchDelay = 256;
+ 
+     std::optional<FrameWithBlockId> frameWithBlockId;
+     if (err == C2_OK && block && fence.wait(kFenceWaitTimeoutNs) == C2_OK) {
+--- a/components/include/v4l2_codec2/components/VideoFramePool.h
++++ b/components/include/v4l2_codec2/components/VideoFramePool.h
+@@ -67,6 +67,8 @@
+     const C2MemoryUsage mMemoryUsage;
+ 
+     GetVideoFrameCB mOutputCb;
++    size_t mNumFetchRetries = 0; // fetch worker sequence only
++    size_t mFetchDelay = 256;
+ 
+     scoped_refptr<::base::SequencedTaskRunner> mClientTaskRunner;
+     ::base::Thread mFetchThread{"VideoFramePoolFetchThread"};
+--- a/components/DecodeComponent.cpp
++++ b/components/DecodeComponent.cpp
+@@ -144,7 +144,8 @@
+     ALOGV("%s()", __func__);
+     if (mDecoderThread.IsRunning() && !mDecoderTaskRunner->RunsTasksInCurrentSequence()) {
+         mDecoderTaskRunner->PostTask(FROM_HERE,
+-                                     ::base::BindOnce(&DecodeComponent::releaseTask, mWeakThis));
++                                     ::base::BindOnce(&DecodeComponent::releaseTask, mWeakThis,
++                                                      static_cast<c2_status_t*>(nullptr)));
+         mDecoderThread.Stop();
+     }
+     ALOGV("%s() done", __func__);
+@@ -169,12 +170,24 @@
+ 
+     c2_status_t status = C2_CORRUPTED;
+     ::base::WaitableEvent done;
+-    mDecoderTaskRunner->PostTask(
++    if (!mDecoderTaskRunner->PostTask(
+             FROM_HERE, ::base::BindOnce(&DecodeComponent::startTask, mWeakThis,
+-                                        ::base::Unretained(&status), ::base::Unretained(&done)));
++                                        ::base::Unretained(&status), ::base::Unretained(&done)))) {
++        // No task was submitted, hence no stack event will ever be signalled.
++        mDecoderThread.Stop();
++        mDecoderTaskRunner = nullptr;
++        return C2_CORRUPTED;
++    }
+     done.Wait();
+ 
+-    if (status == C2_OK) mComponentState.store(ComponentState::RUNNING);
++    if (status == C2_OK) {
++        mComponentState.store(ComponentState::RUNNING);
++    } else {
++        // Derived startTask must clean partially created decoder on its own
++        // sequence. Do not leave a live worker in STOPPED state.
++        mDecoderThread.Stop();
++        mDecoderTaskRunner = nullptr;
++    }
+     return status;
+ }
+ 
+@@ -224,65 +237,75 @@
+         return C2_BAD_STATE;
+     }
+ 
++    c2_status_t status=C2_OK;
+     if (mDecoderThread.IsRunning()) {
+-        mDecoderTaskRunner->PostTask(FROM_HERE,
+-                                     ::base::BindOnce(&DecodeComponent::stopTask, mWeakThis));
++        status=C2_CORRUPTED;
++        if (!mDecoderTaskRunner->PostTask(FROM_HERE,
++                ::base::BindOnce(&DecodeComponent::stopTask, mWeakThis,
++                                 ::base::Unretained(&status)))) return C2_CORRUPTED;
++        mDecoderThread.Stop(); // join posted teardown before stack status lifetime ends
++        mDecoderTaskRunner = nullptr;
++    }
++
++    mComponentState.store(ComponentState::STOPPED);
++    return status;
++}
++
++void DecodeComponent::stopTask(c2_status_t* status) {
++    ATRACE_CALL();
++    ALOGV("%s()", __func__);
++    ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
++    releaseTask(status);
++}
++
++c2_status_t DecodeComponent::reset() {
++    ALOGV("%s()", __func__);
++    auto currentState = mComponentState.load();
++
++    if (currentState == ComponentState::STOPPED)
++        return C2_OK;
++
++    return stop();
++}
++
++c2_status_t DecodeComponent::release() {
++    ALOGV("%s()", __func__);
++    std::lock_guard<std::mutex> lock(mStartStopLock);
++
++    c2_status_t status=C2_OK;
++    if (mDecoderThread.IsRunning()) {
++        status=C2_CORRUPTED;
++        if (!mDecoderTaskRunner->PostTask(FROM_HERE,
++                ::base::BindOnce(&DecodeComponent::releaseTask, mWeakThis,
++                                 ::base::Unretained(&status)))) return C2_CORRUPTED;
+         mDecoderThread.Stop();
+         mDecoderTaskRunner = nullptr;
+     }
+ 
+-    mComponentState.store(ComponentState::STOPPED);
+-    return C2_OK;
+-}
+-
+-void DecodeComponent::stopTask() {
+-    ATRACE_CALL();
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
+-
++    mComponentState.store(ComponentState::RELEASED);
++    return status;
++}
++
++void DecodeComponent::releaseTask(c2_status_t* status) {
++    ATRACE_CALL();
++    ALOGV("%s()", __func__);
++    ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
++
++    const bool ok = !mDecoder || mDecoder->stop();
+     reportAbandonedWorks();
+     mIsDraining = false;
+-
+-    releaseTask();
+-}
+-
+-c2_status_t DecodeComponent::reset() {
+-    ALOGV("%s()", __func__);
+-    auto currentState = mComponentState.load();
+-
+-    if (currentState == ComponentState::STOPPED)
+-        return C2_OK;
+-
+-    return stop();
+-}
+-
+-c2_status_t DecodeComponent::release() {
+-    ALOGV("%s()", __func__);
+-    std::lock_guard<std::mutex> lock(mStartStopLock);
+-
+-    if (mDecoderThread.IsRunning()) {
+-        mDecoderTaskRunner->PostTask(FROM_HERE,
+-                                     ::base::BindOnce(&DecodeComponent::releaseTask, mWeakThis));
+-        mDecoderThread.Stop();
+-        mDecoderTaskRunner = nullptr;
+-    }
+-
+-    mComponentState.store(ComponentState::RELEASED);
+-    return C2_OK;
+-}
+-
+-void DecodeComponent::releaseTask() {
+-    ATRACE_CALL();
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
+-
++    mEosRequiresFrame = false;
+     mWeakThisFactory.InvalidateWeakPtrs();
+     mDecoder = nullptr;
++    if (status) *status=ok?C2_OK:C2_CORRUPTED;
+ }
+ 
+ c2_status_t DecodeComponent::setListener_vb(const std::shared_ptr<C2Component::Listener>& listener,
+                                             c2_blocking_t mayBlock) {
+     ALOGV("%s()", __func__);
++    std::unique_lock<std::mutex> lifecycle(mStartStopLock,std::defer_lock);
++    if (mayBlock==C2_MAY_BLOCK) lifecycle.lock();
++    else if (!lifecycle.try_lock()) return C2_BLOCKING;
+ 
+     auto currentState = mComponentState.load();
+     if (currentState == ComponentState::RELEASED ||
+@@ -303,8 +326,10 @@
+     }
+ 
+     ::base::WaitableEvent done;
+-    mDecoderTaskRunner->PostTask(
+-            FROM_HERE, ::base::Bind(&DecodeComponent::setListenerTask, mWeakThis, listener, &done));
++    if (!mDecoderTaskRunner->PostTask(
++            FROM_HERE, ::base::BindOnce(&DecodeComponent::setListenerTask, mWeakThis, listener,
++                                        ::base::Unretained(&done)))) return C2_CORRUPTED;
++    // Lifecycle lock prevents stop/release invalidating the accepted task.
+     done.Wait();
+     return C2_OK;
+ }
+@@ -320,6 +345,9 @@
+ 
+ c2_status_t DecodeComponent::queue_nb(std::list<std::unique_ptr<C2Work>>* const items) {
+     ALOGV("%s()", __func__);
++    std::unique_lock<std::mutex> lifecycle(mStartStopLock,std::try_to_lock);
++    if (!lifecycle.owns_lock()) return C2_BAD_STATE;
++    if (!items) return C2_BAD_VALUE;
+ 
+     auto currentState = mComponentState.load();
+     if (currentState != ComponentState::RUNNING) {
+@@ -328,18 +356,32 @@
+     }
+ 
+     while (!items->empty()) {
++        if (!items->front()) return C2_BAD_VALUE;
+         if (ATRACE_ENABLED()) {
+             const std::string atraceLabel = ::base::StringPrintf("#%u C2Work", mDebugStreamId);
+             ATRACE_ASYNC_BEGIN(atraceLabel.c_str(),
+                                items->front()->input.ordinal.frameIndex.peekull());
+         }
+ 
+-        mDecoderTaskRunner->PostTask(FROM_HERE,
+-                                     ::base::BindOnce(&DecodeComponent::queueTask, mWeakThis,
+-                                                      std::move(items->front())));
++        // Retain ownership until PostTask accepts the work. A rejected task
++        // must not silently destroy the client's work or claim C2_OK.
++        auto holder=std::make_shared<std::unique_ptr<C2Work>>(std::move(items->front()));
++        if (!mDecoderTaskRunner->PostTask(FROM_HERE,
++                ::base::BindOnce(&DecodeComponent::queuePostedWork, mWeakThis, holder))) {
++            items->front()=std::move(*holder);
++            if (ATRACE_ENABLED()) {
++                const std::string label=::base::StringPrintf("#%u C2Work",mDebugStreamId);
++                ATRACE_ASYNC_END(label.c_str(),items->front()->input.ordinal.frameIndex.peekull());
++            }
++            return C2_CORRUPTED;
++        }
+         items->pop_front();
+     }
+     return C2_OK;
++}
++
++void DecodeComponent::queuePostedWork(std::shared_ptr<std::unique_ptr<C2Work>> work) {
++    queueTask(std::move(*work));
+ }
+ 
+ void DecodeComponent::queueTask(std::unique_ptr<C2Work> work) {
+@@ -500,12 +542,10 @@
+ 
+     switch (status) {
+     case VideoDecoder::DecodeStatus::kAborted:
++        // flushTask returns all remaining works as abandoned immediately
++        // after decoder flush. Never report an aborted work as successful,
++        // even if its CAPTURE callback arrived before its input cancellation.
+         work->input.buffers.front().reset();
+-        work->worklets.front()->output.flags = static_cast<C2FrameData::flags_t>(
+-                work->worklets.front()->output.flags & C2FrameData::FLAG_DROP_FRAME);
+-        if (!(work->input.flags & C2FrameData::FLAG_END_OF_STREAM)) mOutputBitstreamIds.push(bitstreamId);
+-
+-        pumpReportWork();
+         return;
+ 
+     case VideoDecoder::DecodeStatus::kError:
+@@ -691,6 +731,8 @@
+     ATRACE_CALL();
+     ALOGV("%s()", __func__);
+ 
++    std::unique_lock<std::mutex> lifecycle(mStartStopLock,std::try_to_lock);
++    if (!lifecycle.owns_lock()) return C2_BAD_STATE;
+     auto currentState = mComponentState.load();
+     if (currentState != ComponentState::RUNNING) {
+         ALOGE("Could not flush at state: %s", ComponentStateToString(currentState));
+@@ -700,9 +742,8 @@
+         return C2_OMITTED;  // Tunneling is not supported by now
+     }
+ 
+-    mDecoderTaskRunner->PostTask(FROM_HERE,
+-                                 ::base::BindOnce(&DecodeComponent::flushTask, mWeakThis));
+-    return C2_OK;
++    return mDecoderTaskRunner->PostTask(FROM_HERE,
++            ::base::BindOnce(&DecodeComponent::flushTask, mWeakThis))?C2_OK:C2_CORRUPTED;
+ }
+ 
+ void DecodeComponent::flushTask() {
+@@ -758,6 +799,8 @@
+ c2_status_t DecodeComponent::drain_nb(drain_mode_t mode) {
+     ALOGV("%s(mode=%u)", __func__, mode);
+ 
++    std::unique_lock<std::mutex> lifecycle(mStartStopLock,std::try_to_lock);
++    if (!lifecycle.owns_lock()) return C2_BAD_STATE;
+     auto currentState = mComponentState.load();
+     if (currentState != ComponentState::RUNNING) {
+         ALOGE("Could not drain at state: %s", ComponentStateToString(currentState));
+@@ -772,9 +815,8 @@
+         return C2_OMITTED; // This first-session fixed fixture has EOS drain only.
+ 
+     case DRAIN_COMPONENT_WITH_EOS:
+-        mDecoderTaskRunner->PostTask(FROM_HERE,
+-                                     ::base::BindOnce(&DecodeComponent::drainTask, mWeakThis));
+-        return C2_OK;
++        return mDecoderTaskRunner->PostTask(FROM_HERE,
++                ::base::BindOnce(&DecodeComponent::drainTask, mWeakThis))?C2_OK:C2_CORRUPTED;
+     }
+ }
+ 
+--- a/v4l2/V4L2DecodeComponent.cpp
++++ b/v4l2/V4L2DecodeComponent.cpp
+@@ -92,6 +92,7 @@
+     const auto codec = mIntfImpl->getVideoCodec();
+     if (!codec) {
+         ALOGE("Failed to get video codec.");
++        mWeakThisFactory.InvalidateWeakPtrs();
+         return;
+     }
+     const size_t inputBufferSize = mIntfImpl->getInputBufferSize();
+@@ -109,12 +110,17 @@
+                                    mDecoderTaskRunner, mIsSecure);
+     if (!mDecoder) {
+         ALOGE("Failed to create V4L2Decoder for %s", VideoCodecToString(*codec));
++        mWeakThisFactory.InvalidateWeakPtrs();
+         return;
+     }
+ 
+     // Get default color aspects on start.
+     if (!mIsSecure && *codec == VideoCodec::H264) {
+-        if (mIntfImpl->queryColorAspects(&mCurrentColorAspects) != C2_OK) return;
++        if (mIntfImpl->queryColorAspects(&mCurrentColorAspects) != C2_OK) {
++            mDecoder.reset();
++            mWeakThisFactory.InvalidateWeakPtrs();
++            return;
++        }
+         mPendingColorAspectsChange = false;
+     }
+ 

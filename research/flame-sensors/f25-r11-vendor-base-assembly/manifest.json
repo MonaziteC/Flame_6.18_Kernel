@@ -1,0 +1,43 @@
+{
+  "schema": "flame-f25-r11-existing-inodes-v1",
+  "r10_sha256": "7eba7198b0a3dc5a881942973bba11bfc629b4951b2e2385728ede658720bcb4",
+  "offline_fs_wtime": 1798739800,
+  "payloads": [
+    {
+      "path": "/bin/flame_ssc_gate",
+      "input": "flame_ssc_gate",
+      "bytes": 49792,
+      "sha256": "afcf34fce1c8fc354229a79f0f65448ca4d791fd8f5f151bace47b4f340b40f4"
+    },
+    {
+      "path": "/bin/flame_sscrpcd",
+      "input": "flame_sscrpcd",
+      "bytes": 9632,
+      "sha256": "417904a83448bf7a8750a93d37155a4635299bdf61967d617387c0dfa645801b"
+    },
+    {
+      "path": "/etc/init/init.flame618.rc",
+      "input": "init.flame618.rc",
+      "bytes": 2273,
+      "sha256": "9dd6df486b0b8974cc506d2a10b716b2b26c38cb2a9aa4dce9d7395d9ba2a52c"
+    },
+    {
+      "path": "/etc/init/vendor.sensors.sscrpcd.rc",
+      "input": "vendor.sensors.sscrpcd.rc",
+      "bytes": 8954,
+      "sha256": "2a07db6c3869a7914d1da3963325ab64c5d2f280b72172b125ba65415346ff7d"
+    },
+    {
+      "path": "/etc/selinux/vendor_property_contexts",
+      "input": "vendor_property_contexts",
+      "bytes": 17704,
+      "sha256": "a676d07ad5a01b2bb6166f8f407bca0ed058d1db4efd0e6ddadc92e6e42b28ae"
+    },
+    {
+      "path": "/lib64/sensors.ssc.so",
+      "input": "sensors.ssc.so",
+      "bytes": 656792,
+      "sha256": "43dbed65fa9b79904b5fe45b934b836f6b765828290eaeb87faa914b810df049"
+    }
+  ]
+}

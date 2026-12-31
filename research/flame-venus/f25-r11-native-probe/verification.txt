@@ -1,0 +1,2 @@
+Original H264 320x192, 24 frames, no audio/B frames; AArch64 NX/RELRO/NOW libc/libdl only, no software decoder imports. Probe-only offline proof, not hardware.
+ARM64 33640 246c2208a0c1f9a999a7b4ba5ebd7fbcf7b17ccb3e90243ccc9729405f3c2e1e fixture 16389 57663a584bd979aa91154849f93bdc441e6b9e20287bf1407c1a8f7037ffdafd

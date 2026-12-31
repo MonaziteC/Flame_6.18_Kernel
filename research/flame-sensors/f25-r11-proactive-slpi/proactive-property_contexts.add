@@ -1,0 +1,6 @@
+# Existing exact property write/read authority, no new CIL AV permissions.
+vendor.flame.sensor.watch_started u:object_r:vendor_flame_first_hal_prop:s0 exact bool
+vendor.flame.sensor.watch_running_observed u:object_r:vendor_flame_first_hal_prop:s0 exact bool
+vendor.flame.sensor.proactive_attempted u:object_r:vendor_flame_first_hal_prop:s0 exact bool
+vendor.flame.sensor.proactive_listener_started u:object_r:vendor_flame_first_hal_prop:s0 exact bool
+vendor.flame.sensor.proactive_phase u:object_r:vendor_flame_ssc_ready_prop:s0 exact enum watching seen retire attach listener_ready failed

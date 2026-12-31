@@ -1,0 +1,89 @@
+--- a/etc/init/init.flame618.rc
++++ b/etc/init/init.flame618.rc
+@@ -34,6 +34,10 @@
+     setprop vendor.flame.sensor.recovery_attempted 0
+     setprop vendor.flame.sensor.recovery_listener_started 0
+     setprop vendor.flame.sensor.recovery_hal_started 0
++    setprop vendor.flame.sensor.watch_started 0
++    setprop vendor.flame.sensor.watch_running_observed 0
++    setprop vendor.flame.sensor.proactive_attempted 0
++    setprop vendor.flame.sensor.proactive_listener_started 0
+     setprop vendor.flame.sensor.first_hal_released 0
+     start vendor.flame-ssc-deadline
+     start vendor.flame-ssc-gate
+--- a/etc/init/vendor.sensors.sscrpcd.rc
++++ b/etc/init/vendor.sensors.sscrpcd.rc
+@@ -74,12 +74,24 @@
+ on property:init.svc.vendor.sensors-hal-2-0-multihal=running && property:vendor.flame.sensor.first_hal_released=1
+     setprop vendor.flame.sensor.first_hal_started 1
+ 
+-# Single post-desktop recovery attempt on HAL death. No automatic stock
+-# restart before the gate has observed the real, current sensor transport.
+-on property:init.svc.vendor.sensors-hal-2-0-multihal=stopped && property:sys.boot_completed=1 && property:vendor.flame.sensor.first_hal_started=1 && property:vendor.flame.sensor.first_hal_released=1 && property:vendor.flame.sensor.recovery_attempted=0
++# Single post-desktop dead HAL attempt, serialized against the observer.
++# If watch never started/running was never observed, original gate fallback.
++on property:init.svc.vendor.sensors-hal-2-0-multihal=stopped && property:sys.boot_completed=1 && property:vendor.flame.sensor.first_hal_started=1 && property:vendor.flame.sensor.first_hal_released=1 && property:vendor.flame.sensor.recovery_attempted=0 && property:vendor.flame.sensor.watch_running_observed=0
+     setprop vendor.flame.sensor.recovery_attempted 1
+     start vendor.flame-ssc-recover
+ 
++# An observed watcher must finish/reap before any normal dead gate starts.
++on property:init.svc.vendor.sensors-hal-2-0-multihal=stopped && property:sys.boot_completed=1 && property:vendor.flame.sensor.first_hal_started=1 && property:vendor.flame.sensor.first_hal_released=1 && property:vendor.flame.sensor.recovery_attempted=0 && property:vendor.flame.sensor.watch_running_observed=1 && property:init.svc.vendor.flame-ssc-watch=stopped
++    setprop vendor.flame.sensor.recovery_attempted 1
++    start vendor.flame-ssc-recover
++
++# Idle observer is deliberately stopped on HAL death before any proactive
++# claim; even if its read blocked, the normal recovery path is not delayed.
++# A claimed AP attachment owns the finite watcher until real success or
++# failure; no concurrent dead gate or duplicate listener registration.
++on property:init.svc.vendor.sensors-hal-2-0-multihal=stopped && property:init.svc.vendor.flame-ssc-watch=running && property:vendor.flame.sensor.proactive_attempted=0
++    stop vendor.flame-ssc-watch
++
+ # Retire only the AP listener whose genuine old epoch has been superseded.
+ # Runtime gate waits for actual stopped before its attach authorization.
+ on property:vendor.flame.sensor.recovery_phase=retire && property:vendor.flame.sensor.recovery_attempted=1 && property:init.svc.vendor.sensors-hal-2-0-multihal=stopped && property:init.svc.vendor.sensors=running
+@@ -98,6 +110,45 @@
+     setprop vendor.flame.sensor.recovery_hal_started 1
+     start vendor.sensors-hal-2-0-multihal
+ 
++# R11 proactive physical SLPI +1 observer. Healthy path only reads the
++# existing exact kernel counter, one second active-time sleep, no wakelock.
++# No HAL restart, hardware write or new root capability, and no fake ready.
++service vendor.flame-ssc-watch /vendor/bin/flame_ssc_gate --watch-epoch
++    class early_hal
++    user system
++    group system
++    capabilities
++    disabled
++    oneshot
++
++# Only after original genuine cold waiter/epoch confirmation, real initial
++# HAL running and boot-completed. Init latch prevents repeated observer.
++on property:vendor.flame.sensor.recovery_phase=idle && property:sys.boot_completed=1 && property:vendor.flame.sensor.first_hal_started=1 && property:init.svc.vendor.sensors-hal-2-0-multihal=running && property:vendor.flame.sensor.recovery_attempted=0 && property:vendor.flame.sensor.watch_started=0
++    setprop vendor.flame.sensor.watch_started 1
++    start vendor.flame-ssc-watch
++
++on property:init.svc.vendor.flame-ssc-watch=running
++    setprop vendor.flame.sensor.watch_running_observed 1
++
++# Accept only the gate's genuine next-epoch physical proof while original
++# HAL is still running. Shared dead gate claim is kept at zero throughout.
++on property:vendor.flame.sensor.proactive_phase=seen && property:init.svc.vendor.flame-ssc-watch=running && property:vendor.flame.sensor.watch_running_observed=1 && property:init.svc.vendor.sensors-hal-2-0-multihal=running && property:vendor.flame.sensor.recovery_attempted=0 && property:vendor.flame.sensor.proactive_attempted=0
++    setprop vendor.flame.sensor.proactive_attempted 1
++
++# Only the proven superseded, old AP listener. No action on HAL itself.
++on property:vendor.flame.sensor.proactive_phase=retire && property:init.svc.vendor.flame-ssc-watch=running && property:vendor.flame.sensor.proactive_attempted=1 && property:vendor.flame.sensor.recovery_attempted=0 && property:init.svc.vendor.sensors=running
++    stop vendor.sensors
++
++# Watcher remains exclusive even if HAL dies after claim. Actual native
++# attach latch and existing listener_attempt_epoch prohibit second attach.
++on property:vendor.flame.sensor.proactive_phase=attach && property:init.svc.vendor.flame-ssc-watch=running && property:vendor.flame.sensor.proactive_attempted=1 && property:vendor.flame.sensor.recovery_attempted=0 && property:vendor.flame.sensor.proactive_listener_started=0 && property:init.svc.vendor.sensors=stopped
++    setprop vendor.flame.sensor.proactive_listener_started 1
++    start vendor.sensors
++
++# No on-listener_ready HAL action: a still-live original HAL remains live;
++# if it has died, only the original dead gate (after watcher stopped) may
++# perform the full real inventory/phase ready/HAL start contract.
++
+ 
+ 
+ 

@@ -1,0 +1,1060 @@
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -9,6 +9,7 @@
+ 
+ #include <linux/bitops.h>
+ #include <linux/list.h>
++#include <linux/spinlock.h>
+ #include <media/videobuf2-v4l2.h>
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-device.h>
+@@ -465,6 +466,14 @@
+  * @flags:	bitmask flags describing current instance mode
+  * @dpb_ids:	DPB buffer ID's
+  */
++enum flame_session_outcome {
++	FLAME_SESSION_NONE,
++	FLAME_SESSION_END,
++	FLAME_SESSION_ABORT,
++	FLAME_SESSION_PAS_STOPPED,
++	FLAME_SESSION_QUARANTINED,
++};
++
+ struct venus_inst {
+ 	struct list_head list;
+ 	struct list_head flame_mmaps;
+@@ -472,6 +481,20 @@
+ 	size_t flame_dma_bytes;
+ 	unsigned int flame_dma_count;
+ 	bool flame_session_live;
++	bool flame_tearing_down;
++	int flame_first_error;
++	enum flame_session_outcome flame_release_outcome;
++	/* Single fixed-stream source event is copied out of the HFI IRQ
++	 * stack, never holding inst->lock in the IRQ dispatcher.
++	 */
++	spinlock_t flame_source_lock;
++	struct work_struct flame_source_work;
++	struct hfi_event_data flame_source_event;
++	u32 flame_source_epoch;
++	u32 flame_source_event_epoch;
++	bool flame_source_accepting;
++	bool flame_source_pending;
++	bool flame_source_seen;
+ 	struct completion flame_session_done;
+ 	u32 flame_expected_pkt;
+ 	u32 flame_expected_arg;
+@@ -545,6 +568,13 @@
+ 	enum venus_inst_modes flags;
+ 	struct ida dpb_ids;
+ };
++/* Only real negative failures are latched; never overwrite the first one. */
++static inline void venus_flame_record_error(struct venus_inst *inst, int err)
++{
++	if (err < 0)
++		cmpxchg(&inst->flame_first_error, 0, err);
++}
++
+ 
+ #define IS_V1(core)	((core)->res->hfi_version == HFI_VERSION_1XX)
+ #define IS_V3(core)	((core)->res->hfi_version == HFI_VERSION_3XX)
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -937,6 +937,8 @@
+ 		 */
+ 		hfi_session_destroy(inst);
+ 		synchronize_irq(inst->core->irq);
++		if (inst->session_type == VIDC_SESSION_TYPE_DEC)
++			cancel_work_sync(&inst->flame_source_work);
+ 		cancel_work_sync(&inst->delayed_process_work);
+ 	} else {
+ 		synchronize_irq(inst->core->irq);
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -4,6 +4,7 @@
+  * Copyright (C) 2017 Linaro Ltd.
+  */
+ #include <linux/clk.h>
++#include <linux/interrupt.h>
+ #include <linux/module.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/platform_device.h>
+@@ -591,6 +592,12 @@
+ 
+ 	mutex_lock(&inst->lock);
+ 
++	if (IS_IRIS1(inst->core) &&
++	    (READ_ONCE(inst->flame_tearing_down) ||
++	     READ_ONCE(inst->flame_release_outcome) != FLAME_SESSION_NONE)) {
++		ret = -EPIPE;
++		goto unlock;
++	}
+ 	if (cmd->cmd == V4L2_DEC_CMD_STOP) {
+ 		/*
+ 		 * Implement V4L2_DEC_CMD_STOP by enqueue an empty buffer on
+@@ -632,6 +639,60 @@
+ 	return ret;
+ }
+ 
++/* Controlled IRIS1 session is ended by the first STREAMOFF. vb2's
++ * stop_streaming hook is void, so expose the actual latched failure
++ * here rather than reporting a fabricated successful stop.
++ */
++static int vdec_streamoff_ioctl(struct file *file, void *fh,
++				 enum v4l2_buf_type type)
++{
++	struct venus_inst *inst = to_inst(file);
++	int ret = v4l2_m2m_ioctl_streamoff(file, fh, type);
++
++	if (!ret && IS_IRIS1(inst->core))
++		ret = READ_ONCE(inst->flame_first_error);
++	return ret;
++}
++
++static int vdec_reqbufs_ioctl(struct file *file, void *fh,
++			       struct v4l2_requestbuffers *req)
++{
++	struct venus_inst *inst = to_inst(file);
++	bool release = !req->count;
++	int ret;
++
++	if (IS_IRIS1(inst->core) && !release &&
++	    READ_ONCE(inst->flame_release_outcome) != FLAME_SESSION_NONE)
++		return -EPIPE; /* fixed research session; close/reopen */
++	ret = v4l2_m2m_ioctl_reqbufs(file, fh, req);
++	if (!ret && IS_IRIS1(inst->core) && release)
++		ret = READ_ONCE(inst->flame_first_error);
++	return ret;
++}
++
++static int vdec_qbuf_ioctl(struct file *file, void *fh, struct v4l2_buffer *buf)
++{
++	struct venus_inst *inst = to_inst(file);
++
++	if (IS_IRIS1(inst->core) &&
++	    (READ_ONCE(inst->flame_tearing_down) ||
++	     READ_ONCE(inst->flame_release_outcome) != FLAME_SESSION_NONE))
++		return -EPIPE;
++	return v4l2_m2m_ioctl_qbuf(file, fh, buf);
++}
++
++static int vdec_streamon_ioctl(struct file *file, void *fh,
++				enum v4l2_buf_type type)
++{
++	struct venus_inst *inst = to_inst(file);
++
++	if (IS_IRIS1(inst->core) &&
++	    (READ_ONCE(inst->flame_tearing_down) ||
++	     READ_ONCE(inst->flame_release_outcome) != FLAME_SESSION_NONE))
++		return -EPIPE;
++	return v4l2_m2m_ioctl_streamon(file, fh, type);
++}
++
+ static const struct v4l2_ioctl_ops vdec_ioctl_ops = {
+ 	.vidioc_querycap = vdec_querycap,
+ 	.vidioc_enum_fmt_vid_cap = vdec_enum_fmt,
+@@ -643,15 +704,15 @@
+ 	.vidioc_try_fmt_vid_cap_mplane = vdec_try_fmt,
+ 	.vidioc_try_fmt_vid_out_mplane = vdec_try_fmt,
+ 	.vidioc_g_selection = vdec_g_selection,
+-	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
++	.vidioc_reqbufs = vdec_reqbufs_ioctl,
+ 	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
+ 	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
+ 	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
+-	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
++	.vidioc_qbuf = vdec_qbuf_ioctl,
+ 	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
+ 	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
+-	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
+-	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
++	.vidioc_streamon = vdec_streamon_ioctl,
++	.vidioc_streamoff = vdec_streamoff_ioctl,
+ 	.vidioc_s_parm = vdec_s_parm,
+ 	.vidioc_enum_framesizes = vdec_enum_framesizes,
+ 	.vidioc_subscribe_event = vdec_subscribe_event,
+@@ -1005,6 +1066,39 @@
+ 	return vdec_enable_extradata(inst, display_ptype, display_ptype);
+ }
+ 
++static void vdec_flame_source_arm(struct venus_inst *inst)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&inst->flame_source_lock, flags);
++	inst->flame_source_epoch++;
++	inst->flame_source_pending = false;
++	inst->flame_source_seen = false;
++	inst->flame_source_accepting = true;
++	spin_unlock_irqrestore(&inst->flame_source_lock, flags);
++}
++
++static void vdec_flame_source_stop(struct venus_inst *inst)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&inst->flame_source_lock, flags);
++	inst->flame_source_accepting = false;
++	inst->flame_source_pending = false;
++	inst->flame_source_epoch++;
++	spin_unlock_irqrestore(&inst->flame_source_lock, flags);
++	/* No cancel_work_sync under inst->lock. The worker checks epoch
++	 * after taking inst->lock, and close drains it after IRQ drain.
++	 */
++}
++
++static void vdec_flame_session_error(struct venus_inst *inst, int err)
++{
++	venus_flame_record_error(inst, err);
++	WRITE_ONCE(inst->session_error, true);
++	venus_helper_vb2_queue_error(inst);
++}
++
+ static int vdec_session_init(struct venus_inst *inst)
+ {
+ 	int ret;
+@@ -1030,10 +1124,13 @@
+ 
+ 	return 0;
+ deinit:
+-	if (IS_IRIS1(inst->core))
+-		venus_helper_release_iris1_session(inst, false);
+-	else
++	if (IS_IRIS1(inst->core)) {
++		vdec_flame_source_stop(inst);
++		venus_flame_record_error(inst, ret);
++		venus_helper_release_iris1_session(inst, true);
++	} else {
+ 		hfi_session_deinit(inst);
++	}
+ 	return ret;
+ }
+ 
+@@ -1070,6 +1167,10 @@
+ 	unsigned int in_num, out_num;
+ 	int ret = 0;
+ 
++	if (IS_IRIS1(core) &&
++	    (READ_ONCE(inst->flame_tearing_down) ||
++	     READ_ONCE(inst->flame_release_outcome) != FLAME_SESSION_NONE))
++		return -EPIPE;
+ 	if (*num_planes) {
+ 		unsigned int output_buf_size = venus_helper_get_opb_size(inst);
+ 
+@@ -1340,7 +1441,8 @@
+ 	if (inst->codec_state != VENUS_DEC_STATE_DEINIT)
+ 		return -EINVAL;
+ 
+-	venus_helper_init_instance(inst);
++	if (!IS_IRIS1(inst->core))
++		venus_helper_init_instance(inst);
+ 	inst->sequence_out = 0;
+ 	inst->reconfig = false;
+ 	inst->next_buf_last = false;
+@@ -1365,6 +1467,13 @@
+ 	if (ret)
+ 		return ret;
+ 
++	if (IS_IRIS1(inst->core)) {
++		/* Initial source-change may arrive during the first ETB.
++		 * The IRQ only copies it; its worker sees INIT once unlocked.
++		 */
++		inst->codec_state = VENUS_DEC_STATE_INIT;
++		vdec_flame_source_arm(inst);
++	}
+ 	ret = venus_helper_process_initial_out_bufs(inst);
+ 	if (ret)
+ 		return ret;
+@@ -1383,6 +1492,13 @@
+ 
+ 	mutex_lock(&inst->lock);
+ 
++	if (IS_IRIS1(inst->core) &&
++	    (READ_ONCE(inst->flame_tearing_down) ||
++	     READ_ONCE(inst->flame_release_outcome) != FLAME_SESSION_NONE)) {
++		venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_QUEUED);
++		mutex_unlock(&inst->lock);
++		return -EPIPE;
++	}
+ 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+ 		ret = vdec_start_capture(inst);
+ 	} else {
+@@ -1411,9 +1527,12 @@
+ 	vdec_pm_put(inst, false);
+ error:
+ 	if (IS_IRIS1(inst->core)) {
++		vdec_flame_source_stop(inst);
++		venus_flame_record_error(inst, ret);
+ 		venus_helper_release_iris1_session(inst, true);
++		venus_flame_record_error(inst, venus_pm_release_core(inst));
+ 		inst->codec_state = VENUS_DEC_STATE_DEINIT;
+-		inst->session_error = true;
++		WRITE_ONCE(inst->session_error, true);
+ 	}
+ 	venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_QUEUED);
+ 	mutex_unlock(&inst->lock);
+@@ -1479,25 +1598,36 @@
+ 	return ret;
+ }
+ 
++static void vdec_session_release(struct venus_inst *inst);
++
+ static void vdec_stop_streaming(struct vb2_queue *q)
+ {
+ 	struct venus_inst *inst = vb2_get_drv_priv(q);
+ 	int ret = -EINVAL;
+ 
++	if (IS_IRIS1(inst->core)) {
++		/* Single fixed-stream session: both queues become software
++		 * stopped only after genuine END/ABORT/PAS was attempted.
++		 * The sticky actual errno is exposed by streamoff ioctl.
++		 */
++		vdec_session_release(inst);
++		mutex_lock(&inst->lock);
++		venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
++					  VB2_BUF_STATE_ERROR);
++		venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
++					  VB2_BUF_STATE_ERROR);
++		inst->streamon_out = 0;
++		inst->streamon_cap = 0;
++		mutex_unlock(&inst->lock);
++		return;
++	}
+ 	ret = vdec_pm_get_put(inst);
+ 
+ 	mutex_lock(&inst->lock);
+-	if (ret && IS_IRIS1(inst->core))
+-		goto failed;
+ 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+ 		ret = vdec_stop_capture(inst);
+ 	else
+ 		ret = vdec_stop_output(inst);
+-failed:
+-	if (ret && IS_IRIS1(inst->core)) {
+-		venus_helper_release_iris1_session(inst, true);
+-		inst->codec_state = VENUS_DEC_STATE_DEINIT;
+-	}
+ 
+ 	venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_ERROR);
+ 
+@@ -1515,18 +1645,57 @@
+ 	mutex_unlock(&inst->lock);
+ }
+ 
++static bool vdec_flame_no_session(struct venus_inst *inst)
++{
++	return IS_IRIS1(inst->core) && inst->state == INST_UNINIT &&
++	       !READ_ONCE(inst->flame_session_live) && !inst->core_acquired;
++}
++
+ static void vdec_session_release(struct venus_inst *inst)
+ {
+ 	struct venus_core *core = inst->core;
+ 	int ret, power_ret, abort = 0;
+ 
++	/* A query-only fd never submitted a session command. Do not
++	 * invent an END acknowledgement or wake hardware to close it.
++	 */
++	if (vdec_flame_no_session(inst))
++		return;
++
++	/* Close/REQBUFS(0) after a prior confirmed or quarantined release
++	 * is idempotent; do not issue new power or HFI commands.
++	 */
++	if (IS_IRIS1(core) &&
++	    READ_ONCE(inst->flame_release_outcome) != FLAME_SESSION_NONE) {
++		/* IRIS1 release_core only clears session-owned core bookkeeping.
++		 * No new firmware/power command after a terminal outcome.
++		 */
++		venus_flame_record_error(inst, venus_pm_release_core(inst));
++		return;
++	}
+ 	power_ret = vdec_pm_get(inst);
+ 	mutex_lock(&inst->lock);
+ 	inst->codec_state = VENUS_DEC_STATE_DEINIT;
+ 	if (IS_IRIS1(core)) {
++		vdec_flame_source_stop(inst);
++		WRITE_ONCE(inst->flame_tearing_down, true);
++		venus_flame_record_error(inst, power_ret);
++		/* No more IRQ buffer-list work before we can return buffers.
++		 * The actual HFI reply handlers remain operational.
++		 */
++		synchronize_irq(core->irq);
++		if (READ_ONCE(inst->flame_session_live) &&
++		    inst->state == INST_START &&
++		    !READ_ONCE(inst->flame_first_error) &&
++		    !READ_ONCE(inst->session_error) &&
++		    !test_bit(0, &core->sys_error)) {
++			ret = hfi_session_flush(inst, HFI_FLUSH_ALL, true);
++			venus_flame_record_error(inst, ret);
++		}
+ 		ret = venus_helper_release_iris1_session(inst, power_ret < 0);
+-		if (ret)
+-			dev_err(core->dev, "SM8150 decoder release status=%d\n", ret);
++		venus_flame_record_error(inst, ret);
++		inst->streamon_out = 0;
++		inst->streamon_cap = 0;
+ 		goto released;
+ 	}
+ 
+@@ -1553,16 +1722,26 @@
+ released:
+ 	mutex_unlock(&inst->lock);
+ 
+-	venus_pm_release_core(inst);
+-	if (power_ret >= 0)
+-		vdec_pm_put(inst, false);
++	ret = venus_pm_release_core(inst);
++	if (IS_IRIS1(core))
++		venus_flame_record_error(inst, ret);
++	if (power_ret >= 0) {
++		ret = vdec_pm_put(inst, false);
++		if (IS_IRIS1(core))
++			venus_flame_record_error(inst, ret);
++	}
+ }
+ 
+ static int vdec_buf_init(struct vb2_buffer *vb)
+ {
+ 	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
++	struct venus_buffer *buf = to_venus_buffer(to_vb2_v4l2_buffer(vb));
+ 	int ret;
+ 
++	if (IS_IRIS1(inst->core)) {
++		INIT_LIST_HEAD(&buf->reg_list);
++		INIT_LIST_HEAD(&buf->ref_list);
++	}
+ 	inst->buf_count++;
+ 
+ 	ret = venus_helper_vb2_buf_init(vb);
+@@ -1578,15 +1757,26 @@
+ 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+ 	struct venus_buffer *buf = to_venus_buffer(vbuf);
+ 
++	/* A queue may be freed without a STREAMOFF after partial allocation.
++	 * End/quarantine the real firmware session before freeing ANY
++	 * software buffer record, not only upon the last buffer.
++	 */
++	if (IS_IRIS1(inst->core) && READ_ONCE(inst->flame_session_live))
++		vdec_session_release(inst);
++
+ 	mutex_lock(&inst->lock);
+-	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
++	if (IS_IRIS1(inst->core)) {
++		list_del_init(&buf->reg_list);
++		list_del_init(&buf->ref_list);
++	} else if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+ 		if (!list_empty(&inst->registeredbufs))
+ 			list_del_init(&buf->reg_list);
++	}
+ 	venus_helper_vb2_buf_cleanup(vb);
+ 	mutex_unlock(&inst->lock);
+ 
+ 	inst->buf_count--;
+-	if (!inst->buf_count)
++	if (!inst->buf_count && !IS_IRIS1(inst->core))
+ 		vdec_session_release(inst);
+ }
+ 
+@@ -1637,6 +1827,10 @@
+ 	struct vb2_buffer *vb;
+ 	unsigned int type;
+ 
++	if (IS_IRIS1(inst->core) &&
++	    (!READ_ONCE(inst->flame_session_live) ||
++	     READ_ONCE(inst->flame_tearing_down)))
++		return;
+ 	vdec_pm_touch(inst);
+ 
+ 	if (buf_type == HFI_BUFFER_INPUT)
+@@ -1704,6 +1898,9 @@
+ 	if (hfi_flags & HFI_BUFFERFLAG_DATACORRUPT)
+ 		state = VB2_BUF_STATE_ERROR;
+ 
++	if (IS_IRIS1(inst->core) && READ_ONCE(inst->session_error))
++		state = VB2_BUF_STATE_ERROR;
++
+ 	if (hfi_flags & HFI_BUFFERFLAG_DROP_FRAME) {
+ 		state = VB2_BUF_STATE_ERROR;
+ 		vb2_set_plane_payload(vb, 0, 0);
+@@ -1713,8 +1910,8 @@
+ 	v4l2_m2m_buf_done(vbuf, state);
+ }
+ 
+-static void vdec_event_change(struct venus_inst *inst,
+-			      struct hfi_event_data *ev_data, bool sufficient)
++static void vdec_event_change_locked(struct venus_inst *inst,
++				      struct hfi_event_data *ev_data, bool sufficient)
+ {
+ 	static const struct v4l2_event ev = {
+ 		.type = V4L2_EVENT_SOURCE_CHANGE,
+@@ -1723,17 +1920,18 @@
+ 	struct v4l2_format format = {};
+ 
+ 	if (IS_IRIS1(inst->core) &&
+-	    (inst->error != HFI_ERR_NONE || !ev_data->width || !ev_data->height ||
++	    (ev_data->error != HFI_ERR_NONE || !ev_data->width || !ev_data->height ||
++	     ev_data->bit_depth != VIDC_BITDEPTH_8 ||
+ 	     ev_data->width > 8192 || ev_data->height > 8192 ||
+ 	     ev_data->input_crop.left > ev_data->width ||
+ 	     ev_data->input_crop.top > ev_data->height ||
+ 	     ev_data->input_crop.width > ev_data->width - ev_data->input_crop.left ||
+ 	     ev_data->input_crop.height > ev_data->height - ev_data->input_crop.top)) {
+-		inst->session_error = true;
+-		venus_helper_vb2_queue_error(inst);
++		dev_err(dev, "SM8150 source event invalid: error=%#x geometry=%ux%u\n",
++			ev_data->error, ev_data->width, ev_data->height);
++		vdec_flame_session_error(inst, -EPROTO);
+ 		return;
+ 	}
+-	mutex_lock(&inst->lock);
+ 
+ 	format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+ 	format.fmt.pix_mp.pixelformat = inst->fmt_cap->pixfmt;
+@@ -1822,9 +2020,7 @@
+ 			/* First test is one fixed-resolution stream. Do not
+ 			 * use async FLUSH and a shared response slot for DRC.
+ 			 */
+-			inst->session_error = true;
+-			venus_helper_vb2_queue_error(inst);
+-			mutex_unlock(&inst->lock);
++			vdec_flame_session_error(inst, -EOPNOTSUPP);
+ 			return;
+ 		}
+ 		inst->next_buf_last = true;
+@@ -1838,7 +2034,76 @@
+ 	inst->reconfig = true;
+ 	v4l2_event_queue_fh(&inst->fh, &ev);
+ 	wake_up(&inst->reconf_wait);
++}
++
++static void vdec_event_change(struct venus_inst *inst,
++			      struct hfi_event_data *ev_data, bool sufficient)
++{
++	mutex_lock(&inst->lock);
++	vdec_event_change_locked(inst, ev_data, sufficient);
++	mutex_unlock(&inst->lock);
++}
++
++/* Only the fixed-stream first source event is permitted. A second
++ * source event is an unsupported DRC, never overwritten or used as fake
++ * resolution. The IRQ never waits for inst->lock.
++ */
++static void vdec_flame_source_enqueue(struct venus_inst *inst,
++				      const struct hfi_event_data *data)
++{
++	unsigned long flags;
++	bool duplicate = false;
++
++	spin_lock_irqsave(&inst->flame_source_lock, flags);
++	if (!inst->flame_source_accepting ||
++	    READ_ONCE(inst->flame_tearing_down))
++		goto out;
++	if (inst->flame_source_seen) {
++		duplicate = true;
++		goto out;
++	}
++	inst->flame_source_seen = true;
++	inst->flame_source_event = *data; /* parser stack copy, incl error */
++	inst->flame_source_event_epoch = inst->flame_source_epoch;
++	inst->flame_source_pending = true;
++	schedule_work(&inst->flame_source_work);
++out:
++	spin_unlock_irqrestore(&inst->flame_source_lock, flags);
++	if (duplicate) {
++		dev_err(inst->core->dev, "SM8150 unexpected second source event\n");
++		vdec_flame_session_error(inst, -EOPNOTSUPP);
++	}
++}
+ 
++static void vdec_flame_source_work(struct work_struct *work)
++{
++	struct venus_inst *inst = container_of(work, struct venus_inst,
++					       flame_source_work);
++	struct hfi_event_data data;
++	unsigned long flags;
++	bool valid;
++
++	mutex_lock(&inst->lock);
++	spin_lock_irqsave(&inst->flame_source_lock, flags);
++	valid = inst->flame_source_pending && inst->flame_source_accepting &&
++		inst->flame_source_event_epoch == inst->flame_source_epoch;
++	data = inst->flame_source_event;
++	inst->flame_source_pending = false;
++	spin_unlock_irqrestore(&inst->flame_source_lock, flags);
++	if (!valid || READ_ONCE(inst->flame_tearing_down) ||
++	    !READ_ONCE(inst->flame_session_live) ||
++	    READ_ONCE(inst->session_error) ||
++	    test_bit(0, &inst->core->sys_error))
++		goto out;
++	if (inst->codec_state != VENUS_DEC_STATE_INIT) {
++		vdec_flame_session_error(inst, -EPROTO);
++		goto out;
++	}
++	dev_info(inst->core->dev, "SM8150 actual source event subtype=%#x geometry=%ux%u error=%#x\n",
++		 data.event_type, data.width, data.height, data.error);
++	vdec_event_change_locked(inst, &data,
++		data.event_type == HFI_EVENT_DATA_SEQUENCE_CHANGED_SUFFICIENT_BUF_RESOURCES);
++out:
+ 	mutex_unlock(&inst->lock);
+ }
+ 
+@@ -1852,11 +2117,31 @@
+ 
+ 	switch (event) {
+ 	case EVT_SESSION_ERROR:
+-		inst->session_error = true;
+-		venus_helper_vb2_queue_error(inst);
++		if (IS_IRIS1(core))
++			vdec_flame_session_error(inst, -EIO);
++		else {
++			inst->session_error = true;
++			venus_helper_vb2_queue_error(inst);
++		}
+ 		dev_err(dev, "dec: event session error %x\n", inst->error);
+ 		break;
+ 	case EVT_SYS_EVENT_CHANGE:
++		if (IS_IRIS1(core)) {
++			if (!READ_ONCE(inst->flame_session_live) ||
++			    READ_ONCE(inst->flame_tearing_down))
++				break;
++			if (data->event_type == HFI_EVENT_DATA_SEQUENCE_CHANGED_SUFFICIENT_BUF_RESOURCES ||
++			    data->event_type == HFI_EVENT_DATA_SEQUENCE_CHANGED_INSUFFICIENT_BUF_RESOURCES) {
++				vdec_flame_source_enqueue(inst, data);
++				break;
++			}
++			if (data->event_type != HFI_EVENT_RELEASE_BUFFER_REFERENCE) {
++				dev_err(core->dev, "SM8150 unknown actual source event subtype=%#x error=%#x\n",
++					data->event_type, data->error);
++				vdec_flame_session_error(inst, -EPROTO);
++				break;
++			}
++		}
+ 		switch (data->event_type) {
+ 		case HFI_EVENT_DATA_SEQUENCE_CHANGED_SUFFICIENT_BUF_RESOURCES:
+ 			vdec_event_change(inst, data, true);
+@@ -2136,6 +2421,10 @@
+ 		return -ENOMEM;
+ 
+ 	INIT_LIST_HEAD(&inst->flame_mmaps);
++	if (IS_IRIS1(core)) {
++		spin_lock_init(&inst->flame_source_lock);
++		INIT_WORK(&inst->flame_source_work, vdec_flame_source_work);
++	}
+ 	mutex_init(&inst->flame_dma_lock);
+ 	INIT_LIST_HEAD(&inst->dpbbufs);
+ 	INIT_LIST_HEAD(&inst->registeredbufs);
+@@ -2208,9 +2497,15 @@
+ static int vdec_close(struct file *file)
+ {
+ 	struct venus_inst *inst = to_inst(file);
+-	int power_ret;
++	int power_ret = -EALREADY, ret = 0;
+ 
+-	power_ret = vdec_pm_get(inst);
++	if (!IS_IRIS1(inst->core) ||
++	    (!vdec_flame_no_session(inst) &&
++	     READ_ONCE(inst->flame_release_outcome) == FLAME_SESSION_NONE)) {
++		power_ret = vdec_pm_get(inst);
++		if (IS_IRIS1(inst->core))
++			venus_flame_record_error(inst, power_ret);
++	}
+ 	cancel_work_sync(&inst->delayed_process_work);
+ 	if (IS_IRIS1(inst->core))
+ 		vdec_session_release(inst);
+@@ -2233,11 +2528,15 @@
+ 	}
+ 	mutex_destroy(&inst->flame_dma_lock);
+ 	ida_destroy(&inst->dpb_ids);
+-	if (power_ret >= 0)
+-		vdec_pm_put(inst, false);
++	if (power_ret >= 0) {
++		ret = vdec_pm_put(inst, false);
++		if (IS_IRIS1(inst->core))
++			venus_flame_record_error(inst, ret);
++	}
++	ret = IS_IRIS1(inst->core) ? READ_ONCE(inst->flame_first_error) : 0;
+ 
+ 	kfree(inst);
+-	return 0;
++	return ret;
+ }
+ 
+ static const struct v4l2_file_operations vdec_fops = {
+diff --git a/drivers/media/platform/qcom/venus/helpers.c b/drivers/media/platform/qcom/venus/helpers.c
+--- a/drivers/media/platform/qcom/venus/helpers.c
++++ b/drivers/media/platform/qcom/venus/helpers.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2012-2016, The Linux Foundation. All rights reserved.
+  * Copyright (C) 2017 Linaro Ltd.
+  */
++#include <linux/interrupt.h>
+ #include <linux/idr.h>
+ #include <linux/list.h>
+ #include <linux/mutex.h>
+@@ -428,59 +429,117 @@
+ 	struct venus_core *core = inst->core;
+ 	struct intbuf *dpb, *next;
+ 	struct venus_buffer *buf, *tmp;
+-	int ret = 0, err = 0;
++	enum flame_session_outcome outcome;
++	const char *phase = "begin";
++	int ret = 0, err;
+ 
+ 	if (!IS_IRIS1(core))
+ 		return -EINVAL;
+-	if (abort || inst->session_error || test_bit(0, &core->sys_error))
++
++	/* Only the first real release transaction may send HFI/PAS
++	 * commands. Repeated vb2 cleanup/close retains its actual result.
++	 */
++	if (READ_ONCE(inst->flame_release_outcome) != FLAME_SESSION_NONE)
++		return READ_ONCE(inst->flame_first_error);
++	if (inst->state == INST_UNINIT && !READ_ONCE(inst->flame_session_live))
++		return READ_ONCE(inst->flame_first_error);
++
++	/* No further frame/reference callbacks may touch software lists
++	 * once a real session teardown begins. HFI reply handlers still
++	 * run and signal completion. Drain callbacks already in flight.
++	 */
++	WRITE_ONCE(inst->flame_tearing_down, true);
++	synchronize_irq(core->irq);
++
++	if (abort || READ_ONCE(inst->session_error) ||
++	    test_bit(0, &core->sys_error) || READ_ONCE(inst->flame_first_error))
+ 		goto abort_session;
+ 	if (inst->state == INST_UNINIT) {
+-		if (READ_ONCE(inst->flame_session_live))
+-			goto abort_session;
+-		goto released;
++		ret = -EIO;
++		goto abort_session;
+ 	}
+ 	if (inst->state == INST_START) {
++		phase = "STOP";
+ 		ret = hfi_session_stop(inst);
+ 		if (ret)
+ 			goto abort_session;
+ 	}
+ 	if (inst->state == INST_LOAD_RESOURCES) {
++		phase = "LOAD-without-START";
+ 		ret = -EINVAL;
+ 		goto abort_session;
+ 	}
+ 	if (inst->state == INST_STOP) {
++		phase = "RELEASE_RESOURCES";
+ 		ret = hfi_session_unload_res(inst);
+ 		if (ret)
+ 			goto abort_session;
+ 	}
++	phase = "UNSET_OUTPUT";
+ 	ret = venus_helper_unregister_bufs(inst);
+ 	if (ret)
+ 		goto abort_session;
++	phase = "UNSET_INTERNAL";
+ 	ret = venus_helper_intbufs_free(inst);
+ 	if (ret)
+ 		goto abort_session;
++	phase = "END";
+ 	ret = hfi_session_deinit(inst);
+-	if (!ret)
++	if (!ret) {
++		outcome = FLAME_SESSION_END;
+ 		goto released;
++	}
+ 
+ abort_session:
+-	err = ret ? ret : -EIO;
++	venus_flame_record_error(inst, ret ? ret : -EIO);
++	dev_err(core->dev, "SM8150 decoder release failed phase=%s ret=%d first=%d state=%u sys_error=%u\n",
++		phase, ret, READ_ONCE(inst->flame_first_error), inst->state,
++		test_bit(0, &core->sys_error));
+ 	if (!test_bit(0, &core->sys_error)) {
+ 		ret = hfi_session_abort(inst);
+-		if (!ret)
++		if (!ret) {
++			outcome = FLAME_SESSION_ABORT;
+ 			goto released;
++		}
++		venus_flame_record_error(inst, ret);
+ 	}
+ 	ret = venus_flame_fault_shutdown(core);
+-	if (ret)
+-		return ret;
++	if (ret || READ_ONCE(core->flame_pas_live)) {
++		venus_flame_record_error(inst, ret ? ret : -EIO);
++		/* No HFI or software callbacks after this quarantine fence.
++		 * DMA remains owned/pinned until the machine is rebooted.
++		 */
++		synchronize_irq(core->irq);
++		WRITE_ONCE(inst->flame_release_outcome, FLAME_SESSION_QUARANTINED);
++		dev_err(core->dev, "SM8150 decoder release outcome=QUARANTINED status=%d\n",
++			READ_ONCE(inst->flame_first_error));
++		return READ_ONCE(inst->flame_first_error);
++	}
++	outcome = FLAME_SESSION_PAS_STOPPED;
+ released:
++	/* Actual END/ABORT/PAS proof: no new firmware ownership. Drain
++	 * any already-running software callback before deleting lists.
++	 * The IRQ source-change callback now only enqueues copied data.
++	 */
+ 	inst->state = INST_UNINIT;
+ 	WRITE_ONCE(inst->flame_session_live, false);
++	synchronize_irq(core->irq);
+ 	intbufs_unset_buffers(inst, true);
+ 	list_for_each_entry_safe(dpb, next, &inst->dpbbufs, list)
+ 		free_dpb_buf(inst, dpb);
+ 	list_for_each_entry_safe(buf, tmp, &inst->registeredbufs, reg_list)
+ 		list_del_init(&buf->reg_list);
++	list_for_each_entry_safe(buf, tmp, &inst->delayed_process, ref_list)
++		list_del_init(&buf->ref_list);
++	WRITE_ONCE(inst->flame_release_outcome, outcome);
++	err = READ_ONCE(inst->flame_first_error);
++	if (!err && outcome == FLAME_SESSION_END)
++		dev_info(core->dev, "SM8150 decoder release outcome=END status=0\n");
++	else
++		dev_err(core->dev, "SM8150 decoder release outcome=%s status=%d\n",
++			outcome == FLAME_SESSION_ABORT ? "ABORT" :
++			outcome == FLAME_SESSION_PAS_STOPPED ? "PAS_STOPPED" : "END",
++			err);
+ 	return err;
+ }
+ EXPORT_SYMBOL_GPL(venus_helper_release_iris1_session);
+@@ -1519,6 +1578,10 @@
+ 
+ 	mutex_lock(&inst->lock);
+ 
++	if (IS_IRIS1(inst->core) &&
++	    (!READ_ONCE(inst->flame_session_live) ||
++	     READ_ONCE(inst->session_error) || test_bit(0, &inst->core->sys_error)))
++		goto unlock;
+ 	if (!(inst->streamon_out & inst->streamon_cap))
+ 		goto unlock;
+ 
+diff --git a/drivers/media/platform/qcom/venus/hfi.c b/drivers/media/platform/qcom/venus/hfi.c
+--- a/drivers/media/platform/qcom/venus/hfi.c
++++ b/drivers/media/platform/qcom/venus/hfi.c
+@@ -170,21 +170,31 @@
+ 	ret = wait_for_completion_timeout(IS_IRIS1(inst->core) ?
+ 					  &inst->flame_session_done : &inst->done,
+ 					  TIMEOUT);
+-	if (IS_IRIS1(inst->core))
++	if (IS_IRIS1(inst->core)) {
++		u32 pkt = READ_ONCE(inst->flame_expected_pkt);
++		u32 arg = READ_ONCE(inst->flame_expected_arg);
++		u32 reply = READ_ONCE(inst->flame_reply_error);
++		int err = 0;
++
+ 		WRITE_ONCE(inst->flame_expected_pkt, 0);
+-	if (!ret) {
+-		if (IS_IRIS1(inst->core))
++		if (!ret)
++			err = -ETIMEDOUT;
++		else if (reply != HFI_ERR_NONE ||
++			 test_bit(0, &inst->core->sys_error))
++			err = -EIO;
++		if (err) {
++			venus_flame_record_error(inst, err);
++			dev_err(inst->core->dev,
++				"SM8150 HFI session wait failed pkt=%#x arg=%#x state=%u reply=%#x timeout=%u ret=%d\n",
++				pkt, arg, inst->state, reply, !ret, err);
+ 			venus_flame_fault_shutdown(inst->core);
+-		return -ETIMEDOUT;
++		}
++		return err;
+ 	}
+-
+-	if (IS_IRIS1(inst->core) ?
+-	    (READ_ONCE(inst->flame_reply_error) != HFI_ERR_NONE ||
+-	     test_bit(0, &inst->core->sys_error)) : inst->error != HFI_ERR_NONE) {
+-		if (IS_IRIS1(inst->core))
+-			venus_flame_fault_shutdown(inst->core);
++	if (!ret)
++		return -ETIMEDOUT;
++	if (inst->error != HFI_ERR_NONE)
+ 		return -EIO;
+-	}
+ 
+ 	return 0;
+ }
+diff --git a/drivers/media/platform/qcom/venus/hfi_msgs.c b/drivers/media/platform/qcom/venus/hfi_msgs.c
+--- a/drivers/media/platform/qcom/venus/hfi_msgs.c
++++ b/drivers/media/platform/qcom/venus/hfi_msgs.c
+@@ -36,7 +36,7 @@
+ {
+ 	enum hfi_version ver = core->res->hfi_version;
+ 	struct hfi_event_data event = {0};
+-	int num_properties_changed;
++	u32 num_properties_changed;
+ 	struct hfi_framesize *frame_sz;
+ 	struct hfi_profile_level *profile_level;
+ 	struct hfi_bit_depth *pixel_depth;
+@@ -49,6 +49,7 @@
+ 	u32 ptype, rem_bytes;
+ 	u32 size_read = 0;
+ 	u8 *data_ptr;
++	bool frame_seen = false, depth_seen = false, profile_seen = false;
+ 
+ 	inst->error = HFI_ERR_NONE;
+ 
+@@ -58,6 +59,7 @@
+ 		break;
+ 	default:
+ 		inst->error = HFI_ERR_SESSION_INVALID_PARAMETER;
++		event.error = inst->error;
+ 		inst->ops->event_notify(inst, EVT_SYS_EVENT_CHANGE, &event);
+ 		return;
+ 	}
+@@ -70,6 +72,10 @@
+ 
+ 	data_ptr = (u8 *)&pkt->ext_event_data[0];
+ 	rem_bytes = pkt->shdr.hdr.size - sizeof(*pkt);
++	if (IS_IRIS1(core) &&
++	    (!num_properties_changed ||
++	     num_properties_changed > rem_bytes / sizeof(u32)))
++		goto error;
+ 
+ 	do {
+ 		if (rem_bytes < sizeof(u32))
+@@ -85,6 +91,11 @@
+ 				goto error;
+ 
+ 			frame_sz = (struct hfi_framesize *)data_ptr;
++			if (IS_IRIS1(core) && frame_seen &&
++			    (event.width != frame_sz->width ||
++			     event.height != frame_sz->height))
++				goto error;
++			frame_seen = true;
+ 			event.width = frame_sz->width;
+ 			event.height = frame_sz->height;
+ 			size_read = sizeof(struct hfi_framesize);
+@@ -94,6 +105,11 @@
+ 				goto error;
+ 
+ 			profile_level = (struct hfi_profile_level *)data_ptr;
++			if (IS_IRIS1(core) && profile_seen &&
++			    (event.profile != profile_level->profile ||
++			     event.level != profile_level->level))
++				goto error;
++			profile_seen = true;
+ 			event.profile = profile_level->profile;
+ 			event.level = profile_level->level;
+ 			size_read = sizeof(struct hfi_profile_level);
+@@ -103,6 +119,16 @@
+ 				goto error;
+ 
+ 			pixel_depth = (struct hfi_bit_depth *)data_ptr;
++			/* First fixed H264/NV12 experiment supports only explicit
++			 * 8-bit luma/chroma when firmware reports this property.
++			 * Do not normalize an unknown or 9/10-bit value to 8.
++			 */
++			if (IS_IRIS1(core) && pixel_depth->bit_depth != HFI_BITDEPTH_8) {
++				dev_err(core->dev, "SM8150 unsupported actual pixel depth %#x\n",
++					pixel_depth->bit_depth);
++				goto error;
++			}
++			depth_seen = true;
+ 			event.bit_depth = normalize_bit_depth(pixel_depth->bit_depth);
+ 			size_read = sizeof(struct hfi_bit_depth);
+ 			break;
+@@ -172,6 +198,12 @@
+ 			size_read = sizeof(struct hfi_dpb_counts);
+ 			break;
+ 		default:
++			if (IS_IRIS1(core)) {
++				dev_err(core->dev,
++					"SM8150 unsupported sequence property %#x remaining=%u\n",
++					ptype, rem_bytes);
++				goto error;
++			}
+ 			size_read = 0;
+ 			break;
+ 		}
+@@ -180,11 +212,20 @@
+ 		num_properties_changed--;
+ 	} while (num_properties_changed > 0);
+ 
++	if (IS_IRIS1(core) && !frame_seen)
++		goto error;
++	if (IS_IRIS1(core) && !depth_seen)
++		dev_info(core->dev, "SM8150 sequence pixel depth absent; requested NV12 remains unverified\n");
++	event.error = inst->error;
+ 	inst->ops->event_notify(inst, EVT_SYS_EVENT_CHANGE, &event);
+ 	return;
+ 
+ error:
+ 	inst->error = HFI_ERR_SESSION_INSUFFICIENT_RESOURCES;
++	event.error = inst->error;
++	if (IS_IRIS1(core))
++		dev_err(core->dev, "SM8150 malformed sequence event subtype=%#x size=%u\n",
++			pkt->event_data1, pkt->shdr.hdr.size);
+ 	inst->ops->event_notify(inst, EVT_SYS_EVENT_CHANGE, &event);
+ }
+ 
+@@ -969,6 +1010,8 @@
+ 	if (IS_IRIS1(core)) {
+ 		/* Only full decoded-frame packets; no alternate encoder packet. */
+ 		if (hdr->size < handler->pkt_sz) {
++			dev_err_ratelimited(dev, "SM8150 short HFI packet %#x size=%u expected>=%u\n",
++					    hdr->pkt_type, hdr->size, handler->pkt_sz);
+ 			if (hdr->pkt_type == HFI_MSG_SYS_INIT) {
+ 				WRITE_ONCE(core->flame_sys_init_error,
+ 					   HFI_ERR_SYS_INVALID_PARAMETER);
+@@ -1017,6 +1060,13 @@
+ 		 */
+ 		if (!inst && IS_IRIS1(core))
+ 			return 0;
++		if (IS_IRIS1(core) && inst &&
++		    !READ_ONCE(inst->flame_session_live)) {
++			dev_warn_ratelimited(dev,
++					     "SM8150 stale packet %#x after confirmed session release\n",
++					     hdr->pkt_type);
++			return 0;
++		}
+ 		if (!inst && hdr->pkt_type != HFI_MSG_EVENT_NOTIFY) {
+ 			dev_err(dev, "got invalid session id:%x\n",
+ 				pkt->shdr.session_id);
+@@ -1046,6 +1096,15 @@
+ 			valid = pkt->property == arg;
+ 			break;
+ 		}
++		case HFI_MSG_SESSION_STOP:
++			valid = hdr->size == sizeof(struct hfi_msg_session_stop_done_pkt);
++			break;
++		case HFI_MSG_SESSION_RELEASE_RESOURCES:
++			valid = hdr->size == sizeof(struct hfi_msg_session_release_resources_done_pkt);
++			break;
++		case HFI_MSG_SYS_SESSION_END:
++			valid = hdr->size == sizeof(struct hfi_msg_session_end_done_pkt);
++			break;
+ 		case HFI_MSG_SYS_SESSION_ABORT:
+ 			valid = hdr->size == sizeof(struct hfi_msg_sys_session_abort_done_pkt);
+ 			break;
+@@ -1053,6 +1112,8 @@
+ 			break;
+ 		}
+ 		if (!valid) {
++			dev_err(dev, "SM8150 invalid expected HFI reply pkt=%#x size=%u\n",
++				hdr->pkt_type, hdr->size);
+ 			WRITE_ONCE(inst->flame_reply_error, HFI_ERR_SESSION_INVALID_PARAMETER);
+ 			complete(&inst->flame_session_done);
+ 			return 0;
+diff --git a/drivers/media/platform/qcom/venus/firmware.c b/drivers/media/platform/qcom/venus/firmware.c
+--- a/drivers/media/platform/qcom/venus/firmware.c
++++ b/drivers/media/platform/qcom/venus/firmware.c
+@@ -311,9 +311,10 @@
+ 		} else {
+ 			core->flame_pas_stop_attempted = true;
+ 			ret = qcom_scm_pas_shutdown(VENUS_PAS_ID);
+-			if (!ret)
++			if (!ret) {
+ 				WRITE_ONCE(core->flame_pas_live, false);
+-			else {
++				dev_info(core->dev, "SM8150 actual PAS stop ret=0; DMA ownership revoked\n");
++			} else {
+ 				if (!core->flame_quarantined) {
+ 					WRITE_ONCE(core->flame_quarantined, true);
+ 					__module_get(THIS_MODULE);
