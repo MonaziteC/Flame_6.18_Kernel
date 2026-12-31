@@ -1,0 +1,299 @@
+--- a/components/VideoFrame.cpp
++++ b/components/VideoFrame.cpp
+@@ -15,13 +15,18 @@
+ #include <unistd.h>
+ #include <v4l2_codec2/common/FlameNv12Copy.h>
+ #include <array>
++#include <cstdio>
++#include <inttypes.h>
+ #include <limits>
+ 
+ namespace android {
+ 
+ // static
+ std::unique_ptr<VideoFrame> VideoFrame::Create(std::shared_ptr<C2GraphicBlock> block) {
+-    if (!block || !block->handle()) return nullptr;
++    if (!block || !block->handle()) {
++        std::fprintf(stderr, "C2_COPY_FAIL stage=create_handle block=%d\n", bool(block));
++        return nullptr;
++    }
+ 
+     std::vector<int> fds;
+     const C2Handle* const handle = block->handle();
+@@ -77,17 +82,25 @@
+                                uint32_t stride, uint32_t visibleW,
+                                uint32_t visibleH) const {
+     using namespace flame::codec;
++    // Local proof stderr metadata only: no buffer bytes, handles, addresses.
++    const auto fail = [&](const char* stage, int64_t detail = 0) {
++        std::fprintf(stderr, "C2_COPY_FAIL stage=%s detail=%" PRId64
++                     " coded=%ux%u visible=%ux%u stride=%u mapped=%zu used=%zu offset=%zu\n",
++                     stage, detail, codedW, codedH, visibleW, visibleH, stride,
++                     mapped, used, offset);
++        return false;
++    };
+     if (!mGraphicBlock || !mGraphicBlock->handle() || !codedW || !codedH ||
+         !visibleW || !visibleH || visibleW > codedW || visibleH > codedH ||
+-        ((codedW | codedH | visibleW | visibleH) & 1u)) return false;
++        ((codedW | codedH | visibleW | visibleH) & 1u)) return fail("input_dimensions");
+     size_t alignedHeight, uvOffset;
+     if (!add(size_t(codedH), 31, alignedHeight) ||
+         !mul(size_t(stride), alignedHeight & ~size_t(31), uvOffset))
+-        return false;
++        return fail("source_uv_offset_overflow");
+     Nv12Frame frame{};
+     if (!fromMmapSingleNv12(static_cast<const uint8_t*>(source), mapped, used,
+                              offset, 0, uvOffset, stride, stride, codedW,
+-                             codedH, frame)) return false;
++                             codedH, frame)) return fail("source_mmap_nv12_bounds");
+ 
+     // The C2 gralloc wrapper is the real one supplied by the platform.
+     // Its exported functions and C2GraphicBlock methods exist in the
+@@ -97,18 +110,19 @@
+     uint64_t usage = 0, id = 0;
+     _UnwrapNativeCodec2GrallocMetadata(c2Handle, &width, &height, &format,
+                                       &usage, &rowStride, &generation, &id, &slot);
+-    if (width < visibleW || height < visibleH || !rowStride) return false;
++    if (width < visibleW || height < visibleH || !rowStride) return fail("c2_handle_metadata");
+     native_handle_t* raw = UnwrapNativeCodec2GrallocHandle(c2Handle);
+-    if (!raw) return false;
++    if (!raw) return fail("unwrap_native_handle");
+     if (raw->numFds < 1) {
+         native_handle_delete(raw);
+-        return false;
++        return fail("native_handle_no_fds");
+     }
+     sp<GraphicBuffer> graphic = new GraphicBuffer(raw, GraphicBuffer::CLONE_HANDLE,
+                                                    width, height, format, 1, usage,
+                                                    rowStride);
+     native_handle_delete(raw);
+-    if (graphic->initCheck() != OK || !graphic->handle) return false;
++    const auto graphicStatus = graphic->initCheck();
++    if (graphicStatus != OK || !graphic->handle) return fail("graphic_buffer_import", graphicStatus);
+ 
+     // Read actual Mapper5 plane extents before locking the C2 write view.
+     // Do not infer allocation extents from dimensions or c2 maxOffset:
+@@ -117,38 +131,48 @@
+     uint64_t mapperWidth = 0, mapperHeight = 0, modifier = 0, allocation = 0;
+     uint32_t fourcc = 0;
+     std::vector<ui::PlaneLayout> planes;
+-    if (mapper.getWidth(graphic->handle, &mapperWidth) != OK ||
+-        mapper.getHeight(graphic->handle, &mapperHeight) != OK ||
+-        mapperWidth != width || mapperHeight != height ||
+-        mapper.getPixelFormatFourCC(graphic->handle, &fourcc) != OK ||
+-        mapper.getPixelFormatModifier(graphic->handle, &modifier) != OK || modifier != 0 ||
+-        mapper.getAllocationSize(graphic->handle, &allocation) != OK ||
+-        !allocation || allocation > std::numeric_limits<size_t>::max() ||
+-        mapper.getPlaneLayouts(graphic->handle, &planes) != OK ||
+-        (planes.size() != 2 && planes.size() != 3))
+-        return false;
++    // Preserve the exact original call order and short-circuit checks.
++    auto status = mapper.getWidth(graphic->handle, &mapperWidth);
++    if (status != OK) return fail("mapper_width", status);
++    status = mapper.getHeight(graphic->handle, &mapperHeight);
++    if (status != OK) return fail("mapper_height", status);
++    if (mapperWidth != width || mapperHeight != height) return fail("mapper_dimension_mismatch");
++    status = mapper.getPixelFormatFourCC(graphic->handle, &fourcc);
++    if (status != OK) return fail("mapper_fourcc", status);
++    status = mapper.getPixelFormatModifier(graphic->handle, &modifier);
++    if (status != OK) return fail("mapper_modifier", status);
++    if (modifier != 0) return fail("mapper_nonlinear_modifier");
++    status = mapper.getAllocationSize(graphic->handle, &allocation);
++    if (status != OK) return fail("mapper_allocation_size", status);
++    if (!allocation || allocation > std::numeric_limits<size_t>::max())
++        return fail("mapper_allocation_bounds");
++    status = mapper.getPlaneLayouts(graphic->handle, &planes);
++    if (status != OK) return fail("mapper_plane_layout", status);
++    if (planes.size() != 2 && planes.size() != 3) return fail("mapper_plane_count", planes.size());
+     const auto code = [](char a, char b, char c, char d) constexpr {
+         return static_cast<uint32_t>(a) | (static_cast<uint32_t>(b) << 8) |
+             (static_cast<uint32_t>(c) << 16) | (static_cast<uint32_t>(d) << 24);
+     };
+     if (fourcc != code('N','V','1','2') && fourcc != code('N','V','2','1') &&
+         fourcc != code('Y','U','1','2') && fourcc != code('Y','V','1','2'))
+-        return false;
++        return fail("mapper_fourcc_unsupported", fourcc);
+ 
+     {
+         auto acquired = mGraphicBlock->map();
+-        if (acquired.wait(1000000000LL) != C2_OK) return false;
++        const auto waitStatus = acquired.wait(1000000000LL);
++        if (waitStatus != C2_OK) return fail("c2_map_fence", waitStatus);
+         C2GraphicView view = acquired.get();
+-        if (view.error() != C2_OK || view.width() < visibleW || view.height() < visibleH)
+-            return false;
++        const auto viewStatus = view.error();
++        if (viewStatus != C2_OK || view.width() < visibleW || view.height() < visibleH)
++            return fail("c2_view_error_or_size", viewStatus);
+         const C2Rect crop = view.crop();
+         if (crop.left || crop.top || crop.width < visibleW || crop.height < visibleH)
+-            return false;
++            return fail("c2_crop");
+         const C2PlanarLayout layout = view.layout();
+         auto data = view.data();
+         if (!data || layout.type != C2PlanarLayout::TYPE_YUV ||
+             layout.numPlanes != 3 || layout.rootPlanes != planes.size())
+-            return false;
++            return fail("c2_layout_type_or_count", layout.numPlanes);
+ 
+         std::array<Plane,3> out{};
+         std::array<size_t,3> physicalIndex{};
+@@ -166,7 +190,7 @@
+                 info.colInc <= 0 || info.rowSampling != subsample ||
+                 info.colSampling != subsample || info.allocatedDepth != 8 ||
+                 info.bitDepth != 8 || info.rightShift != 0)
+-                return false;
++                return fail("c2_channel_sampling_depth", i);
+ 
+             bool found = false;
+             for (size_t pi=0; pi<planes.size(); ++pi) {
+@@ -185,16 +209,16 @@
+                         c.offsetInBits % 8 || c.offsetInBits >= p.sampleIncrementInBits ||
+                         uint64_t(p.offsetInBytes) > allocation ||
+                         uint64_t(p.totalSizeInBytes) > allocation - uint64_t(p.offsetInBytes))
+-                        return false;
++                        return fail("mapper_component_layout_or_bounds", i);
+                     const size_t component = size_t(c.offsetInBits/8);
+                     if (component >= size_t(p.totalSizeInBytes))
+-                        return false;
++                        return fail("mapper_component_offset", i);
+                     size_t extentBytes;
+                     if (!extent(visibleH/subsample, visibleW/subsample,
+                                 size_t(info.colInc), size_t(info.rowInc),
+                                 extentBytes) ||
+                         extentBytes > size_t(p.totalSizeInBytes)-component)
+-                        return false;
++                        return fail("mapper_component_extent", i);
+                     out[i] = {data[i], size_t(p.totalSizeInBytes)-component,
+                               size_t(info.rowInc), size_t(info.colInc),
+                               info.allocatedDepth, info.bitDepth, info.rightShift};
+@@ -203,7 +227,7 @@
+                     found = true;
+                 }
+             }
+-            if (!found) return false;
++            if (!found) return fail("mapper_component_missing", i);
+         }
+         // Confirm C2 component roots and pointer relations agree with the
+         // real mapper's component grouping. No aliased Y and UV allocation.
+@@ -215,23 +239,24 @@
+                 physicalIndex[i]!=physicalIndex[ri] ||
+                 componentOffset[i]<componentOffset[ri] ||
+                 info.offset!=componentOffset[i]-componentOffset[ri])
+-                return false;
++                return fail("c2_root_layout_mismatch", i);
+             const uintptr_t rootAddress=reinterpret_cast<uintptr_t>(data[ri]);
+             if (rootAddress>std::numeric_limits<uintptr_t>::max()-info.offset ||
+                 reinterpret_cast<uintptr_t>(data[i])!=rootAddress+info.offset)
+-                return false;
++                return fail("c2_root_pointer_relation", i);
+             if (ri==i) ++roots;
+             for (size_t j=0;j<i;++j)
+                 if ((physicalIndex[i]==physicalIndex[j]) !=
+                     (layout.planes[i].rootIx==layout.planes[j].rootIx))
+-                    return false;
++                    return fail("c2_root_group_mismatch", i);
+         }
+         if (roots!=planes.size() || physicalIndex[0]==physicalIndex[1] ||
+             physicalIndex[0]==physicalIndex[2])
+-            return false;
+-        if (copyNv12To420(frame, Crop{0,0,visibleW,visibleH},
+-                Yuv420{out[0],out[1],out[2],visibleW,visibleH}) != CopyResult::Ok)
+-            return false;
++            return fail("c2_root_alias_or_count");
++        const auto copyResult = copyNv12To420(frame, Crop{0,0,visibleW,visibleH},
++                Yuv420{out[0],out[1],out[2],visibleW,visibleH});
++        if (copyResult != CopyResult::Ok)
++            return fail("nv12_to_yuv420_copy_contract", static_cast<int>(copyResult));
+     } // CPU write view unmaps/synchronizes before the caller publishes block.
+     return true;
+ }
+--- a/components/VideoFramePool.cpp
++++ b/components/VideoFramePool.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include <stdint.h>
+ #include <memory>
++#include <cstdio>
+ 
+ 
+ #include <android/hardware/graphics/common/1.0/types.h>
+@@ -31,7 +32,10 @@
+     ALOG_ASSERT(blockPool != nullptr);
+ 
+     uint64_t usage = static_cast<uint64_t>(BufferUsage::VIDEO_DECODER);
+-    if (isSecure) return nullptr;
++    if (isSecure) {
++        std::fprintf(stderr,"C2_POOL_FAIL stage=secure_unsupported\n");
++        return nullptr;
++    }
+     // CPU copy from hardware-produced MMAP capture into normal gralloc block.
+     // Applies to surface-backed BUFFERQUEUE too, not just byte-buffer mode.
+     usage |= C2MemoryUsage::CPU_READ | C2MemoryUsage::CPU_WRITE;
+@@ -40,7 +44,10 @@
+     std::unique_ptr<VideoFramePool> pool =
+             ::base::WrapUnique(new VideoFramePool(std::move(blockPool), numBuffers, size,
+                                                   pixelFormat, memoryUsage, std::move(taskRunner)));
+-    if (!pool->initialize()) return nullptr;
++    if (!pool->initialize()) {
++        std::fprintf(stderr,"C2_POOL_FAIL stage=initialize_fetch_thread\n");
++        return nullptr;
++    }
+     return pool;
+ }
+ 
+@@ -98,6 +105,7 @@
+     ALOG_ASSERT(mClientTaskRunner->RunsTasksInCurrentSequence());
+ 
+     if (mOutputCb) {
++        std::fprintf(stderr,"C2_POOL_FAIL stage=client_callback_already_pending\n");
+         return false;
+     }
+ 
+@@ -105,6 +113,7 @@
+     if (!mFetchTaskRunner->PostTask(
+             FROM_HERE, ::base::BindOnce(&VideoFramePool::getVideoFrameTask, mFetchWeakThis))) {
+         mOutputCb.Reset();
++        std::fprintf(stderr,"C2_POOL_FAIL stage=fetch_post_task\n");
+         return false;
+     }
+     return true;
+@@ -164,6 +173,11 @@
+     }
+ 
+     if (err == C2_TIMED_OUT || err == C2_BLOCKING) {
++        // First retry and powers of two only; do not turn bounded backoff
++        // into high-rate console I/O. Keep retry policy unchanged.
++        if ((mNumFetchRetries & (mNumFetchRetries + 1)) == 0)
++            std::fprintf(stderr,"C2_POOL_WAIT stage=fetch_retry rc=%d retries=%zu delay_us=%zu size=%dx%d\n",
++                         int(err),mNumFetchRetries,mFetchDelay,mSize.width,mSize.height);
+         ALOGV("%s(): fetchGraphicBlock() timeout, waiting %zuus (%zu retry)", __func__, mFetchDelay,
+               mNumFetchRetries + 1);
+         mFetchTaskRunner->PostDelayedTask(
+@@ -180,10 +194,17 @@
+     mFetchDelay = 256;
+ 
+     std::optional<FrameWithBlockId> frameWithBlockId;
+-    if (err == C2_OK && block && fence.wait(kFenceWaitTimeoutNs) == C2_OK) {
++    // Same short-circuit wait as the original; preserve real error value.
++    c2_status_t fenceStatus = C2_BAD_STATE;
++    if (err == C2_OK && block) fenceStatus = fence.wait(kFenceWaitTimeoutNs);
++    if (err == C2_OK && block && fenceStatus == C2_OK) {
+         auto frame = VideoFrame::Create(std::move(block));
+         if (frame) frameWithBlockId = std::make_pair(std::move(frame),0u);
++        else std::fprintf(stderr,"C2_POOL_FAIL stage=frame_create size=%dx%d\n",mSize.width,mSize.height);
+     } else {
++        std::fprintf(stderr,"C2_POOL_FAIL stage=graphic_block_or_fence rc=%d fence_rc=%d block=%d size=%dx%d format=%u\n",
++                     int(err),int(fenceStatus),bool(block),mSize.width,mSize.height,
++                     static_cast<uint32_t>(mPixelFormat));
+         ALOGE("GraphicBlock allocation/fence failed: %d",err);
+     }
+     // No private DMA-BUF IDs, and no permanent silent callback stall on error.
+@@ -197,6 +218,7 @@
+     ALOG_ASSERT(mClientTaskRunner->RunsTasksInCurrentSequence());
+ 
+     if (!frameWithBlockId) {
++        std::fprintf(stderr,"C2_POOL_FAIL stage=client_no_frame\n");
+         ALOGE("Failed to get GraphicBlock, abandoning all pending requests.");
+         mClientWeakThisFactory.InvalidateWeakPtrs();
+         mClientWeakThis = mClientWeakThisFactory.GetWeakPtr();

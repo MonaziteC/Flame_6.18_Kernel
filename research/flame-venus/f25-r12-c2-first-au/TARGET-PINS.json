@@ -1,0 +1,69 @@
+{
+  "kernel_release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r12-ssc-venus",
+  "reused_real_objects": {
+    "V4L2ComponentCommon.o": "c5e4bc36b58f203f994187663014e72cf723e731ef72539acc2ee5659c03951a",
+    "V4L2ComponentStore.o": "06d5333578084ade2d871ec4dc3b3800b72c6a2767eceb2018b951c281208400",
+    "V4L2DevicePoller.o": "1ab0f3817dd2cb7ace80a973b2c89fee24d744951dcd0fea5c834278e5613faa",
+    "VideoDecoder.o": "64dbd5f73d2f329d3ac6d6750fd89673d8dda0004db61f109a804f128f80a0ba",
+    "ComponentStore.o": "c3fb1145056a161e3d1fabbbe20ca6f5d9c79c05b419eab33cdcda51018252c5",
+    "Common.o": "d2ba9e65dbdf2424a2b587301b734c668e4b7b0cc9f8308caf0b990bbd2c3c5f",
+    "Fourcc.o": "e1edd9dd84211916372875ac92c5db1f5f8d79be6b23be5aabfa4ffde6040a8f",
+    "H264.o": "e17cddecc1ef010ce7118dd06930e2dddbe8c34d638b351cc0a6e73b17fd5a4f",
+    "H264NalParser.o": "87f4dbd77edf49f5b02f80a4ebcb0fa1d90e52ee83127908db7c554539d08bf2",
+    "HEVCNalParser.o": "0c8d8084b59193fc8387afd0eb4461dda46769389b35acafc88900392d760c97",
+    "NalParser.o": "2f264cafaf280ee5da4d752e1d7a7b5abf69fa347648d66b79069d7d745c15ec",
+    "VideoPixelFormat.o": "b04e9db6d30654012387864ee4a472e27fc230edfe49a95a2c2b753446417e70",
+    "VideoTypes.o": "2bcec102a37d5c2f68b9185f562341bf15ddc38bf4eaadbd5f15c129cdce6035"
+  },
+  "reused_local_objects": {
+    "DecodeInterface.o": "5be23c107f2257edf4685f8c8431becd91d83cbb4f0d392d7697544481eb9482",
+    "V4L2Device.o": "0d440628d40b9ad1b8122d48283aac1955f3a3027b75dbc928bf43cf69c01ada"
+  },
+  "new_local_objects": {
+    "DecodeComponent.o": "9819a4fd55a27e6975c7766c05fab541fff3c5099054f029edb25f7c66672b6b",
+    "V4L2Decoder.o": "b86c157e775e095b33a44e5b900e77435e156633281c0fec0e4669c6cd45ce84",
+    "V4L2DecodeComponent.o": "9691f85822b5d6a13a549d8bd95f7777a0ae3cdb9f30619411879abe7df52c30",
+    "FlameC2LocalGate.o": "27ce922aa9500245172097c7f2f03b6e1c990d3a0f23b70197ea279895900a55",
+    "local-c2-proof.o": "e64ccc8964761d52a09f2a3884d9ccc4c79c9e7827d564fdb68d6dc8cdf8f691",
+    "VideoFrame.o": "c18371e3b77cd06941f8c6ace1e0fdcb37df56120e79beda12ec28a9158aa619",
+    "VideoFramePool.o": "939c7ad21010d64718823b9ae83942ca62bef47886b95caf0199da6a6f2f7dd7",
+    "V4L2ComponentFactory.o": "95c5bc727aca2ce3984df8dea7d90da6d823c22a6b47fbff88800eb55c7c04c3"
+  },
+  "static_source_archives_sha256": {
+    "libflame-chrome-source.a": "f6e947328f868594fb104a949cb1d634f2217cc48e44dff1f5c9a7248f077219",
+    "libflame-event-source.a": "663b8605910dc78ebd6eff5cae37501854c86da237db009d4d684c37f9b20a14",
+    "libflame-b64-source.a": "3458f79ff443c043367370ee547bd287dd69c5fe21497d7642a783cef033a04e"
+  },
+  "vendor_direct_link_inputs_sha256": {
+    "android.hardware.media.c2@1.0.so": "14a4b8a2cdf12ba878bd65a95cfedb8991f8fead0422dfd0220e477e8f3bab7a",
+    "libavservices_minijail.so": "828bec50a4e1ce6b803314724fbe82006509f9ad9a5dbb03c0eb85a9ab58e44d",
+    "libc++.so": "b3f9261acf0dc87a012eb19a1d632dab5a78a0991aa3c0ff7af351b28eb38953",
+    "libcodec2_hidl@1.0.so": "e14f4deb2b8c7dd46974406a103d0277c76ec5a55902c9790a8af2ac49e01a8f",
+    "libcodec2_vndk.so": "e6f3a6118d710259cbe8a60b1e6e39312ee328a2917ff5b931d497ffbc256752",
+    "libcutils.so": "ad974b626a041e65c09433f7699470ae2bdcdeba0fbb03932dcde433185db572",
+    "libhidlbase.so": "cfd88d11a875e7174df1b4e61eb4b2c3f4fbb5066dd5dd9d9e4017437ebe221b",
+    "libsfplugin_ccodec_utils.so": "b0cdd599d83b96e3a845aa0abf71545712ddaed27cc6417e97c874070b197dca",
+    "libstagefright_foundation.so": "de34088d4aa99cadf94539484178c9ffa0e634561b265b372f5159e2fe79a803",
+    "libui.so": "3cdcdd3b9a84316b172a957f7d471ac29c600aa6ca7166abcbd2c8089f545394",
+    "libutils.so": "965548212b46e88cebe2031f0c49c6388fde5192ef6c147e627325b4dc813cc4"
+  },
+  "system_liblog_link_input_sha256": "5a7865d5da799bc4e80c9ed7675df2de3fd9f21a139786360c3f49cb3f0bd005",
+  "native_receipt_path": "/data/local/tmp/flame-r12-native-c2.proof",
+  "runtime_tested": false,
+  "public_c2_registered": false,
+  "elf_sha256": "633c8df48e1f252a29c977a8387cba90878456e980176c2d04c76e0bebc35c66",
+  "elf_bytes": 992512,
+  "direct_needed": [
+    "libc++.so",
+    "libcodec2_vndk.so",
+    "libcutils.so",
+    "libsfplugin_ccodec_utils.so",
+    "libstagefright_foundation.so",
+    "libui.so",
+    "libutils.so",
+    "liblog.so",
+    "libm.so",
+    "libc.so"
+  ],
+  "build_id": null
+}

@@ -1,0 +1,516 @@
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -6,6 +6,8 @@
+ #include <algorithm>
+ #include <cerrno>
+ #include <limits>
++#include <cstdio>
++#include <v4l2_codec2/common/FlameFirstAu.h>
+ #include <base/bind.h>
+ #include <base/memory/ptr_util.h>
+ #include <base/time/time.h>
+@@ -19,6 +21,12 @@
+ constexpr size_t kMaxMap = 64u * 1024u * 1024u;
+ constexpr size_t kMaxPendingRequests = 64;
+ constexpr auto kNoProgress = std::chrono::seconds(8);
++bool failStage(const char* stage,int error=0) {
++    // Actual per-operation diagnostics also reach the standalone host stderr.
++    // No private content/payload logged; errno is captured by the caller.
++    std::fprintf(stderr,"C2_DECODER_FAIL stage=%s errno=%d\n",stage,error);
++    return false;
++}
+ bool sameSize(const v4l2_pix_format_mplane& p, uint32_t fourcc) {
+     return p.pixelformat == fourcc && p.num_planes == 1 &&
+            p.width == flame_venus::kWidth && p.height == flame_venus::kHeight;
+@@ -77,7 +85,12 @@
+     if (!count || count > kMaxBuffers) return false;
+     // Initially stream OUTPUT only after actual compressed AU QBUF; CAPTURE
+     // starts after true SOURCE_CHANGE. No fabricated initial EOS buffer.
++    mFirstAuQueued=false;
+     mState = State::Idle;
++    std::fprintf(stderr,"C2_DECODER_SESSION coded=%ux%u size=%u raw=%ux%u stride=%u size=%u output_slots=%zu\n",
++        coded->fmt.pix_mp.width,coded->fmt.pix_mp.height,coded->fmt.pix_mp.plane_fmt[0].sizeimage,
++        raw->fmt.pix_mp.width,raw->fmt.pix_mp.height,raw->fmt.pix_mp.plane_fmt[0].bytesperline,
++        raw->fmt.pix_mp.plane_fmt[0].sizeimage,count);
+     progress();
+     return true;
+ }
+@@ -116,35 +129,35 @@
+     mOutputQueue = nullptr;
+     mInputQueue = nullptr;
+     mDevice = nullptr;
+-    mSourceSeen = mLastSeen = mEosSeen = mDrainQueued = false;
++    mSourceSeen = mLastSeen = mEosSeen = mDrainQueued = mFirstAuQueued = false;
+     mWeakThis = mWeakThisFactory.GetWeakPtr();
+     mCloseFailed |= !ok;
+     return ok;
+ }
+ 
+ bool V4L2Decoder::setupCapture() {
+-    if (mSourceSeen || !mInputQueue->isStreaming() || mState != State::Decoding) return false;
++    if (mSourceSeen || !mInputQueue->isStreaming() || mState != State::Decoding) return failStage("unexpected_source_state");
+     auto format = mOutputQueue->getFormat().first;
+-    if (!format) return false;
++    if (!format) return failStage("capture_get_format",errno);
+     const auto& p = format->fmt.pix_mp;
+     if (!flame_venus::formatMatches(p.width, p.height, p.num_planes, p.pixelformat,
+                                     p.plane_fmt[0].bytesperline, p.plane_fmt[0].sizeimage) ||
+         p.plane_fmt[0].sizeimage > kMaxMap || p.width < flame_venus::kWidth ||
+         p.height < flame_venus::kHeight || p.width > flame_venus::kWidth+128 ||
+-        p.height > flame_venus::kHeight+32) return false;
++        p.height > flame_venus::kHeight+32) return failStage("capture_format_contract");
+     v4l2_selection sel{};
+     sel.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+     sel.target = V4L2_SEL_TGT_COMPOSE;
+     if (mDevice->ioctl(VIDIOC_G_SELECTION,&sel) || sel.r.left || sel.r.top ||
+-        sel.r.width != flame_venus::kWidth || sel.r.height != flame_venus::kHeight) return false;
++        sel.r.width != flame_venus::kWidth || sel.r.height != flame_venus::kHeight) return failStage("capture_compose_selection",errno);
+     v4l2_control ctrl{};
+     ctrl.id = V4L2_CID_MIN_BUFFERS_FOR_CAPTURE;
+     if (mDevice->ioctl(VIDIOC_G_CTRL,&ctrl) || ctrl.value < 1 ||
+-        ctrl.value > static_cast<int>(kMaxBuffers)) return false;
++        ctrl.value > static_cast<int>(kMaxBuffers)) return failStage("capture_min_buffers",errno);
+     const size_t wanted = std::max(std::min(static_cast<size_t>(ctrl.value)+4,kMaxBuffers),
+                                    mMinNumOutputBuffers);
+     const size_t count = mOutputQueue->allocateBuffers(wanted, V4L2_MEMORY_MMAP);
+-    if (count < static_cast<size_t>(ctrl.value) || count > kMaxBuffers) return false;
++    if (count < static_cast<size_t>(ctrl.value) || count > kMaxBuffers) return failStage("capture_allocate_buffers",errno);
+     mCodedSize = ui::Size(p.width,p.height);
+     mVisibleRect = Rect(sel.r.width,sel.r.height);
+     mOutputStride = p.plane_fmt[0].bytesperline;
+@@ -152,11 +165,12 @@
+     // Destination uses actual visible extent, independent of kernel stride/padding.
+     mVideoFramePool = mGetPoolCb.Run(ui::Size(sel.r.width,sel.r.height),
+                                     HalPixelFormat::YCBCR_420_888,count);
+-    if (!mVideoFramePool) return false;
+-    for (size_t i=0;i<count;i++) if (!queueCapture(i)) return false;
+-    if (!mOutputQueue->streamon()) return false;
++    if (!mVideoFramePool) return failStage("capture_graphic_pool");
++    for (size_t i=0;i<count;i++) if (!queueCapture(i)) return failStage("capture_initial_qbuf",errno);
++    if (!mOutputQueue->streamon()) return failStage("capture_streamon",errno);
+     mSourceSeen = true;
+     ALOGI("Venus SOURCE_CHANGE %ux%u NV12 stride %u; MMAP slots %zu", p.width,p.height,mOutputStride,count);
++    std::fprintf(stderr,"C2_DECODER_CAPTURE_READY geometry=%ux%u stride=%u size=%u slots=%zu min=%d\n",p.width,p.height,mOutputStride,p.plane_fmt[0].sizeimage,count,ctrl.value);
+     progress();
+     return true;
+ }
+@@ -180,7 +194,19 @@
+         if (!mDevice && !openSession()) { std::move(cb).Run(DecodeStatus::kError); onError(); return; }
+         mState=State::Decoding; progress();
+     }
+-    mDecodeRequests.push({std::move(b),std::move(cb)});
++    if (!b->expectsFrame) {
++        if (mFirstAuQueued || mPendingCsd || mMergedCsdCb || b->id<0 ||
++            !b->size || b->size>flame_venus::kMaxInitialCsd ||
++            b->size!=b->dmabuf.size() || b->offset!=b->dmabuf.offset()) {
++            failStage("late_duplicate_or_invalid_csd");
++            std::move(cb).Run(DecodeStatus::kError); onError(); return;
++        }
++        std::fprintf(stderr,"C2_DECODER_CSD_HELD id=%d bytes=%zu\n",b->id,b->size);
++        mPendingCsd.emplace(DecodeRequest{std::move(b),std::move(cb)});
++        progress(); // genuine input accepted but no hardware consumption yet
++    } else {
++        mDecodeRequests.push({std::move(b),std::move(cb)});
++    }
+     if (!pumpDecodeRequest()) { onError(); return; }
+     scheduleTick();
+ }
+@@ -195,14 +221,29 @@
+     scheduleTick();
+ }
+ 
++bool V4L2Decoder::startQueuedInput() {
++    if (mInputQueue->isStreaming()) return true;
++    const size_t queued=mInputQueue->queuedBuffersCount();
++    if (!queued) return failStage("streamon_without_real_au");
++    std::fprintf(stderr,"C2_DECODER_STREAMON_OUTPUT_BEGIN queued=%zu\n",queued);
++    if (!mInputQueue->streamon()) return failStage("streamon_output",errno);
++    std::fprintf(stderr,"C2_DECODER_STREAMON_OUTPUT_OK queued=%zu\n",queued);
++    progress();
++    return true;
++}
++
+ bool V4L2Decoder::pumpDecodeRequest() {
+     if (mState!=State::Decoding) return true;
+     while (!mDecodeRequests.empty()) {
+         if (!mDecodeRequests.front().buffer) {
++            // A CSD-only stream cannot be drained as though a frame existed.
++            if (mPendingCsd || !mFirstAuQueued) return failStage("eos_before_first_real_au");
++            // Very short streams need not supply all four initial slots.
++            // Otherwise mirror the known-good native four-AU prequeue.
++            if (!mInputQueue->isStreaming() && !startQueuedInput()) return false;
+             if (!mSourceSeen) return true;
+-            // All preceding compressed requests have been QBUF'd. Real hardware
+-            // may hold the final input until STOP, so wait for DQ only at drain completion.
+-            if (!sendV4L2DecoderCmd(false)) return false;
++            if (!sendV4L2DecoderCmd(false)) return failStage("decoder_stop",errno);
++            std::fprintf(stderr,"C2_DECODER_STOP_ACCEPTED\n");
+             mDrainCb = std::move(mDecodeRequests.front().decodeCb);
+             mDecodeRequests.pop(); mState=State::Draining; progress();
+             return true;
+@@ -213,24 +254,50 @@
+         const int32_t id=request.buffer->id;
+         if (mPendingDecodeCbs.count(id) || mExpectedFrames.count(id) ||
+             mExpectedFrames.size() >= kMaxPendingRequests || id<0 ||
++            !request.buffer->expectsFrame ||
+             request.buffer->size!=request.buffer->dmabuf.size() ||
+-            request.buffer->offset!=request.buffer->dmabuf.offset()) return false;
++            request.buffer->offset!=request.buffer->dmabuf.offset()) return failStage("input_ordinal_block");
++        if (mPendingCsd && (mFirstAuQueued || mMergedCsdCb || mPendingCsd->buffer->id==id))
++            return failStage("csd_frame_ordinal");
+         auto inputFence = request.buffer->dmabuf.fence();
+-        if (inputFence.wait(1000000000LL)!=C2_OK) return false;
++        if (inputFence.wait(1000000000LL)!=C2_OK) return failStage("input_fence");
+         auto acquired = request.buffer->dmabuf.map();
+-        if (acquired.wait(1000000000LL)!=C2_OK) return false;
++        if (acquired.wait(1000000000LL)!=C2_OK) return failStage("input_map_wait");
+         C2ReadView view=acquired.get();
+-        const size_t size=request.buffer->size;
+-        if (view.error()!=C2_OK || b->getPlaneSize(0)>kMaxMap ||
+-            !flame_venus::copyAccessUnit(b->getPlaneMapping(0),b->getPlaneSize(0),
+-                                         view.data(),view.capacity(),size)) return false;
++        const size_t size=request.buffer->size, capacity=b->getPlaneSize(0);
++        void* const mapping=b->getPlaneMapping(0);
++        if (view.error()!=C2_OK || !view.data() || !size || size>view.capacity() ||
++            !mapping || !capacity || capacity>kMaxMap) return failStage("input_map_bounds");
++        size_t payload=size;
++        if (mPendingCsd) {
++            auto& config=*mPendingCsd->buffer;
++            if (config.dmabuf.fence().wait(1000000000LL)!=C2_OK) return failStage("csd_fence");
++            auto configMap=config.dmabuf.map();
++            if(configMap.wait(1000000000LL)!=C2_OK) return failStage("csd_map_wait");
++            C2ReadView cv=configMap.get();
++            if(cv.error()!=C2_OK || !cv.data() || config.size>cv.capacity() ||
++               !flame_venus::mergeInitialAu(mapping,capacity,view.data(),size,
++                                          cv.data(),config.size,&payload)) return failStage("csd_first_au_annexb_merge");
++            std::fprintf(stderr,"C2_DECODER_MERGED_FIRST_AU csd_id=%d frame_id=%d csd=%zu frame=%zu payload=%zu\n",
++                         config.id,id,config.size,size,payload);
++        } else if (!flame_venus::copyAccessUnit(mapping,capacity,view.data(),view.capacity(),size)) {
++            return failStage("input_copy");
++        }
+         b->setTimeStamp({.tv_sec=id,.tv_usec=0});
+-        b->setPlaneDataOffset(0,0); b->setPlaneBytesUsed(0,size);
+-        if (!std::move(*b).queueMMap()) return false;
+-        if (request.buffer->expectsFrame) mExpectedFrames.insert(id);
++        b->setPlaneDataOffset(0,0); b->setPlaneBytesUsed(0,payload);
++        if (!std::move(*b).queueMMap()) return failStage("qbuf_output",errno);
++        if (mPendingCsd) {
++            mMergedCsdFrameId=id;
++            mMergedCsdCb=std::move(mPendingCsd->decodeCb);
++            mPendingCsd.reset(); // C2 work callback still held until actual DQBUF
++        }
++        mExpectedFrames.insert(id);
+         mPendingDecodeCbs.emplace(id,std::move(request.decodeCb));
+         mDecodeRequests.pop();
+-        if (!mInputQueue->isStreaming() && !mInputQueue->streamon()) return false;
++        mFirstAuQueued=true;
++        std::fprintf(stderr,"C2_DECODER_QBUF_OUTPUT id=%d bytes=%zu queued=%zu\n",id,payload,mInputQueue->queuedBuffersCount());
++        const size_t initial=std::min(kNumInputBuffers,mInputQueue->allocatedBuffersCount());
++        if (!mInputQueue->isStreaming() && mInputQueue->queuedBuffersCount()>=initial && !startQueuedInput()) return false;
+         progress();
+     }
+     return true;
+@@ -246,45 +313,56 @@
+             const int error=errno;
+             if (error==ENOENT || error==EAGAIN) return true;
+             ALOGE("Venus VIDIOC_DQEVENT failed errno=%d",error);
+-            return false;
++            return failStage("dqevent",error);
+         }
+         if (e.type==V4L2_EVENT_SOURCE_CHANGE) {
+-            if (!(e.u.src_change.changes&V4L2_EVENT_SRC_CH_RESOLUTION) || !setupCapture()) return false;
++            std::fprintf(stderr,"C2_DECODER_DQEVENT_SOURCE changes=0x%x\n",e.u.src_change.changes);
++            if (!(e.u.src_change.changes&V4L2_EVENT_SRC_CH_RESOLUTION) || !setupCapture()) return failStage("source_setup",errno);
+         } else if (e.type==V4L2_EVENT_EOS) {
+-            if (mState!=State::Draining || mEosSeen) return false;
++            if (mState!=State::Draining || mEosSeen) return failStage("unexpected_eos_event");
++            std::fprintf(stderr,"C2_DECODER_DQEVENT_EOS\n");
+             mEosSeen=true; progress();
+-        } else return false;
+-    }
+-    return false;
++        } else return failStage("unexpected_event_type");
++    }
++    return failStage("event_batch_limit");
+ }
+ bool V4L2Decoder::serviceInput() {
+     while (mInputQueue->queuedBuffersCount()) {
+         auto [ok,b]=mInputQueue->dequeueBuffer();
+-        if (!ok) return false;
++        if (!ok) return failStage("dqbuf_output",errno);
+         if (!b) break;
+         auto ts=b->getTimeStamp();
+-        if (b->isError() || ts.tv_sec<0 || ts.tv_sec>INT32_MAX || ts.tv_usec) return false;
+-        auto it=mPendingDecodeCbs.find(static_cast<int32_t>(ts.tv_sec));
+-        if (it==mPendingDecodeCbs.end()) return false;
++        if (b->isError() || ts.tv_sec<0 || ts.tv_sec>INT32_MAX || ts.tv_usec) return failStage("dqbuf_output_flags_timestamp");
++        const auto id=static_cast<int32_t>(ts.tv_sec);
++        auto it=mPendingDecodeCbs.find(id);
++        if (it==mPendingDecodeCbs.end()) return failStage("dqbuf_output_unknown_id");
+         auto cb=std::move(it->second); mPendingDecodeCbs.erase(it);
+-        b.reset(); progress(); std::move(cb).Run(DecodeStatus::kOk);
++        b.reset(); progress();
++        std::fprintf(stderr,"C2_DECODER_DQBUF_OUTPUT id=%d\n",id);
++        if (mMergedCsdCb && id==mMergedCsdFrameId) {
++            auto configCb=std::move(mMergedCsdCb); mMergedCsdFrameId=-1;
++            std::fprintf(stderr,"C2_DECODER_CSD_CONSUMED_WITH_FRAME id=%d\n",id);
++            std::move(configCb).Run(DecodeStatus::kOk);
++        }
++        std::move(cb).Run(DecodeStatus::kOk);
+     }
+     return true;
+ }
+ bool V4L2Decoder::serviceCapture() {
+     while (!mLastSeen && mOutputQueue->queuedBuffersCount()) {
+         auto [ok,b]=mOutputQueue->dequeueBuffer();
+-        if (!ok) return false;
++        if (!ok) return failStage("dqbuf_capture",errno);
+         if (!b) break;
+         const bool last=b->isLast();
+         const auto used=b->getPlaneBytesUsed(0), offset=b->getPlaneDataOffset(0);
+         if (b->planesCount()!=1 || !flame_venus::captureBounds(b->getPlaneSize(0),used,offset,
+-            b->isError(),last,mState==State::Draining)) return false;
++            b->isError(),last,mState==State::Draining)) return failStage("dqbuf_capture_bounds_flags");
+         if (last) mLastSeen=true;
+         if (used>offset) {
+             auto ts=b->getTimeStamp();
+             if (ts.tv_sec<0 || ts.tv_sec>INT32_MAX || ts.tv_usec ||
+-                mPendingCapture.size()>=mOutputQueue->allocatedBuffersCount()) return false;
++                mPendingCapture.size()>=mOutputQueue->allocatedBuffersCount()) return failStage("capture_id_or_queue_bounds");
++            std::fprintf(stderr,"C2_DECODER_DQBUF_CAPTURE id=%ld bytes=%zu offset=%zu last=%u\n",long(ts.tv_sec),used,offset,unsigned(last));
+             mPendingCapture.push_back(std::move(b));
+         } else b.reset(); // empty LAST has no image and is never recycled
+         progress();
+@@ -293,15 +371,15 @@
+ }
+ void V4L2Decoder::tryFetchVideoFrame() {
+     if (mPendingCapture.empty() || mFetchPending) return;
+-    if (!mVideoFramePool) { onError(); return; }
++    if (!mVideoFramePool) { failStage("graphic_pool_missing"); onError(); return; }
+     mFetchPending=mVideoFramePool->getVideoFrame(
+       ::base::BindOnce(&V4L2Decoder::onVideoFrameReady,mWeakThis));
+-    if (!mFetchPending) onError();
++    if (!mFetchPending) { failStage("graphic_fetch_post"); onError(); }
+ }
+ void V4L2Decoder::onVideoFrameReady(std::optional<VideoFramePool::FrameWithBlockId> out) {
+     mFetchPending=false;
+     if (mState==State::Error) return;
+-    if (!out || !out->first || mPendingCapture.empty()) { onError(); return; }
++    if (!out || !out->first || mPendingCapture.empty()) { failStage("graphic_fetch_result"); onError(); return; }
+     auto b=std::move(mPendingCapture.front()); mPendingCapture.pop_front();
+     auto frame=std::move(out->first);
+     const auto id=b->bufferId();
+@@ -311,10 +389,10 @@
+         b->getPlaneBytesUsed(0),b->getPlaneDataOffset(0),
+         mCodedSize.width,mCodedSize.height,mOutputStride,
+         mVisibleRect.width(),mVisibleRect.height())) {
+-        b.reset(); onError(); return;
++        failStage("graphic_copy_or_unexpected_bitstream_id"); b.reset(); onError(); return;
+     }
+     b.reset();
+-    if (!last && !mLastSeen && !queueCapture(id)) { onError(); return; }
++    if (!last && !mLastSeen && !queueCapture(id)) { failStage("capture_requeue",errno); onError(); return; }
+     mExpectedFrames.erase(bitstreamId);
+     frame->setBitstreamId(bitstreamId); frame->setVisibleRect(mVisibleRect);
+     progress(); mOutputCb.Run(std::move(frame));
+@@ -324,11 +402,12 @@
+     if (mState!=State::Draining || !mDrainCb || !flame_venus::drainComplete(
+         mLastSeen,mEosSeen,mInputQueue->queuedBuffersCount(),mPendingDecodeCbs.size(),
+         mPendingCapture.size(),mFetchPending)) return;
+-    if (!mExpectedFrames.empty()) { onError(); return; }
++    if (!mExpectedFrames.empty() || mPendingCsd || mMergedCsdCb) { failStage("drain_incomplete_ids"); onError(); return; }
+     auto cb=std::move(mDrainCb);
+     // This fixed-session research path closes/reopens instead of unverified
+     // decoder restart/DRC. No recovery after failed STREAMOFF.
+-    if (!closeSession()) { std::move(cb).Run(DecodeStatus::kError); onError(); return; }
++    if (!closeSession()) { failStage("normal_drain_session_close");std::move(cb).Run(DecodeStatus::kError); onError(); return; }
++    std::fprintf(stderr,"C2_DECODER_DRAIN_IOCTL_CLOSE_OK host_END_required=1\n");
+     mState=State::Idle;
+     std::move(cb).Run(DecodeStatus::kOk);
+ }
+@@ -343,7 +422,7 @@
+     if (std::chrono::steady_clock::now()-mLastProgress>kNoProgress &&
+         (mState==State::Draining || !mSourceSeen || !mPendingDecodeCbs.empty() ||
+          !mDecodeRequests.empty() || !mPendingCapture.empty() || mFetchPending ||
+-         mExpectedFrames.size()>16)) { onError(); return; }
++         mExpectedFrames.size()>16)) { failStage("no_progress_timeout"); onError(); return; }
+     scheduleTick();
+ }
+ void V4L2Decoder::scheduleTick() {
+@@ -361,6 +440,12 @@
+     return mDevice->ioctl(tryOnly?VIDIOC_TRY_DECODER_CMD:VIDIOC_DECODER_CMD,&cmd)==0;
+ }
+ void V4L2Decoder::cancelRequests(DecodeStatus status) {
++    if (mPendingCsd) {
++        auto cb=std::move(mPendingCsd->decodeCb);mPendingCsd.reset();
++        if (cb) std::move(cb).Run(status);
++    }
++    if (mMergedCsdCb) std::move(mMergedCsdCb).Run(status);
++    mMergedCsdFrameId=-1;
+     while (!mDecodeRequests.empty()) {
+         auto cb=std::move(mDecodeRequests.front().decodeCb); mDecodeRequests.pop();
+         if (cb) std::move(cb).Run(status);
+@@ -385,6 +470,9 @@
+ void V4L2Decoder::onError() {
+     if (mState==State::Error) return;
+     ALOGE("Venus MMAP decode failed; no fallback/advertised success");
++    std::fprintf(stderr,"C2_DECODER_ERROR queued_cbs=%zu expected_frames=%zu pending_requests=%zu pending_capture=%zu csd_pending=%u csd_merged=%u source=%u last=%u eos=%u\n",
++      mPendingDecodeCbs.size(),mExpectedFrames.size(),mDecodeRequests.size(),mPendingCapture.size(),
++      unsigned(bool(mPendingCsd)),unsigned(bool(mMergedCsdCb)),unsigned(mSourceSeen),unsigned(mLastSeen),unsigned(mEosSeen));
+     mState=State::Error;
+     closeSession(); cancelRequests(DecodeStatus::kError);
+     mErrorCb.Run();
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -66,6 +66,7 @@
+     bool setupCapture();
+     bool queueCapture(size_t id);
+     bool pumpDecodeRequest();
++    bool startQueuedInput();
+     bool serviceEvents();
+     bool serviceInput();
+     bool serviceCapture();
+@@ -93,6 +94,12 @@
+     scoped_refptr<V4L2Queue> mInputQueue;
+     scoped_refptr<V4L2Queue> mOutputQueue;
+     std::queue<DecodeRequest> mDecodeRequests;
++    // Separate codec-config work is never a standalone hardware buffer.
++    // Its completion is linked to the first actual merged OUTPUT DQBUF.
++    std::optional<DecodeRequest> mPendingCsd;
++    DecodeCB mMergedCsdCb;
++    int32_t mMergedCsdFrameId = -1;
++    bool mFirstAuQueued = false;
+     std::map<int32_t, DecodeCB> mPendingDecodeCbs;
+     std::set<int32_t> mExpectedFrames;
+     std::deque<V4L2ReadableBufferRef> mPendingCapture;
+--- a/components/DecodeComponent.cpp
++++ b/components/DecodeComponent.cpp
+@@ -11,6 +11,7 @@
+ #include <inttypes.h>
+ #include <linux/videodev2.h>
+ #include <stdint.h>
++#include <cstdio>
+ 
+ #include <memory>
+ 
+@@ -49,13 +50,13 @@
+     auto acquired = input.map();
+     if (acquired.wait(1000000000LL) != C2_OK) return false;
+     C2ReadView view = acquired.get();
+-    if (view.error() != C2_OK || !view.data() || !view.capacity()) return false;
++    if (view.error() != C2_OK || !view.data() || !input.size() || input.size()>view.capacity()) return false;
+     NalParser::ColorAspects aspects;
+     std::unique_ptr<NalParser> parser;
+     if (codec == VideoCodec::H264) {
+-        parser = std::make_unique<H264NalParser>(view.data(), view.capacity());
++        parser = std::make_unique<H264NalParser>(view.data(), input.size());
+     } else if (codec == VideoCodec::HEVC) {
+-        parser = std::make_unique<HEVCNalParser>(view.data(), view.capacity());
++        parser = std::make_unique<HEVCNalParser>(view.data(), input.size());
+     } else {
+         ALOGV("Unsupported codec for finding color aspects");
+         return false;
+@@ -217,6 +218,7 @@
+     ALOGI("Using C2BlockPool ID = %" PRIu64 " for allocating output buffers", poolId);
+     std::shared_ptr<C2BlockPool> blockPool;
+     auto status = GetCodec2BlockPool(poolId, std::move(sharedThis), &blockPool);
++    std::fprintf(stderr,"C2_COMPONENT_GRAPHIC_POOL id=%" PRIu64 " rc=%d size=%dx%d pixel_format=%u buffers=%zu\n",poolId,int(status),size.width,size.height,unsigned(pixelFormat),numBuffers);
+     if (status != C2_OK) {
+         ALOGE("Graphic block allocator is invalid: %d", status);
+         reportError(status);
+@@ -492,9 +494,12 @@
+         // Try to parse color aspects from bitstream for CSD work of non-secure H264 codec or HEVC
+         // codec (HEVC will only be CENCv3 which is parseable for secure).
+         C2StreamColorAspectsInfo::input codedAspects = {0u};
+-        if (parseCodedColorAspects(linearBlock, mIntfImpl->getVideoCodec(), &codedAspects)) {
++        const bool parsed=parseCodedColorAspects(linearBlock, mIntfImpl->getVideoCodec(), &codedAspects);
++        std::fprintf(stderr,"C2_COMPONENT_CSD_COLORS id=%d bytes=%zu parsed=%u\n",bitstreamId,size_t(linearBlock.size()),unsigned(parsed));
++        if (parsed) {
+             std::vector<std::unique_ptr<C2SettingResult>> failures;
+             c2_status_t status = mIntfImpl->config({&codedAspects}, C2_MAY_BLOCK, &failures);
++            std::fprintf(stderr,"C2_COMPONENT_CSD_COLOR_CONFIG rc=%d failures=%zu\n",int(status),failures.size());
+             if (status != C2_OK) {
+                 ALOGE("Failed to config color aspects to interface: %d", status);
+                 reportError(status);
+@@ -872,6 +877,7 @@
+ 
+ void DecodeComponent::reportError(c2_status_t error) {
+     ALOGE("%s(error=%u)", __func__, static_cast<uint32_t>(error));
++    std::fprintf(stderr,"C2_COMPONENT_ERROR code=%u at_decoder=%zu pending=%zu outputs=%zu draining=%u\n",unsigned(error),mWorksAtDecoder.size(),mPendingWorks.size(),mOutputBitstreamIds.size(),unsigned(mIsDraining));
+     ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
+ 
+     if (mComponentState.load() == ComponentState::ERROR) return;
+--- /dev/null
++++ b/common/include/v4l2_codec2/common/FlameFirstAu.h
+@@ -0,0 +1,71 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++
++namespace android::flame_venus {
++// A bounded Annex-B parser, used only to merge separate codec-config data
++// into the *first real IDR access unit*. Never synthesizes NAL bytes or frames.
++constexpr size_t kMaxInitialCsd = 64 * 1024;
++inline size_t startCode(const uint8_t* p, size_t n, size_t i) {
++    if (!p || i > n || n-i < 3 || p[i] || p[i+1]) return 0;
++    if (p[i+2] == 1) return 3;
++    return n-i >= 4 && !p[i+2] && p[i+3] == 1 ? 4 : 0;
++}
++inline size_t nextNal(const uint8_t* p,size_t n,size_t from) {
++    for(size_t i=from;i<n;++i) if(startCode(p,n,i)) return i;
++    return n;
++}
++inline bool csdAnnexB(const uint8_t* p,size_t n) {
++    if (!p || !n || n>kMaxInitialCsd) return false;
++    bool sps=false,pps=false;
++    for(size_t off=0;off<n;) {
++        const size_t h=startCode(p,n,off);
++        if(!h || n-off<=h) return false;
++        const uint8_t nal=p[off+h];
++        const size_t next=nextNal(p,n,off+h+1);
++        if(nal&0x80 || next-off<=h+1) return false;
++        if((nal&31)==7) sps=true;
++        else if((nal&31)==8 && sps) pps=true;
++        else return false; // fixed local H264 config only; no silent discard
++        off=next;
++    }
++    return sps&&pps;
++}
++inline bool firstIdrAnnexB(const uint8_t* p,size_t n,size_t* insert) {
++    if(!p || !n || !insert) return false;
++    *insert=0;
++    bool idr=false;
++    for(size_t off=0;off<n;) {
++        const size_t h=startCode(p,n,off);
++        if(!h || n-off<=h) return false;
++        const uint8_t nal=p[off+h];
++        const size_t next=nextNal(p,n,off+h+1);
++        if(nal&0x80 || next-off<=h+1) return false;
++        const unsigned type=nal&31;
++        if(type==9) { if(off || next==n) return false; *insert=next; }
++        else if(type==5) idr=true;
++        // Preserve any existing SPS/PPS only when there is NO separate CSD.
++        // With separate CSD the caller accepts a single non-conflicting copy.
++        else if(type!=6 && type!=12) return false;
++        off=next;
++    }
++    return idr;
++}
++inline bool mergeInitialAu(void* dst,size_t capacity,
++                           const uint8_t* frame,size_t frameSize,
++                           const uint8_t* csd,size_t csdSize,size_t* mergedSize) {
++    size_t insert=0;
++    if(!dst || !mergedSize || !csdAnnexB(csd,csdSize) ||
++       !firstIdrAnnexB(frame,frameSize,&insert) || frameSize>capacity ||
++       csdSize>capacity-frameSize || frameSize+csdSize>std::numeric_limits<uint32_t>::max()) return false;
++    auto* out=static_cast<uint8_t*>(dst);
++    std::memcpy(out,frame,insert);
++    std::memcpy(out+insert,csd,csdSize);
++    std::memcpy(out+insert+csdSize,frame+insert,frameSize-insert);
++    *mergedSize=frameSize+csdSize;
++    return true;
++}
++} // namespace android::flame_venus

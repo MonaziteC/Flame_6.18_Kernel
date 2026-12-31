@@ -1,0 +1,31 @@
+{
+  "schema": "flame-f25-r12-existing-c2-probe-v1",
+  "r11_sha256": "de743d2b6d080799cecf02640bd499903d28e0b7dfa2b6598604eb2786394419",
+  "offline_fs_wtime": 1798742000,
+  "path": "/bin/flame_c2_probe",
+  "bytes": 992512,
+  "sha256": "633c8df48e1f252a29c977a8387cba90878456e980176c2d04c76e0bebc35c66",
+  "build_id": null,
+  "needed": [
+    "libc++.so",
+    "libcodec2_vndk.so",
+    "libcutils.so",
+    "libsfplugin_ccodec_utils.so",
+    "libstagefright_foundation.so",
+    "libui.so",
+    "libutils.so",
+    "liblog.so",
+    "libm.so",
+    "libc.so"
+  ],
+  "interp": "/system/bin/linker64",
+  "dependency_sha256": {
+    "libc++.so": "b3f9261acf0dc87a012eb19a1d632dab5a78a0991aa3c0ff7af351b28eb38953",
+    "libcodec2_vndk.so": "e6f3a6118d710259cbe8a60b1e6e39312ee328a2917ff5b931d497ffbc256752",
+    "libcutils.so": "ad974b626a041e65c09433f7699470ae2bdcdeba0fbb03932dcde433185db572",
+    "libsfplugin_ccodec_utils.so": "b0cdd599d83b96e3a845aa0abf71545712ddaed27cc6417e97c874070b197dca",
+    "libstagefright_foundation.so": "de34088d4aa99cadf94539484178c9ffa0e634561b265b372f5159e2fe79a803",
+    "libui.so": "3cdcdd3b9a84316b172a957f7d471ac29c600aa6ca7166abcbd2c8089f545394",
+    "libutils.so": "965548212b46e88cebe2031f0c49c6388fde5192ef6c147e627325b4dc813cc4"
+  }
+}
