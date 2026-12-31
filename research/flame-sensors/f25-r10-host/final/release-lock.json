@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "status": "R10_DIAGNOSTIC_LOCKED",
+  "kernel_release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r10-ssc-venus",
+  "vendor": {
+    "bytes": 941215744,
+    "sha256": "7eba7198b0a3dc5a881942973bba11bfc629b4951b2e2385728ede658720bcb4"
+  },
+  "sources": {
+    "R9": {
+      "sha256": "f87912ca40bccb2f6b686c189f8ae05501c944bbe681c9233b17946755e27fe9",
+      "delta_sha256": "8a25e2ee4e43d9b98fcb184865e6c7e141b55568e605cb221317423b6e96bbd4",
+      "delta_bytes": 200900,
+      "records": 49
+    }
+  },
+  "kit": {
+    "1-loader.img": {
+      "bytes": 610304,
+      "sha256": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc"
+    },
+    "2-ram.img": {
+      "bytes": 24158208,
+      "sha256": "a7d97ce5f8a4610b146ad7cad0d8f3414df89f7d3a4953fc566907d7fe8e920b"
+    }
+  }
+}

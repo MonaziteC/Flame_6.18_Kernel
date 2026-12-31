@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "reviewed": true,
+  "kernel_release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r10-ssc-venus",
+  "dt_mode": "direct-disabled",
+  "profile": "456",
+  "files": {
+    "modules/flame_venus_gate.ko": "cbb8125ac138e9b4a7c3a9516ee6d323e7a297e9bcee12acce28ffadaa080790",
+    "modules/venus-core.ko": "83000c65f0f87926243208291c89ac663c04e927b0a4d9c9f5d6dbf48b909173",
+    "modules/venus-dec.ko": "87110b79382352aad91ed04fa4038ff41688f47b8a210d527295dd6d0623c533",
+    "Venus/Probe-Venus.ps1": "1936634998d9403bc56d19ab7b325bf325df8d1f10fde65e37275113c52db19d",
+    "Venus/venus_probe": "7a861602da35a53039f56657da85c82a82c51e617e50b09976611445cce0a558",
+    "Venus/fixture.h264": "57663a584bd979aa91154849f93bdc441e6b9e20287bf1407c1a8f7037ffdafd",
+    "Venus/venus-firmware.sha256": "661e6cb6b4ae5b79b32171137ed00e8f7508bd46dc4da96cc4be1a6a947d8c7e",
+    "SensorGuard.ps1": "b9f037eab2de815af502b64451fb1a20ac36df441592532c8f4eae706870f327",
+    "R10-SensorIntegration.ps1": "0766bc1c91c738d9988c7b30fd8345b76169ba9eede2f50a89dfc13c2f8b5ecb",
+    "MotionStep.ps1": "67ed86cd670f2b952a743958428474d02b866fa3a0de4645c5beda35185cb9da",
+    "motion/flame-r10-motion": "1579f9f61daf2fee8bb2c4e831811e40068b62a42176059c55bfcf5393b29a95"
+  },
+  "vendor_payloads": {
+    "/vendor/bin/flame_sensor_seed": "a2d435238ff31a84dc6702d3f33d6106a38f60d48185fb1b4ccae8a899e19c05",
+    "/vendor/bin/flame_ssc_gate": "7b57d3cafdce9d8832d62498ed6cc6230fc7a29970b6f7b1e134c72e293293db",
+    "/vendor/bin/flame_sscrpcd": "ac635dc59ed283d6b15ca192b17327b221b4fb20591510584cb5614116c6e2ff",
+    "/vendor/etc/init/android.hardware.sensors@2.0-service-multihal.rc": "db8b276fe901126a62a65571bc9feaba1579c2b3f69b8774c69c11489407797f",
+    "/vendor/etc/init/flame-sensor-seed.rc": "ec828a204b385baa57c78f37e3203c895887459a216535ff41c373b257e610ae",
+    "/vendor/etc/init/init.flame618.rc": "c6d0dd3ec0105f0c6bb9afe9c5f20f1369ff3ceacab8d5b708b76e35356bac67",
+    "/vendor/etc/init/vendor.sensors.sscrpcd.rc": "1c7228a4a35cc7b7f3a42380d5790d74364a3626a002f7cc867b1cf416140b31",
+    "/vendor/etc/selinux/vendor_file_contexts": "8b7ce954148404f30fb3cbc4065a4fe68e228c036d66603528f0529fa5980730",
+    "/vendor/etc/selinux/vendor_property_contexts": "38e6a9addd931c0a23881d2135d82ef0c64f20769a34d92f59f31b3d35ce1d09",
+    "/vendor/etc/selinux/vendor_sepolicy.cil": "c3e45be0ab7b5eed229c6d4af4d90aefb38742287a75ee0ebd02f6f5a9a2f406",
+    "/vendor/lib64/libash.so": "e734ef4b76fb78fec8bdd4d404f1068019062ec04ef25750fd530cfa3f2c6170",
+    "/vendor/lib64/sensors.ssc.so": "2983cdbbfb63d83feb6ae17e840c2d1a28013b614cbcccd423c172b6d1192894"
+  }
+}
