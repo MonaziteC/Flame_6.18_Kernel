@@ -1,0 +1,72 @@
+/dts-v1/;
+/plugin/;
+/ {
+fragment@0 { target-path = "/reserved-memory/memory@99000000"; base_ref_0: __overlay__ { }; };
+fragment@1 { target-path = "/soc@0/rsc@18200000/power-controller/opp-table/opp10"; base_ref_1: __overlay__ { }; };
+fragment@2 { target-path = "/soc@0/clock-controller@ab00000"; base_ref_2: __overlay__ { }; };
+fragment@3 { target-path = "/reserved-memory"; __overlay__ {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        flame_venus_low: flame-venus-iova-low {
+            iommu-addresses = <&flame_venus 0 0 0 0x25800000>;
+        };
+        flame_venus_high: flame-venus-iova-high {
+            iommu-addresses = <&flame_venus 0 0xe0000000 0 0x20000000>;
+        };
+}; };
+fragment@4 { target-path = "/soc@0"; __overlay__ {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        flame_venus: video-codec@aa00000 {
+            compatible = "qcom,sm8150-venus";
+            status = "disabled";
+            reg = <0 0x0aa00000 0 0x100000>;
+            interrupts = <0 174 4>;
+            power-domains = <&base_ref_2 0>, <&base_ref_2 1>,
+                            <&base_ref_2 2>, <0x7f 9>;
+            power-domain-names = "venus", "vcodec0", "cvp", "mmcx";
+            operating-points-v2 = <&flame_venus_opp>;
+            clocks = <0x2c 195>, <0x2c 193>, <0x2c 194>,
+                     <&base_ref_2 4>, <&base_ref_2 2>, <&base_ref_2 3>, <&base_ref_2 0>;
+            clock-names = "iface", "vcodec0_bus", "cvp_bus", "core", "vcodec0_core", "cvp_core", "bus";
+            resets = <0x2c 29>, <&base_ref_2 0>, <0x2c 30>, <0x2c 31>;
+            reset-names = "bus", "core", "vcodec0", "cvp";
+            iommus = <0x2b 0x2300 0x60>;
+            memory-region = <&base_ref_0>, <&flame_venus_low>, <&flame_venus_high>;
+            firmware-name = "venus.mdt";
+            interconnects = <0xe1 7 0 0x6 1 0>,
+                            <0x5 0 0 0xc9 50 0>;
+            interconnect-names = "video-mem", "cpu-cfg";
+            video-decoder {
+                compatible = "venus-decoder";
+            };
+            flame_venus_opp: opp-table {
+                compatible = "operating-points-v2";
+            opp-200000000 {
+                opp-hz = /bits/ 64 <200000000>;
+                required-opps = <0xc4>;
+            };
+            opp-240000000 {
+                opp-hz = /bits/ 64 <240000000>;
+                required-opps = <0xc5>;
+            };
+            opp-338000000 {
+                opp-hz = /bits/ 64 <338000000>;
+                required-opps = <0xc6>;
+            };
+            opp-365000000 {
+                opp-hz = /bits/ 64 <365000000>;
+                required-opps = <0xc7>;
+            };
+            opp-444000000 {
+                opp-hz = /bits/ 64 <444000000>;
+                required-opps = <0xe9>;
+            };
+            opp-533000000 {
+                opp-hz = /bits/ 64 <533000000>;
+                required-opps = <&base_ref_1>;
+            };
+            };
+        };
+}; };
+};
