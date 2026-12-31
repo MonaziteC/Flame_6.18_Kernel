@@ -1,0 +1,8 @@
+# Source-only staging candidate. Do NOT install before native PASS, actual ELF
+# ABI/namespace/seccomp audit and explicit C2 access opt-in on post-test kernel.
+service vendor.flame_venus_c2 /vendor/bin/hw/android.hardware.media.c2-default-service
+    class hal
+    user mediacodec
+    group mediadrm camera drmrpc system
+    disabled
+    oneshot

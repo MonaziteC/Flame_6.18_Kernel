@@ -1,0 +1,4156 @@
+service/flame-venus-c2-arm64.policy:81: new blank line at EOF.
+diff --git a/common/Android.bp b/common/Android.bp
+index 6b571c9..9424c0a 100644
+--- a/common/Android.bp
++++ b/common/Android.bp
+@@ -17,8 +17,7 @@ cc_library {
+ 
+     srcs: [
+         "Common.cpp",
+-        "EncodeHelpers.cpp",
+-        "FormatConverter.cpp",
++        "FlameVenusVerified.cpp",
+         "Fourcc.cpp",
+         "H264.cpp",
+         "H264NalParser.cpp",
+@@ -41,9 +40,6 @@ cc_library {
+         "libutils",
+     ],
+ 
+-    static_libs: [
+-        "libyuv_static"
+-    ],
+ 
+     cflags: [
+       "-Werror",
+diff --git a/common/FlameVenusVerified.cpp b/common/FlameVenusVerified.cpp
+new file mode 100644
+index 0000000..e0f83a0
+--- /dev/null
++++ b/common/FlameVenusVerified.cpp
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// Default unverified; generate replacement in isolated source only AFTER
++// matching hardware proof and authorized explicit MediaCodec testing.
++#include <v4l2_codec2/common/FlameVenusVerified.h>
++namespace android::flame_venus {
++const bool kVerified=false;
++const char kKernelRelease[]="";
++const char kVideoNode[]="";
++const uint32_t kProfile=0,kLevel=0,kWidth=0,kHeight=0,kFps=0,kBitrate=0;
++}
+diff --git a/common/H264NalParser.cpp b/common/H264NalParser.cpp
+index d2949c5..563fe1e 100644
+--- a/common/H264NalParser.cpp
++++ b/common/H264NalParser.cpp
+@@ -98,8 +98,13 @@ uint8_t H264NalParser::type() const {
+ }
+ 
+ bool H264NalParser::findCodedColorAspects(ColorAspects* colorAspects) {
+-    ALOG_ASSERT(colorAspects);
+-    ALOG_ASSERT(type() == kSPSType);
++    const size_t nalLength = length();
++    if (!colorAspects || nalLength <= 1 || type() != kSPSType) return false;
++    // Emulation-prevention byte cannot terminate an SPS; reject a malformed
++    // empty refill rather than relying on ABitReader internals.
++    const uint8_t* const nalData = data();
++    if (nalLength >= 3 && nalData[nalLength - 3] == 0 &&
++            nalData[nalLength - 2] == 0 && nalData[nalLength - 1] == 3) return false;
+ 
+     // Unfortunately we can't directly jump to the Video Usability Information (VUI) parameters that
+     // contain the color aspects. We need to parse the entire SPS header up until the values we
+@@ -111,8 +116,8 @@ bool H264NalParser::findCodedColorAspects(ColorAspects* colorAspects) {
+     uint32_t unused;
+     uint32_t profileIDC;
+     if (!br.getBitsGraceful(8, &profileIDC)) return false;  // profile_idc
+-    br.skipBits(16);        // constraint flags + reserved bits + level_idc
+-    parseUE(&br, &unused);  // seq_parameter_set_id
++    if (!br.skipBits(16)) return false;        // constraint flags + reserved bits + level_idc
++    if (!parseUE(&br, &unused)) return false;  // seq_parameter_set_id
+ 
+     if (profileIDC == kProfileIDCHigh || profileIDC == kProfileIDHigh10 ||
+         profileIDC == kProfileIDHigh422 || profileIDC == kProfileIDHigh444Predictive ||
+@@ -120,14 +125,14 @@ bool H264NalParser::findCodedColorAspects(ColorAspects* colorAspects) {
+         profileIDC == kProfileIDScalableHigh || profileIDC == kProfileIDSMultiviewHigh ||
+         profileIDC == kProfileIDStereoHigh) {
+         uint32_t chromaFormatIDC;
+-        if (!parseUE(&br, &chromaFormatIDC)) return false;
++        if (!parseUE(&br, &chromaFormatIDC) || chromaFormatIDC > 3) return false;
+         if (chromaFormatIDC == kYUV444Idc) {  // chroma_format_idc
+-            br.skipBits(1);                   // separate_colour_plane_flag
++            if (!br.skipBits(1)) return false;                   // separate_colour_plane_flag
+         }
+ 
+-        parseUE(&br, &unused);  // bit_depth_luma_minus8
+-        parseUE(&br, &unused);  // bit_depth_chroma_minus8
+-        br.skipBits(1);         // lossless_qpprime_y_zero_flag
++        if (!parseUE(&br, &unused)) return false;  // bit_depth_luma_minus8
++        if (!parseUE(&br, &unused)) return false;  // bit_depth_chroma_minus8
++        if (!br.skipBits(1)) return false;         // lossless_qpprime_y_zero_flag
+ 
+         uint32_t seqScalingMatrixPresentFlag;
+         if (!br.getBitsGraceful(1, &seqScalingMatrixPresentFlag))
+@@ -138,42 +143,42 @@ bool H264NalParser::findCodedColorAspects(ColorAspects* colorAspects) {
+         }
+     }
+ 
+-    parseUE(&br, &unused);  // log2_max_frame_num_minus4
++    if (!parseUE(&br, &unused)) return false;  // log2_max_frame_num_minus4
+     uint32_t pictureOrderCountType;
+-    if (!parseUE(&br, &pictureOrderCountType)) return false;  // pic_order_cnt_type
++    if (!parseUE(&br, &pictureOrderCountType) || pictureOrderCountType > 2) return false;  // pic_order_cnt_type
+     if (pictureOrderCountType == 0) {
+-        parseUE(&br, &unused);  // log2_max_pic_order_cnt_lsb_minus4
++        if (!parseUE(&br, &unused)) return false;  // log2_max_pic_order_cnt_lsb_minus4
+     } else if (pictureOrderCountType == 1) {
+-        br.skipBits(1);  // delta_pic_order_always_zero_flag
++        if (!br.skipBits(1)) return false;  // delta_pic_order_always_zero_flag
+         int32_t unused_i;
+-        parseSE(&br, &unused_i);  // offset_for_non_ref_pic
+-        parseSE(&br, &unused_i);  // offset_for_top_to_bottom_field
++        if (!parseSE(&br, &unused_i)) return false;  // offset_for_non_ref_pic
++        if (!parseSE(&br, &unused_i)) return false;  // offset_for_top_to_bottom_field
+         uint32_t numReferenceFrames;
+-        if (!parseUE(&br, &numReferenceFrames))
++        if (!parseUE(&br, &numReferenceFrames) || numReferenceFrames > 255)
+             return false;  // num_ref_frames_in_pic_order_cnt_cycle
+         for (uint32_t i = 0; i < numReferenceFrames; ++i) {
+-            parseUE(&br, &unused);  // offset_for_ref_frame
++            if (!parseSE(&br, &unused_i)) return false;  // offset_for_ref_frame
+         }
+     }
+ 
+-    parseUE(&br, &unused);  // num_ref_frames
+-    br.skipBits(1);         // gaps_in_frame_num_value_allowed_flag
+-    parseUE(&br, &unused);  // pic_width_in_mbs_minus1
+-    parseUE(&br, &unused);  // pic_height_in_map_units_minus1
++    if (!parseUE(&br, &unused)) return false;  // num_ref_frames
++    if (!br.skipBits(1)) return false;         // gaps_in_frame_num_value_allowed_flag
++    if (!parseUE(&br, &unused)) return false;  // pic_width_in_mbs_minus1
++    if (!parseUE(&br, &unused)) return false;  // pic_height_in_map_units_minus1
+     uint32_t frameMbsOnlyFlag;
+     if (!br.getBitsGraceful(1, &frameMbsOnlyFlag)) return false;  // frame_mbs_only_flag
+     if (!frameMbsOnlyFlag) {
+-        br.skipBits(1);  // mb_adaptive_frame_field_flag
++        if (!br.skipBits(1)) return false;  // mb_adaptive_frame_field_flag
+     }
+-    br.skipBits(1);  // direct_8x8_inference_flag
++    if (!br.skipBits(1)) return false;  // direct_8x8_inference_flag
+ 
+     uint32_t frameCroppingFlag;
+     if (!br.getBitsGraceful(1, &frameCroppingFlag)) return false;  // frame_cropping_flag
+     if (frameCroppingFlag) {
+-        parseUE(&br, &unused);  // frame_cropping_rect_left_offset
+-        parseUE(&br, &unused);  // frame_cropping_rect_right_offset
+-        parseUE(&br, &unused);  // frame_cropping_rect_top_offset
+-        parseUE(&br, &unused);  // frame_cropping_rect_bottom_offset
++        if (!parseUE(&br, &unused)) return false;  // frame_cropping_rect_left_offset
++        if (!parseUE(&br, &unused)) return false;  // frame_cropping_rect_right_offset
++        if (!parseUE(&br, &unused)) return false;  // frame_cropping_rect_top_offset
++        if (!parseUE(&br, &unused)) return false;  // frame_cropping_rect_bottom_offset
+     }
+ 
+     uint32_t vuiParametersPresentFlag;
+@@ -187,7 +192,7 @@ bool H264NalParser::findCodedColorAspects(ColorAspects* colorAspects) {
+             uint32_t aspectRatioIdc;
+             if (!br.getBitsGraceful(8, &aspectRatioIdc)) return false;  // VUI aspect_ratio_idc
+             if (aspectRatioIdc == 255) {  // VUI aspect_ratio_idc == extended sample aspect ratio
+-                br.skipBits(32);          // VUI sar_width + sar_height
++                if (!br.skipBits(16) || !br.skipBits(16)) return false;          // VUI sar_width + sar_height
+             }
+         }
+ 
+@@ -195,13 +200,13 @@ bool H264NalParser::findCodedColorAspects(ColorAspects* colorAspects) {
+         if (!br.getBitsGraceful(1, &overscanInfoPresentFlag))
+             return false;  // VUI overscan_info_present_flag
+         if (overscanInfoPresentFlag) {
+-            br.skipBits(1);  // VUI overscan_appropriate_flag
++            if (!br.skipBits(1)) return false;  // VUI overscan_appropriate_flag
+         }
+         uint32_t videoSignalTypePresentFlag;
+         if (!br.getBitsGraceful(1, &videoSignalTypePresentFlag))
+             return false;  // VUI video_signal_type_present_flag
+         if (videoSignalTypePresentFlag) {
+-            br.skipBits(3);  // VUI video_format
++            if (!br.skipBits(3)) return false;  // VUI video_format
+             uint32_t videoFullRangeFlag;
+             if (!br.getBitsGraceful(1, &videoFullRangeFlag))
+                 return false;  // VUI videoFullRangeFlag
+diff --git a/common/NalParser.cpp b/common/NalParser.cpp
+index 60ed836..8900c93 100644
+--- a/common/NalParser.cpp
++++ b/common/NalParser.cpp
+@@ -47,7 +47,9 @@ bool NalParser::parseUE(ABitReader* br, uint32_t* val) {
+     uint32_t bit;
+     if (!br->getBitsGraceful(1, &bit)) return false;
+     while (bit == 0) {
+-        ++numZeroes;
++        // A uint32_t Exp-Golomb result cannot consume 32 or more leading zero bits.
++        // ABitReader itself accepts an exact 32-bit read; do not shift 1u by 32.
++        if (++numZeroes > 31) return false;
+         if (!br->getBitsGraceful(1, &bit)) return false;
+     }
+     if (!br->getBitsGraceful(numZeroes, val)) return false;
+diff --git a/common/VideoPixelFormat.cpp b/common/VideoPixelFormat.cpp
+index 661a5d8..dd9fda9 100644
+--- a/common/VideoPixelFormat.cpp
++++ b/common/VideoPixelFormat.cpp
+@@ -7,6 +7,7 @@
+ #include <v4l2_codec2/common/VideoPixelFormat.h>
+ 
+ #include <base/bits.h>
++#include <iterator>
+ #include <utils/Log.h>
+ 
+ namespace android {
+@@ -237,7 +238,7 @@ size_t allocationSize(VideoPixelFormat format, const android::ui::Size& coded_si
+ 
+ android::ui::Size planeSize(VideoPixelFormat format, size_t plane,
+                             const android::ui::Size& coded_size) {
+-    ALOG_ASSERT(isValidPlane(plane, format));
++    ALOG_ASSERT(isValidPlane(format, plane));
+ 
+     int width = coded_size.width;
+     int height = coded_size.height;
+@@ -257,7 +258,7 @@ android::ui::Size planeSize(VideoPixelFormat format, size_t plane,
+ }
+ 
+ int planeHorizontalBitsPerPixel(VideoPixelFormat format, size_t plane) {
+-    ALOG_ASSERT(isValidPlane(plane, format));
++    ALOG_ASSERT(isValidPlane(format, plane));
+     const int bitsPerElement = 8 * bytesPerElement(format, plane);
+     const int horizPixelsPerElement = SampleSize(format, plane).width;
+     ALOG_ASSERT(bitsPerElement % horizPixelsPerElement == 0);
+@@ -265,7 +266,7 @@ int planeHorizontalBitsPerPixel(VideoPixelFormat format, size_t plane) {
+ }
+ 
+ int planeBitsPerPixel(VideoPixelFormat format, size_t plane) {
+-    ALOG_ASSERT(isValidPlane(plane, format));
++    ALOG_ASSERT(isValidPlane(format, plane));
+     return planeHorizontalBitsPerPixel(format, plane) / SampleSize(format, plane).height;
+ }
+ 
+@@ -299,7 +300,7 @@ int bytesPerElement(VideoPixelFormat format, size_t plane) {
+     case VideoPixelFormat::NV12:
+     case VideoPixelFormat::NV21: {
+         static const int bytes_per_element[] = {1, 2};
+-        ALOG_ASSERT(plane < base::size(bytes_per_element));
++        ALOG_ASSERT(plane < std::size(bytes_per_element));
+         return bytes_per_element[plane];
+     }
+     case VideoPixelFormat::YV12:
+diff --git a/common/include/v4l2_codec2/common/FlameMmapContract.h b/common/include/v4l2_codec2/common/FlameMmapContract.h
+new file mode 100644
+index 0000000..3e3e313
+--- /dev/null
++++ b/common/include/v4l2_codec2/common/FlameMmapContract.h
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++namespace android::flame_venus {
++// Real C2ReadView::data() is already relative to the mapped block; never add
++// C2ConstLinearBlock::offset() to it a second time. Reject short mapped views.
++inline bool copyAccessUnit(void* dst, size_t dstLength, const void* src,
++                           size_t viewLength, size_t payload) {
++    if (!dst || !src || !payload || payload > dstLength || payload > viewLength ||
++        payload > UINT32_MAX) return false;
++    memcpy(dst, src, payload);
++    return true;
++}
++inline bool captureBounds(size_t mapped, size_t used, size_t offset, bool error,
++                          bool last, bool draining) {
++    // V4L2 bytesused includes data_offset; only empty LAST is legitimate.
++    return mapped && used <= mapped && offset <= used && !error &&
++           (used > offset || (last && draining)) && (!last || draining);
++}
++inline bool drainComplete(bool last, bool eos, size_t queuedInput,
++                          size_t pendingInputCb, size_t pendingCapture, bool copying) {
++    return last && eos && !queuedInput && !pendingInputCb && !pendingCapture && !copying;
++}
++}
+diff --git a/common/include/v4l2_codec2/common/FlameNv12Copy.h b/common/include/v4l2_codec2/common/FlameNv12Copy.h
+new file mode 100644
+index 0000000..cd48570
+--- /dev/null
++++ b/common/include/v4l2_codec2/common/FlameNv12Copy.h
+@@ -0,0 +1,169 @@
++// SPDX-License-Identifier: Apache-2.0
++// First-frame-safe NV12 M2M MMAP to CPU-mapped C2 GraphicBlock copy.
++// Mapping ownership, fences and C2 channels remain the caller's responsibility.
++// No hardware or codec capability is inferred from a successful host copy.
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++
++namespace flame::codec {
++struct ConstPlane {
++    const uint8_t *data;
++    size_t bytes; // independently verified accessible data extent
++    size_t rowInc;
++};
++struct Plane {
++    uint8_t *data;
++    size_t bytes; // independently verified accessible extent from data pointer
++    size_t rowInc;
++    size_t colInc;
++    unsigned allocatedDepth;
++    unsigned bitDepth;
++    unsigned rightShift;
++};
++struct Nv12Frame {
++    ConstPlane y, uv; // NV12, not NV21 and never UBWC
++    size_t codedWidth, codedHeight;
++};
++struct Crop {
++    size_t left, top, width, height;
++};
++struct Yuv420 {
++    Plane y, u, v; // named channels, NOT assumed array order
++    size_t width, height;
++};
++enum class CopyResult { Ok, Geometry, Source, Destination, Alias };
++
++inline bool add(size_t a,size_t b,size_t &r)
++{
++    if(a>std::numeric_limits<size_t>::max()-b) return false;
++    r=a+b;return true;
++}
++inline bool mul(size_t a,size_t b,size_t &r)
++{
++    if(a&&b>std::numeric_limits<size_t>::max()/a) return false;
++    r=a*b;return true;
++}
++inline bool extent(size_t rows,size_t cols,size_t step,size_t row,size_t &n)
++{
++    size_t rowStart, lastSample, rowBytes;
++    return rows&&cols&&step&&mul(cols-1,step,lastSample)&&add(lastSample,1,rowBytes)&&
++           rowBytes<=row&&mul(rows-1,row,rowStart)&&add(rowStart,rowBytes,n);
++}
++inline bool pointerBound(const void *p,size_t n)
++{
++    return p && n && reinterpret_cast<uintptr_t>(p)<=std::numeric_limits<uintptr_t>::max()-n;
++}
++inline bool overlaps(const void *a,size_t an,const void *b,size_t bn)
++{
++    const auto x=reinterpret_cast<uintptr_t>(a),y=reinterpret_cast<uintptr_t>(b);
++    return x<y+bn && y<x+an; // pointerBound checked first
++}
++// Actual V4L2 CAPTURE buffer metadata: bytesused includes data_offset.
++// yOffset and uvOffset are byte offsets within the payload, from verified
++// hardware format layout, not inferred from the visible crop.
++// For multi-plane CAPTURE the caller may construct Nv12Frame directly
++// from the independently verified two plane mappings.
++inline bool fromMmapSingleNv12(const uint8_t *map,size_t mappedBytes,
++                              size_t bytesUsed,size_t dataOffset,
++                              size_t yOffset,size_t uvOffset,
++                              size_t yStride,size_t uvStride,
++                              size_t codedWidth,size_t codedHeight,
++                              Nv12Frame &f)
++{
++    if (!pointerBound(map,mappedBytes) || bytesUsed>mappedBytes ||
++        dataOffset>bytesUsed || yOffset>=uvOffset ||
++        ((codedWidth|codedHeight)&1u) || !codedWidth || !codedHeight)
++        return false;
++    const size_t payload=bytesUsed-dataOffset;
++    if(uvOffset>=payload) return false;
++    size_t yBytes,uvBytes;
++    if(!extent(codedHeight,codedWidth,1,yStride,yBytes) ||
++       !extent(codedHeight/2,codedWidth,1,uvStride,uvBytes) ||
++       yBytes>uvOffset-yOffset || uvBytes>payload-uvOffset)
++        return false;
++    f={ {map+dataOffset+yOffset,uvOffset-yOffset,yStride},
++        {map+dataOffset+uvOffset,payload-uvOffset,uvStride},
++        codedWidth,codedHeight };
++    return true;
++}
++
++inline CopyResult copyNv12To420(const Nv12Frame &f,const Crop &c,const Yuv420 &d)
++{
++    // H.264 4:2:0 first-stage path: crop origin and extent are even.
++    if (!f.codedWidth||!f.codedHeight||!c.width||!c.height||
++        ((f.codedWidth|f.codedHeight|c.left|c.top|c.width|c.height)&1u)||
++        c.left>f.codedWidth||c.top>f.codedHeight||
++        c.width>f.codedWidth-c.left||c.height>f.codedHeight-c.top||
++        d.width!=c.width||d.height!=c.height)
++        return CopyResult::Geometry;
++
++    size_t yn,uvn, yo,uo, a;
++    if (!extent(f.codedHeight,f.codedWidth,1,f.y.rowInc,yn) ||
++        !extent(f.codedHeight/2,f.codedWidth,1,f.uv.rowInc,uvn) ||
++        yn>f.y.bytes||uvn>f.uv.bytes||
++        !pointerBound(f.y.data,yn)||!pointerBound(f.uv.data,uvn)||
++        !mul(c.top,f.y.rowInc,a)||!add(a,c.left,yo)||
++        !mul(c.top/2,f.uv.rowInc,a)||!add(a,c.left,uo)||
++        yo>=yn||uo>=uvn||overlaps(f.y.data,yn,f.uv.data,uvn))
++        return CopyResult::Source;
++
++    auto format=[](const Plane &p) {
++        return p.allocatedDepth==8 && p.bitDepth==8 && p.rightShift==0;
++    };
++    size_t dy,du,dv;
++    if (!format(d.y)||!format(d.u)||!format(d.v)||
++        d.y.colInc!=1||(d.u.colInc!=1&&d.u.colInc!=2)||
++        (d.v.colInc!=1&&d.v.colInc!=2)||
++        !extent(c.height,c.width,d.y.colInc,d.y.rowInc,dy)||
++        !extent(c.height/2,c.width/2,d.u.colInc,d.u.rowInc,du)||
++        !extent(c.height/2,c.width/2,d.v.colInc,d.v.rowInc,dv)||
++        dy>d.y.bytes||du>d.u.bytes||dv>d.v.bytes||
++        !pointerBound(d.y.data,dy)||!pointerBound(d.u.data,du)||!pointerBound(d.v.data,dv))
++        return CopyResult::Destination;
++
++    const auto uaddr=reinterpret_cast<uintptr_t>(d.u.data);
++    const auto vaddr=reinterpret_cast<uintptr_t>(d.v.data);
++    // Adjacent interleaved chroma (NV12 or NV21) aliases by design. Require
++    // identical row layout and validated sample positions. Reject all other
++    // overlapping destinations. Non-overlapping step-2 planes are allowed
++    // (covers flex layouts that expose independently spaced components).
++    const bool adjacent=(uaddr<vaddr?vaddr-uaddr:uaddr-vaddr)==1;
++    const bool interleaved=adjacent && d.u.colInc==2 && d.v.colInc==2 &&
++                           d.u.rowInc==d.v.rowInc && d.u.rowInc>=c.width;
++    if (overlaps(d.y.data,dy,d.u.data,du)||overlaps(d.y.data,dy,d.v.data,dv)||
++        (overlaps(d.u.data,du,d.v.data,dv)&&!interleaved)||
++        overlaps(f.y.data,yn,d.y.data,dy)||overlaps(f.uv.data,uvn,d.y.data,dy)||
++        overlaps(f.y.data,yn,d.u.data,du)||overlaps(f.uv.data,uvn,d.u.data,du)||
++        overlaps(f.y.data,yn,d.v.data,dv)||overlaps(f.uv.data,uvn,d.v.data,dv))
++        return CopyResult::Alias;
++
++    size_t contiguousUvExtent=0;
++    const bool contiguousUv=interleaved && uaddr<vaddr &&
++        extent(c.height/2,c.width,1,d.u.rowInc,contiguousUvExtent) &&
++        contiguousUvExtent<=d.u.bytes && pointerBound(d.u.data,contiguousUvExtent);
++
++    // No writes before every geometry and memory range is validated.
++    for(size_t y=0;y<c.height;++y)
++        std::memcpy(d.y.data+y*d.y.rowInc,
++                    f.y.data+yo+y*f.y.rowInc,c.width);
++    for(size_t y=0;y<c.height/2;++y) {
++        const auto *src=f.uv.data+uo+y*f.uv.rowInc;
++        auto *up=d.u.data+y*d.u.rowInc;
++        auto *vp=d.v.data+y*d.v.rowInc;
++        if(contiguousUv) {
++            // UV pair memcpy needs the last V byte, already independently
++            // checked by the V plane extent. It never uses row padding.
++            std::memcpy(up,src,c.width);
++        } else {
++            for(size_t x=0;x<c.width/2;++x) {
++                up[x*d.u.colInc]=src[2*x];
++                vp[x*d.v.colInc]=src[2*x+1];
++            }
++        }
++    }
++    return CopyResult::Ok;
++}
++} // namespace flame::codec
+diff --git a/common/include/v4l2_codec2/common/FlameVenusPolicy.h b/common/include/v4l2_codec2/common/FlameVenusPolicy.h
+new file mode 100644
+index 0000000..ddf8f34
+--- /dev/null
++++ b/common/include/v4l2_codec2/common/FlameVenusPolicy.h
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++#include <linux/videodev2.h>
++#include <stdint.h>
++#include <string.h>
++#include <limits>
++#include <string_view>
++namespace android::flame_venus {
++inline bool videoNode(std::string_view name) {
++    if (name.size() <= 5 || name.substr(0, 5) != "video" || name.size() > 15) return false;
++    if (name.size() > 6 && name[5] == '0') return false;
++    for (char c : name.substr(5)) if (c < '0' || c > '9') return false;
++    return true;
++}
++template <size_t N>
++inline bool exact(const __u8 (&field)[N], const char* expected) {
++    size_t length = strlen(expected);
++    return length < N && memcmp(field, expected, length) == 0 && field[length] == 0;
++}
++inline bool venusDecoder(const v4l2_capability& caps) {
++    const auto bits = (caps.capabilities & V4L2_CAP_DEVICE_CAPS) ?
++            caps.device_caps : caps.capabilities;
++    return exact(caps.driver, "qcom-venus") &&
++           exact(caps.card, "Qualcomm Venus video decoder") &&
++           exact(caps.bus_info, "platform:qcom-venus") &&
++           (bits & (V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING)) ==
++                   (V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING);
++}
++struct LinearNV12 {
++    uint64_t stride = 0, uvOffset = 0, uvBytes = 0, total = 0;
++};
++inline uint64_t alignUp(uint64_t value, uint64_t alignment) {
++    return (value + alignment - 1) & ~(alignment - 1);
++}
++inline bool linearNV12(uint32_t width, uint32_t height, LinearNV12* result) {
++    if (!result || !width || !height || ((width | height) & 1) ||
++        width > 8192 || height > 8192) return false;
++    const uint64_t stride = alignUp(width, 128);
++    const uint64_t y = stride * alignUp(height, 32);
++    const uint64_t uv = stride * alignUp((uint64_t(height) + 1) / 2, 16);
++    *result = {stride, y, uv, alignUp(y + uv + 12288, 4096)};
++    return true;
++}
++inline bool formatMatches(uint32_t w, uint32_t h, uint32_t planes,
++                          uint32_t fourcc, uint32_t stride, uint64_t sizeimage) {
++    LinearNV12 expected;
++    return linearNV12(w, h, &expected) && fourcc == V4L2_PIX_FMT_NV12 &&
++           planes == 1 && stride == expected.stride && sizeimage >= expected.total;
++}
++inline bool layoutMatches(uint32_t w, uint32_t h, uint32_t stride, uint64_t sizeimage,
++                          uint32_t fourcc, uint64_t modifier, uint64_t allocation,
++                          uint64_t fdSize, bool samePixelFd, int64_t yOffset,
++                          int64_t uvOffset, int64_t yStride, int64_t uvStride,
++                          int64_t ySize, int64_t uvSize) {
++    LinearNV12 e;
++    if (!linearNV12(w, h, &e) ||
++        !formatMatches(w, h, 1, fourcc, stride, sizeimage)) return false;
++    return modifier == 0 && samePixelFd && allocation >= sizeimage && fdSize >= allocation &&
++           yOffset == 0 && uvOffset == static_cast<int64_t>(e.uvOffset) &&
++           yStride == static_cast<int64_t>(e.stride) && uvStride == yStride &&
++           ySize >= static_cast<int64_t>(e.uvOffset) &&
++           uvSize >= static_cast<int64_t>(e.uvBytes) &&
++           static_cast<uint64_t>(ySize) <= allocation &&
++           static_cast<uint64_t>(uvSize) <= allocation - e.uvOffset;
++}
++}  // namespace android::flame_venus
+diff --git a/common/include/v4l2_codec2/common/FlameVenusVerified.h b/common/include/v4l2_codec2/common/FlameVenusVerified.h
+new file mode 100644
+index 0000000..c51bd39
+--- /dev/null
++++ b/common/include/v4l2_codec2/common/FlameVenusVerified.h
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// Immutable evidence gate lives in a separate translation unit. This permits
++// compiling/linking all real paths even when the default remains disabled.
++#pragma once
++#include <stdint.h>
++namespace android::flame_venus {
++extern const bool kVerified;
++extern const char kKernelRelease[];
++extern const char kVideoNode[];
++extern const uint32_t kProfile, kLevel, kWidth, kHeight, kFps, kBitrate;
++}
+diff --git a/components/Android.bp b/components/Android.bp
+index 73efcf2..8a63c1f 100644
+--- a/components/Android.bp
++++ b/components/Android.bp
+@@ -12,7 +12,7 @@ cc_library {
+     vendor: true,
+ 
+     defaults: [
+-        "libcodec2-hidl-defaults",
++        "libcodec2-hidl-defaults@1.0",
+     ],
+ 
+     srcs: [
+@@ -21,10 +21,7 @@ cc_library {
+         "ComponentStore.cpp",
+         "DecodeComponent.cpp",
+         "DecodeInterface.cpp",
+-        "EncodeComponent.cpp",
+-        "EncodeInterface.cpp",
+         "VideoDecoder.cpp",
+-        "VideoEncoder.cpp",
+     ],
+     export_include_dirs: [
+         "include",
+@@ -32,12 +29,11 @@ cc_library {
+ 
+     header_libs: [
+         "libcodec2_internal",
++        "libcodec2_soft_common_headers",
+     ],
+     shared_libs: [
+         "android.hardware.graphics.common@1.0",
+-        "libc2plugin_store",
+         "libchrome",
+-        "libcodec2_soft_common",
+         "libcutils",
+         "liblog",
+         "libsfplugin_ccodec_utils",
+diff --git a/components/ComponentStore.cpp b/components/ComponentStore.cpp
+index aa4eba8..baf74cc 100644
+--- a/components/ComponentStore.cpp
++++ b/components/ComponentStore.cpp
+@@ -21,7 +21,7 @@
+ 
+ namespace android {
+ namespace {
+-const uint32_t kComponentRank = 0x80;
++const uint32_t kComponentRank = 0x10000; // explicit test selection, not default rank
+ 
+ }  // namespace
+ 
+@@ -123,7 +123,8 @@ c2_status_t ComponentStore::querySupportedValues_sm(
+ 
+ ::C2ComponentFactory* ComponentStore::getFactory(const C2String& name) {
+     ALOGV("%s(%s)", __func__, name.c_str());
+-    ALOG_ASSERT(V4L2ComponentName::isValid(name.c_str()));
++    // Component names arrive from Binder clients; declaration map checks
++    // reject unknown names without abort or depending on the V4L2 library.
+ 
+     std::lock_guard<std::mutex> lock(mCachedFactoriesLock);
+     const auto it = mCachedFactories.find(name);
+diff --git a/components/DecodeComponent.cpp b/components/DecodeComponent.cpp
+index 00880d7..9f90590 100644
+--- a/components/DecodeComponent.cpp
++++ b/components/DecodeComponent.cpp
+@@ -44,7 +44,12 @@ int32_t frameIndexToBitstreamId(c2_cntr64_t frameIndex) {
+ 
+ bool parseCodedColorAspects(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec,
+                             C2StreamColorAspectsInfo::input* codedAspects) {
+-    C2ReadView view = input.map().get();
++    auto fence = input.fence();
++    if (fence.wait(1000000000LL) != C2_OK) return false;
++    auto acquired = input.map();
++    if (acquired.wait(1000000000LL) != C2_OK) return false;
++    C2ReadView view = acquired.get();
++    if (view.error() != C2_OK || !view.data() || !view.capacity()) return false;
+     NalParser::ColorAspects aspects;
+     std::unique_ptr<NalParser> parser;
+     if (codec == VideoCodec::H264) {
+@@ -343,7 +348,7 @@ void DecodeComponent::queueTask(std::unique_ptr<C2Work> work) {
+           work->input.ordinal.frameIndex.peekull(), work->input.ordinal.timestamp.peekull());
+     ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
+ 
+-    if (work->worklets.size() != 1u || work->input.buffers.size() > 1u) {
++    if (work->worklets.size() != 1u || !work->worklets.front() || work->input.buffers.size() > 1u) {
+         ALOGE("Invalid work: worklets.size()=%zu, input.buffers.size()=%zu", work->worklets.size(),
+               work->input.buffers.size());
+         work->result = C2_CORRUPTED;
+@@ -392,12 +397,21 @@ void DecodeComponent::pumpPendingWorks() {
+         const bool isCSDWork = pendingWork->input.flags & C2FrameData::FLAG_CODEC_CONFIG;
+         const bool isEmptyWork = pendingWork->input.buffers.front() == nullptr;
+         const bool isEOSWork = pendingWork->input.flags & C2FrameData::FLAG_END_OF_STREAM;
++        if (mWorksAtDecoder.count(bitstreamId) ||
++            (isEmptyWork && !isCSDWork && !isEOSWork) ||
++            (!isEmptyWork && (pendingWork->input.buffers.front()->data().type() != C2BufferData::LINEAR ||
++              pendingWork->input.buffers.front()->data().linearBlocks().size() != 1 ||
++              !pendingWork->input.buffers.front()->data().linearBlocks().front().size()))) {
++            pendingWork->result = C2_BAD_VALUE;
++            reportWork(std::move(pendingWork));
++            reportError(C2_BAD_VALUE);
++            return;
++        }
+         const C2Work* work = pendingWork.get();
+         ALOGV("Process C2Work bitstreamId=%d isCSDWork=%d, isEmptyWork=%d", bitstreamId, isCSDWork,
+               isEmptyWork);
+ 
+-        auto res = mWorksAtDecoder.insert(std::make_pair(bitstreamId, std::move(pendingWork)));
+-        ALOGW_IF(!res.second, "We already inserted bitstreamId %d to decoder?", bitstreamId);
++        mWorksAtDecoder.emplace(bitstreamId, std::move(pendingWork));
+ 
+         if (!isEmptyWork) {
+             if (isCSDWork) {
+@@ -407,9 +421,11 @@ void DecodeComponent::pumpPendingWorks() {
+             }
+         }
+ 
++        if (mComponentState.load() != ComponentState::RUNNING) return;
+         if (isEOSWork) {
+-            mDecoder->drain(::base::BindOnce(&DecodeComponent::onDrainDone, mWeakThis));
++            mEosRequiresFrame = !isEmptyWork && !isCSDWork;
+             mIsDraining = true;
++            mDecoder->drain(::base::BindOnce(&DecodeComponent::onDrainDone, mWeakThis));
+         }
+ 
+         // Directly report the empty CSD work as finished.
+@@ -449,7 +465,7 @@ void DecodeComponent::processCSDWork(const int32_t bitstreamId, const C2Work* wo
+         }
+     }
+ 
+-    processWorkBuffer(bitstreamId, linearBlock);
++    processWorkBuffer(bitstreamId, linearBlock, false);
+ }
+ 
+ void DecodeComponent::processWork(const int32_t bitstreamId, const C2Work* work) {
+@@ -457,13 +473,13 @@ void DecodeComponent::processWork(const int32_t bitstreamId, const C2Work* work)
+     C2ConstLinearBlock linearBlock = work->input.buffers.front()->data().linearBlocks().front();
+     ALOG_ASSERT(linearBlock.size() > 0u, "Input buffer of work(%d) is empty.", bitstreamId);
+ 
+-    processWorkBuffer(bitstreamId, linearBlock);
++    processWorkBuffer(bitstreamId, linearBlock, true);
+ }
+ 
+ void DecodeComponent::processWorkBuffer(const int32_t bitstreamId,
+-                                        const C2ConstLinearBlock& linearBlock) {
++                                        const C2ConstLinearBlock& linearBlock, bool expectsFrame) {
+     std::unique_ptr<ConstBitstreamBuffer> buffer = std::make_unique<ConstBitstreamBuffer>(
+-            bitstreamId, linearBlock, linearBlock.offset(), linearBlock.size());
++            bitstreamId, linearBlock, linearBlock.offset(), linearBlock.size(), expectsFrame);
+     if (!buffer) {
+         reportError(C2_CORRUPTED);
+         return;
+@@ -479,7 +495,7 @@ void DecodeComponent::onDecodeDone(int32_t bitstreamId, VideoDecoder::DecodeStat
+     ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
+ 
+     auto it = mWorksAtDecoder.find(bitstreamId);
+-    ALOG_ASSERT(it != mWorksAtDecoder.end());
++    if (it == mWorksAtDecoder.end()) { reportError(C2_CORRUPTED); return; }
+     C2Work* work = it->second.get();
+ 
+     switch (status) {
+@@ -487,7 +503,7 @@ void DecodeComponent::onDecodeDone(int32_t bitstreamId, VideoDecoder::DecodeStat
+         work->input.buffers.front().reset();
+         work->worklets.front()->output.flags = static_cast<C2FrameData::flags_t>(
+                 work->worklets.front()->output.flags & C2FrameData::FLAG_DROP_FRAME);
+-        mOutputBitstreamIds.push(bitstreamId);
++        if (!(work->input.flags & C2FrameData::FLAG_END_OF_STREAM)) mOutputBitstreamIds.push(bitstreamId);
+ 
+         pumpReportWork();
+         return;
+@@ -502,8 +518,8 @@ void DecodeComponent::onDecodeDone(int32_t bitstreamId, VideoDecoder::DecodeStat
+ 
+         // CSD Work doesn't have output buffer, the corresponding onOutputFrameReady() won't be
+         // called. Push the bitstreamId here.
+-        if (work->input.flags & C2FrameData::FLAG_CODEC_CONFIG)
+-            mOutputBitstreamIds.push(bitstreamId);
++        if ((work->input.flags & C2FrameData::FLAG_CODEC_CONFIG) &&
++            !(work->input.flags & C2FrameData::FLAG_END_OF_STREAM)) mOutputBitstreamIds.push(bitstreamId);
+ 
+         pumpReportWork();
+         return;
+@@ -541,7 +557,7 @@ void DecodeComponent::onOutputFrameReady(std::unique_ptr<VideoFrame> frame) {
+         detectNoShowFrameWorksAndReportIfFinished(work->input.ordinal);
+     }
+ 
+-    mOutputBitstreamIds.push(bitstreamId);
++    if (!(work->input.flags & C2FrameData::FLAG_END_OF_STREAM)) mOutputBitstreamIds.push(bitstreamId);
+     pumpReportWork();
+ }
+ 
+@@ -592,12 +608,6 @@ bool DecodeComponent::reportWorkIfFinished(int32_t bitstreamId) {
+     ALOGV("%s(bitstreamId = %d)", __func__, bitstreamId);
+     ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
+ 
+-    // EOS work will not be reported here. reportEOSWork() does it.
+-    if (mIsDraining && mWorksAtDecoder.size() == 1u) {
+-        ALOGV("work(bitstreamId = %d) is EOS Work.", bitstreamId);
+-        return false;
+-    }
+-
+     auto it = mWorksAtDecoder.find(bitstreamId);
+     if (it == mWorksAtDecoder.end()) {
+         ALOGI("work(bitstreamId = %d) is dropped, skip.", bitstreamId);
+@@ -636,6 +646,15 @@ bool DecodeComponent::reportEOSWork() {
+         return false;
+     }
+ 
++    // Never report EOS success while any earlier requested image is missing.
++    // Completed CSD/ordinary works are submitted in advance by pumpReportWork.
++    if (mWorksAtDecoder.size() != 1 || it->second->input.buffers.empty() ||
++        it->second->input.buffers.front() ||
++        (mEosRequiresFrame && it->second->worklets.front()->output.buffers.empty())) {
++        ALOGE("Drain without all required decoded frames");
++        return false;
++    }
++    mEosRequiresFrame = false;
+     std::unique_ptr<C2Work> eosWork(std::move(it->second));
+     mWorksAtDecoder.erase(it);
+ 
+@@ -644,16 +663,6 @@ bool DecodeComponent::reportEOSWork() {
+     eosWork->worklets.front()->output.flags = C2FrameData::FLAG_END_OF_STREAM;
+     if (!eosWork->input.buffers.empty()) eosWork->input.buffers.front().reset();
+ 
+-    if (!mWorksAtDecoder.empty()) {
+-        ALOGW("There are remaining works except EOS work. abandon them.");
+-        for (const auto& kv : mWorksAtDecoder) {
+-            ALOGW("bitstreamId(%d) => Work index=%llu, timestamp=%llu", kv.first,
+-                  kv.second->input.ordinal.frameIndex.peekull(),
+-                  kv.second->input.ordinal.timestamp.peekull());
+-        }
+-        reportAbandonedWorks();
+-    }
+-
+     return reportWork(std::move(eosWork));
+ }
+ 
+@@ -706,6 +715,7 @@ void DecodeComponent::flushTask() {
+ 
+     // Pending EOS work will be abandoned here due to component flush if any.
+     mIsDraining = false;
++    mEosRequiresFrame = false;
+ }
+ 
+ void DecodeComponent::reportAbandonedWorks() {
+@@ -721,6 +731,7 @@ void DecodeComponent::reportAbandonedWorks() {
+         abandonedWorks.emplace_back(std::move(kv.second));
+     }
+     mWorksAtDecoder.clear();
++    while (!mOutputBitstreamIds.empty()) mOutputBitstreamIds.pop();
+ 
+     for (auto& work : abandonedWorks) {
+         // TODO: correlate the definition of flushed work result to framework.
+@@ -758,7 +769,7 @@ c2_status_t DecodeComponent::drain_nb(drain_mode_t mode) {
+         return C2_OMITTED;  // Tunneling is not supported.
+ 
+     case DRAIN_COMPONENT_NO_EOS:
+-        return C2_OK;  // Do nothing special.
++        return C2_OMITTED; // This first-session fixed fixture has EOS drain only.
+ 
+     case DRAIN_COMPONENT_WITH_EOS:
+         mDecoderTaskRunner->PostTask(FROM_HERE,
+@@ -781,8 +792,14 @@ void DecodeComponent::drainTask() {
+ 
+     if (!mWorksAtDecoder.empty()) {
+         ALOGV("Drain the pending works at the decoder.");
+-        mDecoder->drain(::base::BindOnce(&DecodeComponent::onDrainDone, mWeakThis));
++        // Explicit drain with already-submitted works is supported only if an EOS
++        // input work exists. Never invent an output EOS for an unfinished frame.
++        if (std::none_of(mWorksAtDecoder.begin(),mWorksAtDecoder.end(),[](const auto& kv){
++            return kv.second->input.flags & C2FrameData::FLAG_END_OF_STREAM;
++        })) { reportError(C2_OMITTED); return; }
++        if (mIsDraining) return;
+         mIsDraining = true;
++        mDecoder->drain(::base::BindOnce(&DecodeComponent::onDrainDone, mWeakThis));
+     }
+ }
+ 
+diff --git a/components/DecodeInterface.cpp b/components/DecodeInterface.cpp
+index 53689bd..c445c66 100644
+--- a/components/DecodeInterface.cpp
++++ b/components/DecodeInterface.cpp
+@@ -14,7 +14,7 @@
+ #include <media/stagefright/foundation/MediaDefs.h>
+ 
+ #include <v4l2_codec2/common/Common.h>
+-#include <v4l2_codec2/plugin_store/V4L2AllocatorId.h>
++#include <v4l2_codec2/common/FlameVenusVerified.h>
+ 
+ namespace android {
+ namespace {
+@@ -132,30 +132,10 @@ DecodeInterface::DecodeInterface(const std::string& name,
+         }
+     }
+ 
+-    // In case of no supported profile or uninitialized device maxSize is set to default
+-    if (maxSize == ui::Size(1, 1)) maxSize = ui::Size(4096, 4096);
+-
+-    if (profiles.empty()) {
+-        ALOGW("No supported profiles for H264 codec");
+-        switch (*mVideoCodec) {  //default values used when querry is not supported
+-        case VideoCodec::H264:
+-            profiles = {
+-                    C2Config::PROFILE_AVC_BASELINE,
+-                    C2Config::PROFILE_AVC_CONSTRAINED_BASELINE,
+-                    C2Config::PROFILE_AVC_MAIN,
+-                    C2Config::PROFILE_AVC_HIGH,
+-            };
+-            break;
+-        case VideoCodec::VP8:
+-            profiles = {C2Config::PROFILE_VP8_0};
+-            break;
+-        case VideoCodec::VP9:
+-            profiles = {C2Config::PROFILE_VP9_0};
+-            break;
+-        case VideoCodec::HEVC:
+-            profiles = {C2Config::PROFILE_HEVC_MAIN};
+-            break;
+-        }
++    if (!flame_venus::kVerified || caps.codec != VideoCodec::H264 || profiles.empty() ||
++        maxSize != ui::Size(flame_venus::kWidth, flame_venus::kHeight)) {
++        mInitStatus = C2_NOT_FOUND;
++        return;
+     }
+ 
+     uint32_t defaultProfile = caps.defaultProfile;
+@@ -169,34 +149,8 @@ DecodeInterface::DecodeInterface(const std::string& name,
+     }
+ 
+     if (levels.empty()) {
+-        ALOGE("No supported levels for H264 codec");
+-        switch (*mVideoCodec) {  //default values used when querry is not supported
+-        case VideoCodec::H264:
+-            levels = {C2Config::LEVEL_AVC_1,   C2Config::LEVEL_AVC_1B,  C2Config::LEVEL_AVC_1_1,
+-                      C2Config::LEVEL_AVC_1_2, C2Config::LEVEL_AVC_1_3, C2Config::LEVEL_AVC_2,
+-                      C2Config::LEVEL_AVC_2_1, C2Config::LEVEL_AVC_2_2, C2Config::LEVEL_AVC_3,
+-                      C2Config::LEVEL_AVC_3_1, C2Config::LEVEL_AVC_3_2, C2Config::LEVEL_AVC_4,
+-                      C2Config::LEVEL_AVC_4_1, C2Config::LEVEL_AVC_4_2, C2Config::LEVEL_AVC_5,
+-                      C2Config::LEVEL_AVC_5_1, C2Config::LEVEL_AVC_5_2};
+-            break;
+-        case VideoCodec::VP8:
+-            levels = {C2Config::LEVEL_UNUSED};
+-            break;
+-        case VideoCodec::VP9:
+-            levels = {C2Config::LEVEL_VP9_1,   C2Config::LEVEL_VP9_1_1, C2Config::LEVEL_VP9_2,
+-                      C2Config::LEVEL_VP9_2_1, C2Config::LEVEL_VP9_3,   C2Config::LEVEL_VP9_3_1,
+-                      C2Config::LEVEL_VP9_4,   C2Config::LEVEL_VP9_4_1, C2Config::LEVEL_VP9_5};
+-            break;
+-        case VideoCodec::HEVC:
+-            levels = {C2Config::LEVEL_HEVC_MAIN_1,   C2Config::LEVEL_HEVC_MAIN_2,
+-                      C2Config::LEVEL_HEVC_MAIN_2_1, C2Config::LEVEL_HEVC_MAIN_3,
+-                      C2Config::LEVEL_HEVC_MAIN_3_1, C2Config::LEVEL_HEVC_MAIN_4,
+-                      C2Config::LEVEL_HEVC_MAIN_4_1, C2Config::LEVEL_HEVC_MAIN_5,
+-                      C2Config::LEVEL_HEVC_MAIN_5_1, C2Config::LEVEL_HEVC_MAIN_5_2,
+-                      C2Config::LEVEL_HEVC_MAIN_6,   C2Config::LEVEL_HEVC_MAIN_6_1,
+-                      C2Config::LEVEL_HEVC_MAIN_6_2};
+-            break;
+-        }
++        mInitStatus = C2_NOT_FOUND;
++        return;
+     }
+ 
+     uint32_t defaultLevel = caps.defaultLevel;
+@@ -257,7 +211,7 @@ DecodeInterface::DecodeInterface(const std::string& name,
+             DefineParam(mInputMemoryUsage, C2_PARAMKEY_INPUT_STREAM_USAGE)
+                     .withConstValue(new C2StreamUsageTuning::input(
+                             0u, static_cast<uint64_t>(android::hardware::graphics::common::V1_0::
+-                                                              BufferUsage::VIDEO_DECODER)))
++                                                              BufferUsage::VIDEO_DECODER) | C2MemoryUsage::CPU_READ))
+                     .build());
+ 
+     addParameter(DefineParam(mOutputFormat, C2_PARAMKEY_OUTPUT_STREAM_BUFFER_TYPE)
+@@ -295,10 +249,10 @@ DecodeInterface::DecodeInterface(const std::string& name,
+     // capability from the V4L2 device.
+     addParameter(DefineParam(mSize, C2_PARAMKEY_PICTURE_SIZE)
+                          .withDefault(new C2StreamPictureSizeInfo::output(
+-                                 0u, std::min(320, maxSize.width), std::min(240, maxSize.height)))
++                                 0u, maxSize.width, maxSize.height))
+                          .withFields({
+-                                 C2F(mSize, width).inRange(16, maxSize.width, 16),
+-                                 C2F(mSize, height).inRange(16, maxSize.height, 16),
++                                 C2F(mSize, width).inRange(maxSize.width, maxSize.width),
++                                 C2F(mSize, height).inRange(maxSize.height, maxSize.height),
+                          })
+                          .withSetter(SizeSetter)
+                          .build());
+@@ -313,13 +267,10 @@ DecodeInterface::DecodeInterface(const std::string& name,
+                     .calculatedAs(MaxInputBufferSizeCalculator, mSize)
+                     .build());
+ 
+-    bool secureMode = name.find(".secure") != std::string::npos;
+-    const C2Allocator::id_t inputAllocators[] = {secureMode ? V4L2AllocatorId::SECURE_LINEAR
+-                                                            : C2AllocatorStore::DEFAULT_LINEAR};
++    const C2Allocator::id_t inputAllocators[] = {C2AllocatorStore::DEFAULT_LINEAR};
+ 
+     const C2Allocator::id_t outputAllocators[] = {C2PlatformAllocatorStore::GRALLOC};
+-    const C2Allocator::id_t surfaceAllocator =
+-            secureMode ? V4L2AllocatorId::SECURE_GRAPHIC : C2PlatformAllocatorStore::BUFFERQUEUE;
++    const C2Allocator::id_t surfaceAllocator = C2PlatformAllocatorStore::BUFFERQUEUE;
+     const C2BlockPool::local_id_t outputBlockPools[] = {C2BlockPool::BASIC_GRAPHIC};
+ 
+     addParameter(
+@@ -384,7 +335,7 @@ DecodeInterface::DecodeInterface(const std::string& name,
+ 
+     // At this moment v4l2_codec2 support decoding this information only for
+     // unprotected H264 and both protected and unprotected HEVC.
+-    if ((mVideoCodec == VideoCodec::H264 && !secureMode) || mVideoCodec == VideoCodec::HEVC) {
++    if (mVideoCodec == VideoCodec::H264 || mVideoCodec == VideoCodec::HEVC) {
+         addParameter(DefineParam(mColorAspects, C2_PARAMKEY_COLOR_ASPECTS)
+                              .withDefault(new C2StreamColorAspectsInfo::output(
+                                      0u, C2Color::RANGE_UNSPECIFIED, C2Color::PRIMARIES_UNSPECIFIED,
+diff --git a/components/VideoFrame.cpp b/components/VideoFrame.cpp
+index b7481ad..4a29658 100644
+--- a/components/VideoFrame.cpp
++++ b/components/VideoFrame.cpp
+@@ -8,13 +8,20 @@
+ #include <v4l2_codec2/components/VideoFrame.h>
+ 
+ #include <C2AllocatorGralloc.h>
++#include <ui/GraphicBuffer.h>
+ #include <log/log.h>
++#include <ui/GraphicBufferMapper.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <v4l2_codec2/common/FlameNv12Copy.h>
++#include <array>
++#include <limits>
+ 
+ namespace android {
+ 
+ // static
+ std::unique_ptr<VideoFrame> VideoFrame::Create(std::shared_ptr<C2GraphicBlock> block) {
+-    if (!block) return nullptr;
++    if (!block || !block->handle()) return nullptr;
+ 
+     std::vector<int> fds;
+     const C2Handle* const handle = block->handle();
+@@ -54,4 +61,179 @@ C2ConstGraphicBlock VideoFrame::getGraphicBlock() {
+     return mGraphicBlock->share(C2Rect(mVisibleRect.width(), mVisibleRect.height()), C2Fence());
+ }
+ 
++// SPDX-License-Identifier: Apache-2.0
++// Include the following headers in VideoFrame.cpp:
++// <C2AllocatorGralloc.h>, <ui/GraphicBufferMapper.h>, <ui/GraphicBuffer.h>,
++// <v4l2_codec2/common/FlameNv12Copy.h>, <array>, <limits>.
++// Method definition belongs in namespace android.
++//
++// The source is a completed, still-dequeued V4L2 MMAP capture buffer.
++// Destination C2 block is fetched with CPU_WRITE, exact visible rectangle.
++// Map is scoped; the block must not be shared and src must not be requeued
++// until this function returns. No DRM/import to the decoder domain.
++
++bool VideoFrame::copyVenusMmap(const void* source, size_t mapped, size_t used,
++                               size_t offset, uint32_t codedW, uint32_t codedH,
++                               uint32_t stride, uint32_t visibleW,
++                               uint32_t visibleH) const {
++    using namespace flame::codec;
++    if (!mGraphicBlock || !mGraphicBlock->handle() || !codedW || !codedH ||
++        !visibleW || !visibleH || visibleW > codedW || visibleH > codedH ||
++        ((codedW | codedH | visibleW | visibleH) & 1u)) return false;
++    size_t alignedHeight, uvOffset;
++    if (!add(size_t(codedH), 31, alignedHeight) ||
++        !mul(size_t(stride), alignedHeight & ~size_t(31), uvOffset))
++        return false;
++    Nv12Frame frame{};
++    if (!fromMmapSingleNv12(static_cast<const uint8_t*>(source), mapped, used,
++                             offset, 0, uvOffset, stride, stride, codedW,
++                             codedH, frame)) return false;
++
++    // The C2 gralloc wrapper is the real one supplied by the platform.
++    // Its exported functions and C2GraphicBlock methods exist in the
++    // device's actual Android17 libcodec2_vndk.so (validated ARM64 symbols).
++    const C2Handle* c2Handle = mGraphicBlock->handle();
++    uint32_t width = 0, height = 0, format = 0, rowStride = 0, generation = 0, slot = 0;
++    uint64_t usage = 0, id = 0;
++    _UnwrapNativeCodec2GrallocMetadata(c2Handle, &width, &height, &format,
++                                      &usage, &rowStride, &generation, &id, &slot);
++    if (width < visibleW || height < visibleH || !rowStride) return false;
++    native_handle_t* raw = UnwrapNativeCodec2GrallocHandle(c2Handle);
++    if (!raw) return false;
++    if (raw->numFds < 1) {
++        native_handle_delete(raw);
++        return false;
++    }
++    sp<GraphicBuffer> graphic = new GraphicBuffer(raw, GraphicBuffer::CLONE_HANDLE,
++                                                   width, height, format, 1, usage,
++                                                   rowStride);
++    native_handle_delete(raw);
++    if (graphic->initCheck() != OK || !graphic->handle) return false;
++
++    // Read actual Mapper5 plane extents before locking the C2 write view.
++    // Do not infer allocation extents from dimensions or c2 maxOffset:
++    // they describe access patterns, not an allocator bounds check.
++    auto& mapper = GraphicBufferMapper::get();
++    uint64_t mapperWidth = 0, mapperHeight = 0, modifier = 0, allocation = 0;
++    uint32_t fourcc = 0;
++    std::vector<ui::PlaneLayout> planes;
++    if (mapper.getWidth(graphic->handle, &mapperWidth) != OK ||
++        mapper.getHeight(graphic->handle, &mapperHeight) != OK ||
++        mapperWidth != width || mapperHeight != height ||
++        mapper.getPixelFormatFourCC(graphic->handle, &fourcc) != OK ||
++        mapper.getPixelFormatModifier(graphic->handle, &modifier) != OK || modifier != 0 ||
++        mapper.getAllocationSize(graphic->handle, &allocation) != OK ||
++        !allocation || allocation > std::numeric_limits<size_t>::max() ||
++        mapper.getPlaneLayouts(graphic->handle, &planes) != OK ||
++        (planes.size() != 2 && planes.size() != 3))
++        return false;
++    const auto code = [](char a, char b, char c, char d) constexpr {
++        return static_cast<uint32_t>(a) | (static_cast<uint32_t>(b) << 8) |
++            (static_cast<uint32_t>(c) << 16) | (static_cast<uint32_t>(d) << 24);
++    };
++    if (fourcc != code('N','V','1','2') && fourcc != code('N','V','2','1') &&
++        fourcc != code('Y','U','1','2') && fourcc != code('Y','V','1','2'))
++        return false;
++
++    {
++        auto acquired = mGraphicBlock->map();
++        if (acquired.wait(1000000000LL) != C2_OK) return false;
++        C2GraphicView view = acquired.get();
++        if (view.error() != C2_OK || view.width() < visibleW || view.height() < visibleH)
++            return false;
++        const C2Rect crop = view.crop();
++        if (crop.left || crop.top || crop.width < visibleW || crop.height < visibleH)
++            return false;
++        const C2PlanarLayout layout = view.layout();
++        auto data = view.data();
++        if (!data || layout.type != C2PlanarLayout::TYPE_YUV ||
++            layout.numPlanes != 3 || layout.rootPlanes != planes.size())
++            return false;
++
++        std::array<Plane,3> out{};
++        std::array<size_t,3> physicalIndex{};
++        std::array<size_t,3> componentOffset{};
++        constexpr char componentName[] = "android.hardware.graphics.common.PlaneLayoutComponentType";
++        // PlaneLayoutComponentType: official graphics-common Y=1, CB=2, CR=4.
++        // Match by channel identity, independent of mapper storage ordering.
++        constexpr std::array<int64_t,3> componentValues{1,2,4};
++        constexpr std::array<C2PlaneInfo::channel_t,3> channel{
++            C2PlaneInfo::CHANNEL_Y, C2PlaneInfo::CHANNEL_CB, C2PlaneInfo::CHANNEL_CR};
++        for (size_t i=0; i<3; ++i) {
++            const C2PlaneInfo info = layout.planes[i];
++            const size_t subsample = i ? 2 : 1;
++            if (!data[i] || info.channel != channel[i] || info.rowInc <= 0 ||
++                info.colInc <= 0 || info.rowSampling != subsample ||
++                info.colSampling != subsample || info.allocatedDepth != 8 ||
++                info.bitDepth != 8 || info.rightShift != 0)
++                return false;
++
++            bool found = false;
++            for (size_t pi=0; pi<planes.size(); ++pi) {
++                const auto& p = planes[pi];
++                for (const auto& c : p.components) {
++                    if (c.type.name != componentName || c.type.value != componentValues[i])
++                        continue;
++                    if (found || p.offsetInBytes < 0 || p.totalSizeInBytes <= 0 ||
++                        p.strideInBytes != info.rowInc ||
++                        p.sampleIncrementInBits != int64_t(info.colInc) * 8 ||
++                        p.horizontalSubsampling != int64_t(subsample) ||
++                        p.verticalSubsampling != int64_t(subsample) ||
++                        p.widthInSamples < int64_t(visibleW/subsample) ||
++                        p.heightInSamples < int64_t(visibleH/subsample) ||
++                        c.sizeInBits != 8 || c.offsetInBits < 0 ||
++                        c.offsetInBits % 8 || c.offsetInBits >= p.sampleIncrementInBits ||
++                        uint64_t(p.offsetInBytes) > allocation ||
++                        uint64_t(p.totalSizeInBytes) > allocation - uint64_t(p.offsetInBytes))
++                        return false;
++                    const size_t component = size_t(c.offsetInBits/8);
++                    if (component >= size_t(p.totalSizeInBytes))
++                        return false;
++                    size_t extentBytes;
++                    if (!extent(visibleH/subsample, visibleW/subsample,
++                                size_t(info.colInc), size_t(info.rowInc),
++                                extentBytes) ||
++                        extentBytes > size_t(p.totalSizeInBytes)-component)
++                        return false;
++                    out[i] = {data[i], size_t(p.totalSizeInBytes)-component,
++                              size_t(info.rowInc), size_t(info.colInc),
++                              info.allocatedDepth, info.bitDepth, info.rightShift};
++                    physicalIndex[i] = pi;
++                    componentOffset[i] = component;
++                    found = true;
++                }
++            }
++            if (!found) return false;
++        }
++        // Confirm C2 component roots and pointer relations agree with the
++        // real mapper's component grouping. No aliased Y and UV allocation.
++        size_t roots = 0;
++        for (size_t i=0; i<3; ++i) {
++            const auto info = layout.planes[i];
++            const size_t ri=info.rootIx;
++            if (ri>=3 || layout.planes[ri].rootIx!=ri || layout.planes[ri].offset!=0 ||
++                physicalIndex[i]!=physicalIndex[ri] ||
++                componentOffset[i]<componentOffset[ri] ||
++                info.offset!=componentOffset[i]-componentOffset[ri])
++                return false;
++            const uintptr_t rootAddress=reinterpret_cast<uintptr_t>(data[ri]);
++            if (rootAddress>std::numeric_limits<uintptr_t>::max()-info.offset ||
++                reinterpret_cast<uintptr_t>(data[i])!=rootAddress+info.offset)
++                return false;
++            if (ri==i) ++roots;
++            for (size_t j=0;j<i;++j)
++                if ((physicalIndex[i]==physicalIndex[j]) !=
++                    (layout.planes[i].rootIx==layout.planes[j].rootIx))
++                    return false;
++        }
++        if (roots!=planes.size() || physicalIndex[0]==physicalIndex[1] ||
++            physicalIndex[0]==physicalIndex[2])
++            return false;
++        if (copyNv12To420(frame, Crop{0,0,visibleW,visibleH},
++                Yuv420{out[0],out[1],out[2],visibleW,visibleH}) != CopyResult::Ok)
++            return false;
++    } // CPU write view unmaps/synchronizes before the caller publishes block.
++    return true;
++}
++
+ }  // namespace android
+diff --git a/components/VideoFramePool.cpp b/components/VideoFramePool.cpp
+index 9927acf..1294f72 100644
+--- a/components/VideoFramePool.cpp
++++ b/components/VideoFramePool.cpp
+@@ -10,8 +10,6 @@
+ #include <stdint.h>
+ #include <memory>
+ 
+-#include <C2BlockInternal.h>
+-#include <bufferpool/BufferPoolTypes.h>
+ 
+ #include <android/hardware/graphics/common/1.0/types.h>
+ #include <base/bind.h>
+@@ -20,51 +18,11 @@
+ #include <log/log.h>
+ 
+ #include <v4l2_codec2/common/VideoTypes.h>
+-#include <v4l2_codec2/plugin_store/DmabufHelpers.h>
+-#include <v4l2_codec2/plugin_store/V4L2AllocatorId.h>
+ 
+ using android::hardware::graphics::common::V1_0::BufferUsage;
+-using android::hardware::media::bufferpool::BufferPoolData;
+ 
+ namespace android {
+ 
+-// static
+-std::optional<uint32_t> VideoFramePool::getBufferIdFromGraphicBlock(C2BlockPool& blockPool,
+-                                                                    const C2Block2D& block) {
+-    ALOGV("%s() blockPool.getAllocatorId() = %u", __func__, blockPool.getAllocatorId());
+-
+-    switch (blockPool.getAllocatorId()) {
+-    case V4L2AllocatorId::SECURE_GRAPHIC:
+-        FALLTHROUGH;
+-    case C2PlatformAllocatorStore::BUFFERQUEUE: {
+-        auto dmabufId = android::getDmabufId(block.handle()->data[0]);
+-        if (!dmabufId) {
+-            return std::nullopt;
+-        }
+-        return dmabufId.value();
+-    }
+-    case C2PlatformAllocatorStore::GRALLOC:
+-        FALLTHROUGH;
+-    case V4L2AllocatorId::SECURE_LINEAR: {
+-        std::shared_ptr<_C2BlockPoolData> blockPoolData =
+-                _C2BlockFactory::GetGraphicBlockPoolData(block);
+-        if (blockPoolData->getType() != _C2BlockPoolData::TYPE_BUFFERPOOL) {
+-            ALOGE("Obtained C2GraphicBlock is not bufferpool-backed.");
+-            return std::nullopt;
+-        }
+-        std::shared_ptr<BufferPoolData> bpData;
+-        if (!_C2BlockFactory::GetBufferPoolData(blockPoolData, &bpData) || !bpData) {
+-            ALOGE("BufferPoolData unavailable in block.");
+-            return std::nullopt;
+-        }
+-        return bpData->mId;
+-    }
+-    }
+-
+-    ALOGE("%s(): unknown allocator ID: %u", __func__, blockPool.getAllocatorId());
+-    return std::nullopt;
+-}
+-
+ // static
+ std::unique_ptr<VideoFramePool> VideoFramePool::Create(
+         std::shared_ptr<C2BlockPool> blockPool, const size_t numBuffers, const ui::Size& size,
+@@ -73,12 +31,10 @@ std::unique_ptr<VideoFramePool> VideoFramePool::Create(
+     ALOG_ASSERT(blockPool != nullptr);
+ 
+     uint64_t usage = static_cast<uint64_t>(BufferUsage::VIDEO_DECODER);
+-    if (isSecure) {
+-        usage |= C2MemoryUsage::READ_PROTECTED;
+-    } else if (blockPool->getAllocatorId() == C2PlatformAllocatorStore::GRALLOC) {
+-        // CPU access to buffers is only required in byte buffer mode.
+-        usage |= C2MemoryUsage::CPU_READ;
+-    }
++    if (isSecure) return nullptr;
++    // CPU copy from hardware-produced MMAP capture into normal gralloc block.
++    // Applies to surface-backed BUFFERQUEUE too, not just byte-buffer mode.
++    usage |= C2MemoryUsage::CPU_READ | C2MemoryUsage::CPU_WRITE;
+     const C2MemoryUsage memoryUsage(usage);
+ 
+     std::unique_ptr<VideoFramePool> pool =
+@@ -93,13 +49,13 @@ VideoFramePool::VideoFramePool(std::shared_ptr<C2BlockPool> blockPool, const siz
+                                C2MemoryUsage memoryUsage,
+                                scoped_refptr<::base::SequencedTaskRunner> taskRunner)
+       : mBlockPool(std::move(blockPool)),
+-        mMaxBufferCount(maxBufferCount),
+         mSize(size),
+         mPixelFormat(pixelFormat),
+         mMemoryUsage(memoryUsage),
+         mClientTaskRunner(std::move(taskRunner)) {
+     ALOGV("%s(size=%dx%d)", __func__, size.width, size.height);
+     ALOG_ASSERT(mClientTaskRunner->RunsTasksInCurrentSequence());
++    (void)maxBufferCount; // independent C2 blocks, no V4L2 slot affinity
+     DCHECK(mBlockPool);
+     DCHECK(mClientTaskRunner);
+ }
+@@ -137,18 +93,6 @@ void VideoFramePool::destroyTask() {
+     mFetchWeakThisFactory.InvalidateWeakPtrs();
+ }
+ 
+-bool VideoFramePool::shouldDropBuffer(uint32_t bufferId) {
+-    if (mBuffers.size() < mMaxBufferCount) {
+-        return false;
+-    }
+-
+-    if (mBuffers.find(bufferId) != mBuffers.end()) {
+-        return false;
+-    }
+-
+-    return true;
+-}
+-
+ bool VideoFramePool::getVideoFrame(GetVideoFrameCB cb) {
+     ALOGV("%s()", __func__);
+     ALOG_ASSERT(mClientTaskRunner->RunsTasksInCurrentSequence());
+@@ -218,23 +162,6 @@ void VideoFramePool::getVideoFrameTask() {
+                                             &block);
+     }
+ 
+-    std::optional<uint32_t> bufferId;
+-    if (err == C2_OK) {
+-        bufferId = getBufferIdFromGraphicBlock(*mBlockPool, *block);
+-
+-        if (bufferId) {
+-            ALOGV("%s(): Got buffer with id = %u", __func__, *bufferId);
+-
+-            if (shouldDropBuffer(*bufferId)) {
+-                // We drop buffer, since we got more then needed.
+-                ALOGV("%s(): Dropping allocated buffer with id = %u", __func__, *bufferId);
+-                bufferId = std::nullopt;
+-                block.reset();
+-                err = C2_TIMED_OUT;
+-            }
+-        }
+-    }
+-
+     if (err == C2_TIMED_OUT || err == C2_BLOCKING) {
+         ALOGV("%s(): fetchGraphicBlock() timeout, waiting %zuus (%zu retry)", __func__, sDelay,
+               sNumRetries + 1);
+@@ -251,24 +178,14 @@ void VideoFramePool::getVideoFrameTask() {
+     sNumRetries = 0;
+     sDelay = kFetchRetryDelayInit;
+ 
+-    if (err != C2_OK) {
+-        ALOGE("%s(): Failed to fetch block, err=%d", __func__, err);
+-        return;
+-    }
+-
+-    ALOG_ASSERT(block != nullptr);
+-    std::unique_ptr<VideoFrame> frame = VideoFrame::Create(std::move(block));
+     std::optional<FrameWithBlockId> frameWithBlockId;
+-
+-    if (bufferId && frame) {
+-        // Only pass the frame + id pair if both have successfully been obtained.
+-        // Otherwise exit the loop so a nullopt is passed to the client.
+-        frameWithBlockId = std::make_pair(std::move(frame), *bufferId);
+-        mBuffers.insert(*bufferId);
++    if (err == C2_OK && block && fence.wait(kFenceWaitTimeoutNs) == C2_OK) {
++        auto frame = VideoFrame::Create(std::move(block));
++        if (frame) frameWithBlockId = std::make_pair(std::move(frame),0u);
+     } else {
+-        ALOGE("%s(): Failed to generate VideoFrame or get the buffer id.", __func__);
++        ALOGE("GraphicBlock allocation/fence failed: %d",err);
+     }
+-
++    // No private DMA-BUF IDs, and no permanent silent callback stall on error.
+     mClientTaskRunner->PostTask(
+             FROM_HERE, ::base::BindOnce(&VideoFramePool::onVideoFrameReady, mClientWeakThis,
+                                         std::move(frameWithBlockId)));
+@@ -285,7 +202,8 @@ void VideoFramePool::onVideoFrameReady(std::optional<FrameWithBlockId> frameWith
+     }
+ 
+     ALOG_ASSERT(mOutputCb);
+-    std::move(mOutputCb).Run(std::move(frameWithBlockId));
++    auto cb = std::move(mOutputCb);
++    std::move(cb).Run(std::move(frameWithBlockId));
+ }
+ 
+ }  // namespace android
+diff --git a/components/include/v4l2_codec2/components/BitstreamBuffer.h b/components/include/v4l2_codec2/components/BitstreamBuffer.h
+index 97cb203..a6a1bca 100644
+--- a/components/include/v4l2_codec2/components/BitstreamBuffer.h
++++ b/components/include/v4l2_codec2/components/BitstreamBuffer.h
+@@ -14,14 +14,15 @@ namespace android {
+ // The ConstBitstreamBuffer class can be used to store non-modifiable encoded video data.
+ struct ConstBitstreamBuffer {
+     ConstBitstreamBuffer(const int32_t id, C2ConstLinearBlock dmabuf, const size_t offset,
+-                         const size_t size)
+-          : id(id), dmabuf(std::move(dmabuf)), offset(offset), size(size) {}
++                         const size_t size, bool expectsFrame=true)
++          : id(id), dmabuf(std::move(dmabuf)), offset(offset), size(size), expectsFrame(expectsFrame) {}
+     ~ConstBitstreamBuffer() = default;
+ 
+     const int32_t id;
+     C2ConstLinearBlock dmabuf;
+     const size_t offset;
+     const size_t size;
++    const bool expectsFrame;
+ };
+ 
+ // The BitstreamBuffer class can be used to store modifiable encoded video data.
+diff --git a/components/include/v4l2_codec2/components/DecodeComponent.h b/components/include/v4l2_codec2/components/DecodeComponent.h
+index 27905c7..d64e911 100644
+--- a/components/include/v4l2_codec2/components/DecodeComponent.h
++++ b/components/include/v4l2_codec2/components/DecodeComponent.h
+@@ -67,7 +67,8 @@ protected:
+ 
+     void processCSDWork(const int32_t bitstreamId, const C2Work* work);
+     void processWork(const int32_t bitstreamId, const C2Work* work);
+-    void processWorkBuffer(const int32_t bitstreamId, const C2ConstLinearBlock& linearBlock);
++    void processWorkBuffer(const int32_t bitstreamId, const C2ConstLinearBlock& linearBlock,
++                           bool expectsFrame);
+ 
+     // Get the buffer pool.
+     std::unique_ptr<VideoFramePool> getVideoFramePool(const ui::Size& size,
+@@ -120,6 +121,7 @@ protected:
+     // the drain request, and unset either after reportEOSWork() (EOS is outputted), or
+     // reportAbandonedWorks() (drain is cancelled and works are abandoned).
+     bool mIsDraining = false;
++    bool mEosRequiresFrame = false;
+ 
+     // The mutex lock to synchronize start/stop/reset/release calls.
+     std::mutex mStartStopLock;
+diff --git a/components/include/v4l2_codec2/components/VideoFrame.h b/components/include/v4l2_codec2/components/VideoFrame.h
+index b5d7b99..d9fc9f2 100644
+--- a/components/include/v4l2_codec2/components/VideoFrame.h
++++ b/components/include/v4l2_codec2/components/VideoFrame.h
+@@ -11,6 +11,7 @@
+ #include <C2Buffer.h>
+ 
+ #include <ui/Rect.h>
++#include <stdint.h>
+ 
+ namespace android {
+ 
+@@ -24,6 +25,11 @@ public:
+     // Return the file descriptors of the corresponding buffer.
+     const std::vector<int>& getFDs() const;
+ 
++    // Copies only verified linear hardware CAPTURE pixels into a mapped C2 block.
++    bool copyVenusMmap(const void* map, size_t mapped, size_t used, size_t offset,
++                       uint32_t codedW, uint32_t codedH, uint32_t stride,
++                       uint32_t visibleW, uint32_t visibleH) const;
++
+     // Getter and setter of the visible rectangle.
+     void setVisibleRect(const Rect& visibleRect);
+     const Rect& getVisibleRect() const;
+diff --git a/components/include/v4l2_codec2/components/VideoFramePool.h b/components/include/v4l2_codec2/components/VideoFramePool.h
+index 6bebc37..932e1d8 100644
+--- a/components/include/v4l2_codec2/components/VideoFramePool.h
++++ b/components/include/v4l2_codec2/components/VideoFramePool.h
+@@ -60,20 +60,8 @@ private:
+     void getVideoFrameTask();
+     void onVideoFrameReady(std::optional<FrameWithBlockId> frameWithBlockId);
+ 
+-    // Returns true if a buffer shall not be handed to client.
+-    bool shouldDropBuffer(uint32_t bufferId);
+-
+-    static std::optional<uint32_t> getBufferIdFromGraphicBlock(C2BlockPool& blockPool,
+-                                                               const C2Block2D& block);
+-
+     std::shared_ptr<C2BlockPool> mBlockPool;
+ 
+-    // Holds the number of maximum amount of buffers that VideoFramePool
+-    // should provide to client.
+-    size_t mMaxBufferCount;
+-    // Contains known buffer ids that are valid for the pool.
+-    std::set<uint32_t> mBuffers;
+-
+     const ui::Size mSize;
+     const HalPixelFormat mPixelFormat;
+     const C2MemoryUsage mMemoryUsage;
+diff --git a/service/Android.bp b/service/Android.bp
+index 7a0bc41..29d743e 100644
+--- a/service/Android.bp
++++ b/service/Android.bp
+@@ -12,7 +12,7 @@ cc_defaults {
+ 
+     defaults: [
+         "hidl_defaults",
+-        "libcodec2-hidl-defaults",
++        "libcodec2-hidl-defaults@1.0",
+     ],
+     vendor: true,
+     relative_install_path: "hw",
+@@ -24,6 +24,7 @@ cc_defaults {
+     shared_libs: [
+         "libv4l2_codec2_v4l2",
+         "libv4l2_codec2_components",
++        "libv4l2_codec2_common",
+         "libavservices_minijail",
+         "libchrome",
+         "libcutils",
+@@ -32,11 +33,11 @@ cc_defaults {
+         "libutils",
+     ],
+ 
+-    required: ["android.hardware.media.c2-default-seccomp_policy"],
++    required: ["flame-venus-c2-arm64-policy"],
+ }
+ 
+ cc_binary {
+-    name: "android.hardware.media.c2@1.2-service-v4l2",
++    name: "android.hardware.media.c2@1.0-service-flame-venus",
+ 
+     defaults: [
+         "libv4l2_codec2_service",
+@@ -50,16 +51,16 @@ cc_binary {
+         "-DV4L2_CODEC2_SERVICE_V4L2_STORE",
+     ],
+ 
+-    compile_multilib: "both",
+-    multilib: {
+-        lib32: {
+-            suffix: "-32",
+-            init_rc: ["android.hardware.media.c2@1.2-service-v4l2-32.rc"],
+-        },
+-        lib64: {
+-            suffix: "-64",
+-            init_rc: ["android.hardware.media.c2@1.2-service-v4l2-64.rc"],
+-        },
+-    },
+-    vintf_fragments: ["android.hardware.media.c2@1.2-service-v4l2.xml"],
++    // Build only; installation of init/VINTF/XML requires accepted hardware evidence.
++    compile_multilib: "64",
++}
++
++// Unique private policy copied verbatim from PixelOS seventeen AOSP arm64 C2
++// policy; no extra syscalls granted. Not an installed init/VINTF declaration.
++prebuilt_etc {
++    name: "flame-venus-c2-arm64-policy",
++    vendor: true,
++    sub_dir: "seccomp_policy",
++    filename: "flame-venus-c2-arm64.policy",
++    src: "flame-venus-c2-arm64.policy",
+ }
+diff --git a/service/flame-venus-c2-arm64.policy b/service/flame-venus-c2-arm64.policy
+new file mode 100644
+index 0000000..5d0284f
+--- /dev/null
++++ b/service/flame-venus-c2-arm64.policy
+@@ -0,0 +1,81 @@
++# Copyright (C) 2021 The Android Open Source Project
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#      http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++futex: 1
++# ioctl calls are filtered via the selinux policy.
++ioctl: 1
++sched_yield: 1
++close: 1
++dup: 1
++ppoll: 1
++mprotect: arg2 in ~PROT_EXEC || arg2 in ~PROT_WRITE
++mmap: arg2 in ~PROT_EXEC || arg2 in ~PROT_WRITE
++getuid: 1
++getrlimit: 1
++fstat: 1
++newfstatat: 1
++fstatfs: 1
++memfd_create: 1
++ftruncate: 1
++
++# mremap: Ensure |flags| are (MREMAP_MAYMOVE | MREMAP_FIXED) TODO: Once minijail
++# parser support for '<' is in this needs to be modified to also prevent
++# |old_address| and |new_address| from touching the exception vector page, which
++# on ARM is statically loaded at 0xffff 0000. See
++# http://infocenter.arm.com/help/index.jsp?topic=/com.arm.doc.ddi0211h/Babfeega.html
++# for more details.
++mremap: arg3 == 3 || arg3 == MREMAP_MAYMOVE
++munmap: 1
++prctl: 1
++writev: 1
++sigaltstack: 1
++clone: 1
++exit: 1
++lseek: 1
++rt_sigprocmask: 1
++openat: 1
++write: 1
++nanosleep: 1
++setpriority: 1
++set_tid_address: 1
++getdents64: 1
++readlinkat: 1
++read: 1
++pread64: 1
++gettimeofday: 1
++faccessat: 1
++exit_group: 1
++restart_syscall: 1
++rt_sigreturn: 1
++getrandom: 1
++madvise: 1
++
++# crash dump policy additions
++clock_gettime: 1
++getpid: 1
++gettid: 1
++pipe2: 1
++recvmsg: 1
++process_vm_readv: 1
++tgkill: 1
++rt_sigaction: 1
++rt_tgsigqueueinfo: 1
++#mprotect: arg2 in 0x1|0x2
++munmap: 1
++#mmap: arg2 in 0x1|0x2
++geteuid: 1
++getgid: 1
++getegid: 1
++getgroups: 1
++
+diff --git a/service/service.cpp b/service/service.cpp
+index 03865ef..6378ff2 100644
+--- a/service/service.cpp
++++ b/service/service.cpp
+@@ -11,30 +11,41 @@
+ 
+ #include <C2Component.h>
+ #include <base/logging.h>
+-#include <codec2/hidl/1.2/ComponentStore.h>
++#include <codec2/hidl/1.0/ComponentStore.h>
+ #include <hidl/HidlTransportSupport.h>
+ #include <log/log.h>
+ #include <minijail.h>
++#include <sys/utsname.h>
++#include <unistd.h>
++#include <cstring>
++#include <v4l2_codec2/common/FlameVenusVerified.h>
+ 
+ #ifdef V4L2_CODEC2_SERVICE_V4L2_STORE
+ #include <v4l2_codec2/v4l2/V4L2ComponentStore.h>
+ #endif
+ 
+ // This is the absolute on-device path of the prebuild_etc module
+-// "android.hardware.media.c2-default-seccomp_policy" in Android.bp.
++// "flame-venus-c2-arm64.policy" in Android.bp.
+ static constexpr char kBaseSeccompPolicyPath[] =
+         "/vendor/etc/seccomp_policy/"
+-        "android.hardware.media.c2-default-seccomp_policy";
++        "flame-venus-c2-arm64.policy";
+ 
+ // Additional seccomp permissions can be added in this file.
+ // This file does not exist by default.
+ static constexpr char kExtSeccompPolicyPath[] =
+         "/vendor/etc/seccomp_policy/"
+-        "android.hardware.media.c2-extended-seccomp_policy";
++        "flame-venus-c2-arm64-ext.policy";
+ 
+ int main(int /* argc */, char** /* argv */) {
+     ALOGD("Service starting...");
++    struct utsname running{};
++    if (!android::flame_venus::kVerified || uname(&running) != 0 ||
++        strcmp(running.release, android::flame_venus::kKernelRelease) != 0) {
++        ALOGE("No accepted matching kernel first-frame evidence; service disabled");
++        return 1;
++    }
+ 
++    if (access(kBaseSeccompPolicyPath,R_OK) != 0) { ALOGE("Missing candidate seccomp policy"); return 1; }
+     signal(SIGPIPE, SIG_IGN);
+     android::SetUpMinijail(kBaseSeccompPolicyPath, kExtSeccompPolicyPath);
+ 
+@@ -49,18 +60,24 @@ int main(int /* argc */, char** /* argv */) {
+ 
+     // Create IComponentStore service.
+     {
+-        using namespace ::android::hardware::media::c2::V1_2;
++        using namespace ::android::hardware::media::c2::V1_0;
+         android::sp<IComponentStore> store = nullptr;
+ 
+ #ifdef V4L2_CODEC2_SERVICE_V4L2_STORE
+         ALOGD("Instantiating Codec2's V4L2 IComponentStore service...");
+-        store = new utils::ComponentStore(android::V4L2ComponentStore::Create());
++        auto componentStore = android::V4L2ComponentStore::Create();
++        if (!componentStore) return 1;
++        auto wrapper = android::sp<utils::ComponentStore>::make(componentStore);
++        if (!wrapper || wrapper->status()!=C2_OK) return 1;
++        store = wrapper;
+ #endif
+ 
+         if (store == nullptr) {
+             ALOGE("Cannot create Codec2's IComponentStore service.");
+-        } else if (store->registerAsService("default") != android::OK) {
++            return 1;
++        } else if (store->registerAsService("flame_venus") != android::OK) {
+             ALOGE("Cannot register Codec2's IComponentStore service.");
++            return 1;
+         } else {
+             ALOGI("Codec2's IComponentStore service created.");
+         }
+diff --git a/v4l2/Android.bp b/v4l2/Android.bp
+index fe8043b..e778531 100644
+--- a/v4l2/Android.bp
++++ b/v4l2/Android.bp
+@@ -12,7 +12,7 @@ cc_library {
+     vendor: true,
+ 
+     defaults: [
+-        "libcodec2-hidl-defaults",
++        "libcodec2-hidl-defaults@1.0",
+     ],
+ 
+     srcs: [
+@@ -23,8 +23,6 @@ cc_library {
+         "V4L2DecodeComponent.cpp",
+         "V4L2Device.cpp",
+         "V4L2DevicePoller.cpp",
+-        "V4L2Encoder.cpp",
+-        "V4L2EncodeComponent.cpp",
+     ],
+     export_include_dirs: [
+         "include",
+@@ -32,12 +30,11 @@ cc_library {
+ 
+     header_libs: [
+         "libcodec2_internal",
++        "libcodec2_soft_common_headers",
+     ],
+     shared_libs: [
+         "android.hardware.graphics.common@1.0",
+-        "libc2plugin_store",
+         "libchrome",
+-        "libcodec2_soft_common",
+         "libcutils",
+         "liblog",
+         "libsfplugin_ccodec_utils",
+diff --git a/v4l2/V4L2ComponentCommon.cpp b/v4l2/V4L2ComponentCommon.cpp
+index 9520341..9aaa6a3 100644
+--- a/v4l2/V4L2ComponentCommon.cpp
++++ b/v4l2/V4L2ComponentCommon.cpp
+@@ -16,11 +16,11 @@ const std::string V4L2ComponentName::kH264Encoder = "c2.v4l2.avc.encoder";
+ const std::string V4L2ComponentName::kVP8Encoder = "c2.v4l2.vp8.encoder";
+ const std::string V4L2ComponentName::kVP9Encoder = "c2.v4l2.vp9.encoder";
+ 
+-const std::string V4L2ComponentName::kH264Decoder = "c2.v4l2.avc.decoder";
++const std::string V4L2ComponentName::kH264Decoder = "c2.flame.venus.avc.decoder";
+ const std::string V4L2ComponentName::kVP8Decoder = "c2.v4l2.vp8.decoder";
+ const std::string V4L2ComponentName::kVP9Decoder = "c2.v4l2.vp9.decoder";
+ const std::string V4L2ComponentName::kHEVCDecoder = "c2.v4l2.hevc.decoder";
+-const std::string V4L2ComponentName::kH264SecureDecoder = "c2.v4l2.avc.decoder.secure";
++const std::string V4L2ComponentName::kH264SecureDecoder = "c2.flame.venus.avc.decoder.secure";
+ const std::string V4L2ComponentName::kVP8SecureDecoder = "c2.v4l2.vp8.decoder.secure";
+ const std::string V4L2ComponentName::kVP9SecureDecoder = "c2.v4l2.vp9.decoder.secure";
+ const std::string V4L2ComponentName::kHEVCSecureDecoder = "c2.v4l2.hevc.decoder.secure";
+diff --git a/v4l2/V4L2ComponentFactory.cpp b/v4l2/V4L2ComponentFactory.cpp
+index 4493a22..a35f905 100644
+--- a/v4l2/V4L2ComponentFactory.cpp
++++ b/v4l2/V4L2ComponentFactory.cpp
+@@ -8,15 +8,14 @@
+ #include <v4l2_codec2/v4l2/V4L2ComponentFactory.h>
+ 
+ #include <codec2/hidl/1.0/InputBufferManager.h>
++#include <SimpleC2Interface.h>
+ #include <log/log.h>
+ 
+ #include <v4l2_codec2/common/Common.h>
+ #include <v4l2_codec2/components/DecodeInterface.h>
+-#include <v4l2_codec2/components/EncodeInterface.h>
+ #include <v4l2_codec2/v4l2/V4L2ComponentCommon.h>
+ #include <v4l2_codec2/v4l2/V4L2DecodeComponent.h>
+ #include <v4l2_codec2/v4l2/V4L2Device.h>
+-#include <v4l2_codec2/v4l2/V4L2EncodeComponent.h>
+ 
+ namespace android {
+ 
+@@ -25,7 +24,7 @@ std::unique_ptr<V4L2ComponentFactory> V4L2ComponentFactory::create(
+         const std::string& componentName, std::shared_ptr<C2ReflectorHelper> reflector) {
+     ALOGV("%s(%s)", __func__, componentName.c_str());
+ 
+-    if (!android::V4L2ComponentName::isValid(componentName.c_str())) {
++    if (componentName != android::V4L2ComponentName::kH264Decoder) {
+         ALOGE("Invalid component name: %s", componentName.c_str());
+         return nullptr;
+     }
+@@ -34,13 +33,12 @@ std::unique_ptr<V4L2ComponentFactory> V4L2ComponentFactory::create(
+         return nullptr;
+     }
+ 
+-    bool isEncoder = android::V4L2ComponentName::isEncoder(componentName.c_str());
+-    return std::make_unique<V4L2ComponentFactory>(componentName, isEncoder, std::move(reflector));
++    return std::make_unique<V4L2ComponentFactory>(componentName, std::move(reflector));
+ }
+ 
+-V4L2ComponentFactory::V4L2ComponentFactory(const std::string& componentName, bool isEncoder,
++V4L2ComponentFactory::V4L2ComponentFactory(const std::string& componentName,
+                                            std::shared_ptr<C2ReflectorHelper> reflector)
+-      : mComponentName(componentName), mIsEncoder(isEncoder), mReflector(std::move(reflector)) {
++      : mComponentName(componentName), mReflector(std::move(reflector)) {
+     using namespace ::android::hardware::media::c2::V1_0;
+     // To minimize IPC, we generally want the codec2 framework to release and
+     // recycle input buffers when the corresponding work item is done. However,
+@@ -62,102 +60,35 @@ V4L2ComponentFactory::V4L2ComponentFactory(const std::string& componentName, boo
+ c2_status_t V4L2ComponentFactory::createComponent(c2_node_id_t id,
+                                                   std::shared_ptr<C2Component>* const component,
+                                                   ComponentDeleter deleter) {
+-    ALOGV("%s(%d), componentName: %s, isEncoder: %d", __func__, id, mComponentName.c_str(),
+-          mIsEncoder);
+-
+-    if (mReflector == nullptr) {
+-        ALOGE("mReflector doesn't exist.");
+-        return C2_CORRUPTED;
+-    }
+-
+-    if (mIsEncoder) {
+-        std::shared_ptr<EncodeInterface> intfImpl;
+-        c2_status_t status = createEncodeInterface(&intfImpl);
+-        if (status != C2_OK) {
+-            return status;
+-        }
+-
+-        *component = V4L2EncodeComponent::create(mComponentName, id, std::move(intfImpl), deleter);
+-    } else {
+-        std::shared_ptr<DecodeInterface> intfImpl;
+-        c2_status_t status = createDecodeInterface(&intfImpl);
+-        if (status != C2_OK) {
+-            return status;
+-        }
+-
+-        *component = V4L2DecodeComponent::create(mComponentName, id, std::move(intfImpl), deleter);
+-    }
++    if (mReflector == nullptr) return C2_CORRUPTED;
++    std::shared_ptr<DecodeInterface> intfImpl;
++    c2_status_t status = createDecodeInterface(&intfImpl);
++    if (status != C2_OK) return status;
++    *component = V4L2DecodeComponent::create(mComponentName, id, std::move(intfImpl), deleter);
+     return *component ? C2_OK : C2_NO_MEMORY;
+ }
+ 
+ c2_status_t V4L2ComponentFactory::createInterface(
+         c2_node_id_t id, std::shared_ptr<C2ComponentInterface>* const interface,
+         InterfaceDeleter deleter) {
+-    ALOGV("%s(), componentName: %s", __func__, mComponentName.c_str());
+-
+-    if (mReflector == nullptr) {
+-        ALOGE("mReflector doesn't exist.");
+-        return C2_CORRUPTED;
+-    }
+-
+-    if (mIsEncoder) {
+-        std::shared_ptr<EncodeInterface> intfImpl;
+-        c2_status_t status = createEncodeInterface(&intfImpl);
+-        if (status != C2_OK) {
+-            return status;
+-        }
+-
+-        *interface = std::shared_ptr<C2ComponentInterface>(
+-                new SimpleInterface<EncodeInterface>(mComponentName.c_str(), id,
+-                                                     std::move(intfImpl)),
+-                deleter);
+-        return C2_OK;
+-    } else {
+-        std::shared_ptr<DecodeInterface> intfImpl;
+-        c2_status_t status = createDecodeInterface(&intfImpl);
+-        if (status != C2_OK) {
+-            return status;
+-        }
+-
+-        *interface = std::shared_ptr<C2ComponentInterface>(
+-                new SimpleInterface<DecodeInterface>(mComponentName.c_str(), id,
+-                                                     std::move(intfImpl)),
+-                deleter);
+-        return C2_OK;
+-    }
+-}
+-
+-c2_status_t V4L2ComponentFactory::createEncodeInterface(
+-        std::shared_ptr<EncodeInterface>* intfImpl) {
+-    if (!mCapabilites) {
+-        auto codec = V4L2ComponentName::getCodec(mComponentName);
+-        if (!codec) {
+-            return C2_CORRUPTED;
+-        }
+-        mCapabilites = std::make_unique<SupportedCapabilities>(
+-                V4L2Device::queryEncodingCapabilities(*codec));
+-    }
+-
+-    *intfImpl = std::make_shared<EncodeInterface>(mComponentName, mReflector, *mCapabilites);
+-    if (*intfImpl == nullptr) {
+-        return C2_NO_MEMORY;
+-    }
+-
+-    return (*intfImpl)->status();
++    if (!mReflector) return C2_CORRUPTED;
++    std::shared_ptr<DecodeInterface> intfImpl;
++    c2_status_t status = createDecodeInterface(&intfImpl);
++    if (status != C2_OK) return status;
++    *interface = std::shared_ptr<C2ComponentInterface>(
++            new SimpleInterface<DecodeInterface>(mComponentName.c_str(),id,std::move(intfImpl)), deleter);
++    return C2_OK;
+ }
+ 
+ c2_status_t V4L2ComponentFactory::createDecodeInterface(
+         std::shared_ptr<DecodeInterface>* intfImpl) {
+-    if (!mCapabilites) {
+-        auto codec = V4L2ComponentName::getCodec(mComponentName);
+-        if (!codec) {
+-            return C2_CORRUPTED;
+-        }
+-        mCapabilites = std::make_unique<SupportedCapabilities>(
+-                V4L2Device::queryDecodingCapabilities(*codec));
++    // Re-query instead of retaining stale capabilities across device replacement.
++    const auto caps = V4L2Device::queryDecodingCapabilities(VideoCodec::H264);
++    if (caps.supportedProfiles.empty() || caps.supportedLevels.empty()) {
++        return C2_NOT_FOUND;
+     }
+ 
+-    *intfImpl = std::make_shared<DecodeInterface>(mComponentName, mReflector, *mCapabilites);
++    *intfImpl = std::make_shared<DecodeInterface>(mComponentName, mReflector, caps);
+     if (*intfImpl == nullptr) {
+         return C2_NO_MEMORY;
+     }
+diff --git a/v4l2/V4L2ComponentStore.cpp b/v4l2/V4L2ComponentStore.cpp
+index 927a4c0..e914b81 100644
+--- a/v4l2/V4L2ComponentStore.cpp
++++ b/v4l2/V4L2ComponentStore.cpp
+@@ -15,11 +15,11 @@
+ #include <C2.h>
+ #include <C2Config.h>
+ #include <log/log.h>
+-#include <media/stagefright/foundation/MediaDefs.h>
+ 
+ #include <v4l2_codec2/components/ComponentStore.h>
+ #include <v4l2_codec2/v4l2/V4L2ComponentCommon.h>
+ #include <v4l2_codec2/v4l2/V4L2ComponentFactory.h>
++#include <v4l2_codec2/v4l2/V4L2Device.h>
+ 
+ namespace android {
+ 
+@@ -36,26 +36,14 @@ std::shared_ptr<C2ComponentStore> V4L2ComponentStore::Create() {
+ 
+     auto builder = ComponentStore::Builder("android.componentStore.v4l2");
+ 
+-    builder.encoder(V4L2ComponentName::kH264Encoder, VideoCodec::H264,
+-                    &V4L2ComponentFactory::create);
+-    builder.encoder(V4L2ComponentName::kVP8Encoder, VideoCodec::VP8, &V4L2ComponentFactory::create);
+-    builder.encoder(V4L2ComponentName::kVP9Encoder, VideoCodec::VP9, &V4L2ComponentFactory::create);
+-
++    // No trait until both a verified stream and current real capabilities exist.
++    const auto caps = V4L2Device::queryDecodingCapabilities(VideoCodec::H264);
++    if (caps.supportedProfiles.empty() || caps.supportedLevels.empty()) {
++        ALOGE("Flame Venus H264 is not verified/available; refusing hardware registration");
++        return nullptr;
++    }
+     builder.decoder(V4L2ComponentName::kH264Decoder, VideoCodec::H264,
+                     &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kVP8Decoder, VideoCodec::VP8, &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kVP9Decoder, VideoCodec::VP9, &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kHEVCDecoder, VideoCodec::HEVC,
+-                    &V4L2ComponentFactory::create);
+-
+-    builder.decoder(V4L2ComponentName::kH264SecureDecoder, VideoCodec::H264,
+-                    &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kVP8SecureDecoder, VideoCodec::VP8,
+-                    &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kVP9SecureDecoder, VideoCodec::VP9,
+-                    &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kHEVCSecureDecoder, VideoCodec::HEVC,
+-                    &V4L2ComponentFactory::create);
+ 
+     store = std::shared_ptr<C2ComponentStore>(std::move(builder).build());
+     platformStore = store;
+diff --git a/v4l2/V4L2DecodeComponent.cpp b/v4l2/V4L2DecodeComponent.cpp
+index 284b094..217925c 100644
+--- a/v4l2/V4L2DecodeComponent.cpp
++++ b/v4l2/V4L2DecodeComponent.cpp
+@@ -51,7 +51,7 @@ std::shared_ptr<C2Component> V4L2DecodeComponent::create(
+         const std::string& name, c2_node_id_t id, std::shared_ptr<DecodeInterface> intfImpl,
+         C2ComponentFactory::ComponentDeleter deleter) {
+     static const int32_t kMaxConcurrentInstances =
+-            property_get_int32("ro.vendor.v4l2_codec2.decode_concurrent_instances", -1);
++            1;
+     static std::mutex mutex;
+ 
+     std::lock_guard<std::mutex> lock(mutex);
+diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
+index 182c196..cc43750 100644
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -1,1048 +1,355 @@
+ // Copyright 2020 The Chromium Authors. All rights reserved.
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-//#define LOG_NDEBUG 0
+-#define ATRACE_TAG ATRACE_TAG_VIDEO
+-#define LOG_TAG "V4L2Decoder"
+-
++// Use of this source code is governed by the BSD-style license found in NOTICE.
++// Flame SM8150: nonsecure H.264 stateful M2M MMAP copy-out research path.
++#define LOG_TAG "FlameV4L2Decoder"
+ #include <v4l2_codec2/v4l2/V4L2Decoder.h>
+-
+-#include <stdint.h>
+-
+ #include <algorithm>
+-#include <vector>
+-
++#include <cerrno>
++#include <limits>
+ #include <base/bind.h>
+-#include <base/files/scoped_file.h>
+ #include <base/memory/ptr_util.h>
++#include <base/time/time.h>
+ #include <log/log.h>
+-#include <utils/Trace.h>
+-
+-#include <v4l2_codec2/common/Common.h>
+-#include <v4l2_codec2/common/Fourcc.h>
+-#include <v4l2_codec2/common/H264NalParser.h>
+-#include <v4l2_codec2/common/HEVCNalParser.h>
+-#include <v4l2_codec2/plugin_store/DmabufHelpers.h>
++#include <v4l2_codec2/common/FlameMmapContract.h>
++#include <v4l2_codec2/common/FlameVenusPolicy.h>
++#include <v4l2_codec2/common/FlameVenusVerified.h>
+ 
+ namespace android {
+ namespace {
+-
+-// Extra buffers for transmitting in the whole video pipeline.
+-constexpr size_t kNumExtraOutputBuffers = 4;
+-
+-bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec) {
+-    C2ReadView view = input.map().get();
+-    const uint8_t* pos = view.data();
+-    // frame type takes the (2) position in first byte of VP9  uncompressed header
+-    const uint8_t kVP9FrameTypeMask = 0x4;
+-    // frame type takes the (0) position in first byte of VP8 uncompressed header
+-    const uint8_t kVP8FrameTypeMask = 0x1;
+-
+-    switch (*codec) {
+-    case VideoCodec::H264: {
+-        H264NalParser parser(view.data(), view.capacity());
+-        return parser.locateIDR();
+-    }
+-    case VideoCodec::HEVC: {
+-        HEVCNalParser parser(view.data(), view.capacity());
+-        return parser.locateIDR();
+-    }
+-    // For VP8 and VP9 it is assumed that the input buffer contains a single
+-    // frame that is not fragmented.
+-    case VideoCodec::VP9:
+-        // 0 - key frame; 1 - interframe
+-        return ((pos[0] & kVP9FrameTypeMask) == 0);
+-    case VideoCodec::VP8:
+-        // 0 - key frame; 1 - interframe;
+-        return ((pos[0] & kVP8FrameTypeMask) == 0);
+-    }
+-
+-    return false;
++constexpr size_t kMaxMap = 64u * 1024u * 1024u;
++constexpr size_t kMaxPendingRequests = 64;
++constexpr auto kNoProgress = std::chrono::seconds(8);
++bool sameSize(const v4l2_pix_format_mplane& p, uint32_t fourcc) {
++    return p.pixelformat == fourcc && p.num_planes == 1 &&
++           p.width == flame_venus::kWidth && p.height == flame_venus::kHeight;
++}
+ }
+-
+-}  // namespace
+-
+-// static
+ std::unique_ptr<VideoDecoder> V4L2Decoder::Create(
+-        uint32_t debugStreamId, const VideoCodec& codec, const size_t inputBufferSize,
+-        const size_t minNumOutputBuffers, GetPoolCB getPoolCb, OutputCB outputCb, ErrorCB errorCb,
++        uint32_t debugStreamId, const VideoCodec& codec, size_t inputBufferSize,
++        size_t minNumOutputBuffers, GetPoolCB getPoolCb, OutputCB outputCb, ErrorCB errorCb,
+         scoped_refptr<::base::SequencedTaskRunner> taskRunner, bool isSecure) {
+-    std::unique_ptr<V4L2Decoder> decoder =
+-            ::base::WrapUnique<V4L2Decoder>(new V4L2Decoder(debugStreamId, taskRunner));
++    auto decoder = ::base::WrapUnique(new V4L2Decoder(debugStreamId, taskRunner));
+     if (!decoder->start(codec, inputBufferSize, minNumOutputBuffers, std::move(getPoolCb),
+-                        std::move(outputCb), std::move(errorCb), isSecure)) {
+-        return nullptr;
+-    }
++                        std::move(outputCb), std::move(errorCb), isSecure)) return nullptr;
+     return decoder;
+ }
+-
+-V4L2Decoder::V4L2Decoder(uint32_t debugStreamId,
+-                         scoped_refptr<::base::SequencedTaskRunner> taskRunner)
+-      : mDebugStreamId(debugStreamId), mTaskRunner(std::move(taskRunner)) {
+-    ALOGV("%s()", __func__);
+-
++V4L2Decoder::V4L2Decoder(uint32_t id, scoped_refptr<::base::SequencedTaskRunner> runner)
++    : mDebugStreamId(id), mTaskRunner(std::move(runner)) {
+     mWeakThis = mWeakThisFactory.GetWeakPtr();
+ }
+-
+-V4L2Decoder::~V4L2Decoder() {
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    mWeakThisFactory.InvalidateWeakPtrs();
+-
+-    // Streamoff input and output queue.
+-    if (mOutputQueue) {
+-        mOutputQueue->streamoff();
+-        mOutputQueue->deallocateBuffers();
+-        mOutputQueue = nullptr;
+-    }
+-    if (mInputQueue) {
+-        mInputQueue->streamoff();
+-        mInputQueue->deallocateBuffers();
+-        mInputQueue = nullptr;
+-    }
+-    if (mDevice) {
+-        mDevice->stopPolling();
+-        mDevice = nullptr;
+-    }
+-    if (mInitialEosBuffer) {
+-        mInitialEosBuffer = nullptr;
+-    }
+-}
+-
+-bool V4L2Decoder::start(const VideoCodec& codec, const size_t inputBufferSize,
+-                        const size_t minNumOutputBuffers, GetPoolCB getPoolCb, OutputCB outputCb,
+-                        ErrorCB errorCb, bool isSecure) {
+-    ATRACE_CALL();
+-    ALOGV("%s(codec=%s, inputBufferSize=%zu, minNumOutputBuffers=%zu)", __func__,
+-          VideoCodecToString(codec), inputBufferSize, minNumOutputBuffers);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
++V4L2Decoder::~V4L2Decoder() { closeSession(); }
++
++bool V4L2Decoder::start(const VideoCodec& codec, size_t inputBufferSize,
++                        size_t minNumOutputBuffers, GetPoolCB getPoolCb,
++                        OutputCB outputCb, ErrorCB errorCb, bool isSecure) {
++    if (!flame_venus::kVerified || codec != VideoCodec::H264 || isSecure ||
++        !flame_venus::kWidth || !flame_venus::kHeight || !inputBufferSize ||
++        inputBufferSize > kMaxMap || minNumOutputBuffers > kMaxBuffers) return false;
++    mInputBufferSize = inputBufferSize;
+     mMinNumOutputBuffers = minNumOutputBuffers;
+     mGetPoolCb = std::move(getPoolCb);
+     mOutputCb = std::move(outputCb);
+     mErrorCb = std::move(errorCb);
+-    mCodec = codec;
+-    mIsSecure = isSecure;
+-
+-    if (mState == State::Error) {
+-        ALOGE("Ignore due to error state.");
+-        return false;
+-    }
++    return openSession();
++}
+ 
++bool V4L2Decoder::openSession() {
+     mDevice = V4L2Device::create(mDebugStreamId);
+-
+-    const uint32_t inputPixelFormat = V4L2Device::videoCodecToPixFmt(codec);
+-    if (!mDevice->open(V4L2Device::Type::kDecoder, inputPixelFormat)) {
+-        ALOGE("Failed to open device for %s", VideoCodecToString(codec));
+-        return false;
++    if (!mDevice || !mDevice->open(V4L2Device::Type::kDecoder, V4L2_PIX_FMT_H264) ||
++        !mDevice->hasCapabilities(V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING) ||
++        !sendV4L2DecoderCmd(false, true)) return false;
++    for (uint32_t type : {V4L2_EVENT_SOURCE_CHANGE, V4L2_EVENT_EOS}) {
++        v4l2_event_subscription sub{};
++        sub.type = type;
++        if (mDevice->ioctl(VIDIOC_SUBSCRIBE_EVENT, &sub)) return false;
+     }
+-
+-    if (!mDevice->hasCapabilities(V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING)) {
+-        ALOGE("Device does not have VIDEO_M2M_MPLANE and STREAMING capabilities.");
+-        return false;
+-    }
+-
+-    if (!tryV4L2DecoderCmd(false)) {
+-        ALOGE("Device does not support flushing (V4L2_DEC_CMD_STOP)");
+-        return false;
+-    }
+-
+-    // Subscribe to the resolution change event.
+-    struct v4l2_event_subscription sub;
+-    memset(&sub, 0, sizeof(sub));
+-    sub.type = V4L2_EVENT_SOURCE_CHANGE;
+-    if (mDevice->ioctl(VIDIOC_SUBSCRIBE_EVENT, &sub) != 0) {
+-        ALOGE("ioctl() failed: VIDIOC_SUBSCRIBE_EVENT: V4L2_EVENT_SOURCE_CHANGE");
+-        return false;
+-    }
+-
+-    // Create Input/Output V4L2Queue, and setup input queue.
+     mInputQueue = mDevice->getQueue(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+     mOutputQueue = mDevice->getQueue(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+-    if (!mInputQueue || !mOutputQueue) {
+-        ALOGE("Failed to create V4L2 queue.");
+-        return false;
+-    }
+-    if (!setupInputFormat(inputPixelFormat, inputBufferSize)) {
+-        ALOGE("Failed to setup input format.");
+-        return false;
+-    }
+-    if (!setupInitialOutput()) {
+-        ALOGE("Unable to setup initial output");
+-        return false;
+-    }
+-
+-    if (!mDevice->startPolling(mTaskRunner,
+-                               ::base::BindRepeating(&V4L2Decoder::serviceDeviceTask, mWeakThis),
+-                               ::base::BindRepeating(&V4L2Decoder::onError, mWeakThis))) {
+-        ALOGE("Failed to start polling V4L2 device.");
+-        return false;
+-    }
+-
+-    setState(State::Idle);
++    if (!mInputQueue || !mOutputQueue) return false;
++    const ui::Size size(flame_venus::kWidth, flame_venus::kHeight);
++    auto coded = mInputQueue->setFormat(V4L2_PIX_FMT_H264, size, mInputBufferSize, 0);
++    auto raw = mOutputQueue->setFormat(V4L2_PIX_FMT_NV12, size, 0);
++    if (!coded || !raw || !sameSize(coded->fmt.pix_mp,V4L2_PIX_FMT_H264) ||
++        !sameSize(raw->fmt.pix_mp,V4L2_PIX_FMT_NV12) ||
++        !coded->fmt.pix_mp.plane_fmt[0].sizeimage ||
++        coded->fmt.pix_mp.plane_fmt[0].sizeimage > kMaxMap) return false;
++    const auto count = mInputQueue->allocateBuffers(kNumInputBuffers, V4L2_MEMORY_MMAP);
++    if (!count || count > kMaxBuffers) return false;
++    // Initially stream OUTPUT only after actual compressed AU QBUF; CAPTURE
++    // starts after true SOURCE_CHANGE. No fabricated initial EOS buffer.
++    mState = State::Idle;
++    progress();
+     return true;
+ }
+ 
+-bool V4L2Decoder::setupInputFormat(const uint32_t inputPixelFormat, const size_t inputBufferSize) {
+-    ALOGV("%s(inputPixelFormat=%u, inputBufferSize=%zu)", __func__, inputPixelFormat,
+-          inputBufferSize);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    // Check if the format is supported.
+-    std::vector<uint32_t> formats =
+-            mDevice->enumerateSupportedPixelformats(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+-    if (std::find(formats.begin(), formats.end(), inputPixelFormat) == formats.end()) {
+-        ALOGE("Input codec s not supported by device.");
+-        return false;
+-    }
+-
+-    // Setup the input format.
+-    auto format = mInputQueue->setFormat(inputPixelFormat, ui::Size(), inputBufferSize, 0);
+-    if (!format) {
+-        ALOGE("Failed to call IOCTL to set input format.");
+-        return false;
+-    }
+-    ALOG_ASSERT(format->fmt.pix_mp.pixelformat == inputPixelFormat);
+-
+-    if (mInputQueue->allocateBuffers(kNumInputBuffers, V4L2_MEMORY_DMABUF) == 0) {
+-        ALOGE("Failed to allocate input buffer.");
+-        return false;
+-    }
+-    if (!mInputQueue->streamon()) {
+-        ALOGE("Failed to streamon input queue.");
+-        return false;
+-    }
+-    return true;
++bool V4L2Decoder::closeSession() {
++    mWeakThisFactory.InvalidateWeakPtrs();
++    mTickPending = mFetchPending = false;
++    mVideoFramePool.reset();
++    mPendingCapture.clear();
++    mExpectedFrames.clear();
++    bool ok = true;
++    if (mDevice) {
++        // Try real STREAMOFF for both queues, but even failure must close the
++        // file. Kernel MMAP ownership quarantine, not userspace, owns DMA safety.
++        if (mOutputQueue && (mOutputQueue->isStreaming() || mOutputQueue->queuedBuffersCount()))
++            ok = mOutputQueue->streamoff() && ok;
++        if (mInputQueue && (mInputQueue->isStreaming() || mInputQueue->queuedBuffersCount()))
++            ok = mInputQueue->streamoff() && ok;
++        ok = mDevice->closeMmapDecoderSession() && ok;
++    }
++    mOutputQueue = nullptr;
++    mInputQueue = nullptr;
++    mDevice = nullptr;
++    mSourceSeen = mLastSeen = mEosSeen = false;
++    mWeakThis = mWeakThisFactory.GetWeakPtr();
++    return ok;
+ }
+ 
+-bool V4L2Decoder::setupInitialOutput() {
+-    ATRACE_CALL();
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    if (!setupMinimalOutputFormat()) {
+-        ALOGE("Failed to set minimal resolution for initial output buffers");
+-        return false;
+-    }
+-
+-    if (!startOutputQueue(1, V4L2_MEMORY_DMABUF)) {
+-        ALOGE("Failed to start initialy output queue");
+-        return false;
+-    }
+-
+-    std::optional<V4L2WritableBufferRef> eosBuffer = mOutputQueue->getFreeBuffer();
+-    if (!eosBuffer) {
+-        ALOGE("Failed to acquire initial EOS buffer");
+-        return false;
+-    }
+-
+-    mInitialEosBuffer =
+-            new GraphicBuffer(mCodedSize.getWidth(), mCodedSize.getHeight(),
+-                              static_cast<PixelFormat>(HalPixelFormat::YCBCR_420_888),
+-                              GraphicBuffer::USAGE_HW_VIDEO_ENCODER, "V4L2DecodeComponent");
+-
+-    if (mInitialEosBuffer->initCheck() != NO_ERROR) {
+-        return false;
+-    }
+-
+-    std::vector<int> fds;
+-    for (size_t i = 0; i < mInitialEosBuffer->handle->numFds; i++) {
+-        fds.push_back(mInitialEosBuffer->handle->data[i]);
+-    }
+-
+-    if (!std::move(*eosBuffer).queueDMABuf(fds)) {
+-        ALOGE("Failed to queue initial EOS buffer");
+-        return false;
+-    }
+-
++bool V4L2Decoder::setupCapture() {
++    if (mSourceSeen || !mInputQueue->isStreaming() || mState != State::Decoding) return false;
++    auto format = mOutputQueue->getFormat().first;
++    if (!format) return false;
++    const auto& p = format->fmt.pix_mp;
++    if (!flame_venus::formatMatches(p.width, p.height, p.num_planes, p.pixelformat,
++                                    p.plane_fmt[0].bytesperline, p.plane_fmt[0].sizeimage) ||
++        p.plane_fmt[0].sizeimage > kMaxMap || p.width < flame_venus::kWidth ||
++        p.height < flame_venus::kHeight || p.width > flame_venus::kWidth+128 ||
++        p.height > flame_venus::kHeight+32) return false;
++    v4l2_selection sel{};
++    sel.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++    sel.target = V4L2_SEL_TGT_COMPOSE;
++    if (mDevice->ioctl(VIDIOC_G_SELECTION,&sel) || sel.r.left || sel.r.top ||
++        sel.r.width != flame_venus::kWidth || sel.r.height != flame_venus::kHeight) return false;
++    v4l2_control ctrl{};
++    ctrl.id = V4L2_CID_MIN_BUFFERS_FOR_CAPTURE;
++    if (mDevice->ioctl(VIDIOC_G_CTRL,&ctrl) || ctrl.value < 1 ||
++        ctrl.value > static_cast<int>(kMaxBuffers-4)) return false;
++    const size_t count = mOutputQueue->allocateBuffers(
++        std::max(static_cast<size_t>(ctrl.value)+4,mMinNumOutputBuffers), V4L2_MEMORY_MMAP);
++    if (count < static_cast<size_t>(ctrl.value) || count > kMaxBuffers) return false;
++    mCodedSize = ui::Size(p.width,p.height);
++    mVisibleRect = Rect(sel.r.width,sel.r.height);
++    mOutputStride = p.plane_fmt[0].bytesperline;
++    mOutputSizeImage = p.plane_fmt[0].sizeimage;
++    // Destination uses actual visible extent, independent of kernel stride/padding.
++    mVideoFramePool = mGetPoolCb.Run(ui::Size(sel.r.width,sel.r.height),
++                                    HalPixelFormat::YCBCR_420_888,count);
++    if (!mVideoFramePool) return false;
++    for (size_t i=0;i<count;i++) if (!queueCapture(i)) return false;
++    if (!mOutputQueue->streamon()) return false;
++    mSourceSeen = true;
++    ALOGI("Venus SOURCE_CHANGE %ux%u NV12 stride %u; MMAP slots %zu", p.width,p.height,mOutputStride,count);
++    progress();
+     return true;
+ }
+ 
+-bool V4L2Decoder::setupMinimalOutputFormat() {
+-    ui::Size minResolution, maxResolution;
+-
+-    for (const uint32_t& pixfmt :
+-         mDevice->enumerateSupportedPixelformats(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)) {
+-        if (std::find(kSupportedOutputFourccs.begin(), kSupportedOutputFourccs.end(), pixfmt) ==
+-            kSupportedOutputFourccs.end()) {
+-            ALOGD("Pixel format %s is not supported, skipping...", fourccToString(pixfmt).c_str());
+-            continue;
+-        }
+-
+-        mDevice->getSupportedResolution(pixfmt, &minResolution, &maxResolution);
+-        if (minResolution.isEmpty()) {
+-            minResolution.set(128, 128);
+-        }
+-
+-        if (mOutputQueue->setFormat(pixfmt, minResolution, 0) != std::nullopt) {
+-            return true;
+-        }
+-    }
+-
+-    ALOGE("Failed to find supported pixel format");
+-    return false;
++bool V4L2Decoder::queueCapture(size_t id) {
++    auto b = mOutputQueue->getFreeBuffer(id);
++    if (!b || b->getPlaneSize(0) < mOutputSizeImage || b->getPlaneSize(0) > kMaxMap ||
++        !b->getPlaneMapping(0)) return false;
++    b->setPlaneBytesUsed(0,0);
++    b->setPlaneDataOffset(0,0);
++    return std::move(*b).queueMMap();
+ }
+ 
+-bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memory memory) {
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    const std::optional<struct v4l2_format> format = getFormatInfo();
+-    std::optional<size_t> numOutputBuffers = getNumOutputBuffers();
+-    if (!format || !numOutputBuffers) {
+-        return false;
+-    }
+-    *numOutputBuffers = std::max(*numOutputBuffers, minOutputBuffersCount);
+-
+-    const ui::Size codedSize(format->fmt.pix_mp.width, format->fmt.pix_mp.height);
+-    if (!setupOutputFormat(codedSize)) {
+-        return false;
++void V4L2Decoder::decode(std::unique_ptr<ConstBitstreamBuffer> b, DecodeCB cb) {
++    if (mState == State::Error || mState == State::Draining || !b ||
++        mDecodeRequests.size() >= kMaxPendingRequests) {
++        std::move(cb).Run(DecodeStatus::kError);
++        onError(); return;
+     }
+-
+-    const std::optional<struct v4l2_format> adjustedFormat = getFormatInfo();
+-    if (!adjustedFormat) {
+-        return false;
+-    }
+-    mCodedSize.set(adjustedFormat->fmt.pix_mp.width, adjustedFormat->fmt.pix_mp.height);
+-    mVisibleRect = getVisibleRect(mCodedSize);
+-
+-    ALOGI("Need %zu output buffers. coded size: %s, visible rect: %s", *numOutputBuffers,
+-          toString(mCodedSize).c_str(), toString(mVisibleRect).c_str());
+-    if (isEmpty(mCodedSize)) {
+-        ALOGE("Failed to get resolution from V4L2 driver.");
+-        return false;
+-    }
+-
+-    if (mOutputQueue->isStreaming()) {
+-        mOutputQueue->streamoff();
+-    }
+-    if (mOutputQueue->allocatedBuffersCount() > 0) {
+-        mOutputQueue->deallocateBuffers();
+-    }
+-
+-    mFrameAtDevice.clear();
+-    mBlockIdToV4L2Id.clear();
+-    while (!mReuseFrameQueue.empty()) {
+-        mReuseFrameQueue.pop();
+-    }
+-
+-    const size_t adjustedNumOutputBuffers =
+-            mOutputQueue->allocateBuffers(*numOutputBuffers, memory);
+-    if (adjustedNumOutputBuffers == 0) {
+-        ALOGE("Failed to allocate output buffer.");
+-        return false;
+-    }
+-
+-    ALOGV("Allocated %zu output buffers.", adjustedNumOutputBuffers);
+-    if (!mOutputQueue->streamon()) {
+-        ALOGE("Failed to streamon output queue.");
+-        return false;
+-    }
+-
+-    return true;
+-}
+-
+-void V4L2Decoder::decode(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB decodeCb) {
+-    ATRACE_CALL();
+-    ALOGV("%s(id=%d)", __func__, buffer->id);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    if (mState == State::Error) {
+-        ALOGE("Ignore due to error state.");
+-        mTaskRunner->PostTask(FROM_HERE, ::base::BindOnce(std::move(decodeCb),
+-                                                          VideoDecoder::DecodeStatus::kError));
+-        return;
+-    }
+-
+     if (mState == State::Idle) {
+-        setState(State::Decoding);
++        if (!mDevice && !openSession()) { std::move(cb).Run(DecodeStatus::kError); onError(); return; }
++        mState=State::Decoding; progress();
+     }
+-
+-    // To determine if the DRC is pending, the access to the frame data is
+-    // required. It's not possible to access the frame directly for the secure
+-    // playback, so this check must be skipped. b/279834186
+-    if (!mIsSecure && mInitialEosBuffer && !mPendingDRC)
+-        mPendingDRC = waitForDRC(buffer->dmabuf, mCodec);
+-
+-    mDecodeRequests.push(DecodeRequest(std::move(buffer), std::move(decodeCb)));
+-    pumpDecodeRequest();
++    mDecodeRequests.push({std::move(b),std::move(cb)});
++    if (!pumpDecodeRequest()) { onError(); return; }
++    scheduleTick();
+ }
+-
+-void V4L2Decoder::drain(DecodeCB drainCb) {
+-    ATRACE_CALL();
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    switch (mState) {
+-    case State::Idle:
+-        ALOGV("Nothing need to drain, ignore.");
+-        mTaskRunner->PostTask(
+-                FROM_HERE, ::base::BindOnce(std::move(drainCb), VideoDecoder::DecodeStatus::kOk));
+-        return;
+-
+-    case State::Decoding:
+-        mDecodeRequests.push(DecodeRequest(nullptr, std::move(drainCb)));
+-        pumpDecodeRequest();
+-        return;
+-
+-    case State::Draining:
+-    case State::Error:
+-        ALOGE("Ignore due to wrong state: %s", StateToString(mState));
+-        mTaskRunner->PostTask(FROM_HERE, ::base::BindOnce(std::move(drainCb),
+-                                                          VideoDecoder::DecodeStatus::kError));
+-        return;
+-    }
++void V4L2Decoder::drain(DecodeCB cb) {
++    if (mState==State::Idle) { std::move(cb).Run(DecodeStatus::kOk); return; }
++    if (mState!=State::Decoding || mDrainCb || mDecodeRequests.size()>=kMaxPendingRequests) {
++        std::move(cb).Run(DecodeStatus::kError); onError(); return;
++    }
++    mDecodeRequests.push({nullptr,std::move(cb)});
++    if (!pumpDecodeRequest()) { onError(); return; }
++    scheduleTick();
+ }
+ 
+-void V4L2Decoder::pumpDecodeRequest() {
+-    ATRACE_CALL();
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    if (mState != State::Decoding) return;
+-
++bool V4L2Decoder::pumpDecodeRequest() {
++    if (mState!=State::Decoding) return true;
+     while (!mDecodeRequests.empty()) {
+-        // Drain the decoder.
+-        if (mDecodeRequests.front().buffer == nullptr) {
+-            ALOGV("Get drain request.");
+-            // Send the flush command after all input buffers are dequeued. This makes
+-            // sure all previous resolution changes have been handled because the
+-            // driver must hold the input buffer that triggers resolution change. The
+-            // driver cannot decode data in it without new output buffers. If we send
+-            // the flush now and a queued input buffer triggers resolution change
+-            // later, the driver will send an output buffer that has
+-            // V4L2_BUF_FLAG_LAST. But some queued input buffer have not been decoded
+-            // yet. Also, V4L2VDA calls STREAMOFF and STREAMON after resolution
+-            // change. They implicitly send a V4L2_DEC_CMD_STOP and V4L2_DEC_CMD_START
+-            // to the decoder.
+-            if (mInputQueue->queuedBuffersCount() > 0) {
+-                ALOGV("Wait for all input buffers dequeued.");
+-                return;
+-            }
+-
+-            // If output queue is not streaming, then device is unable to notify
+-            // whenever draining is finished. (EOS frame cannot be dequeued).
+-            // This is likely to happen in the event of that the first resolution
+-            // change event wasn't dequeued before the drain request.
+-            if (!mOutputQueue->isStreaming()) {
+-                ALOGV("Wait for output queue to start streaming");
+-                return;
+-            }
+-
+-            auto request = std::move(mDecodeRequests.front());
+-            mDecodeRequests.pop();
+-
+-            // There is one more case that EOS frame cannot be dequeued because
+-            // the first resolution change event wasn't dequeued before - output
+-            // queues on the host are not streaming but ARCVM has no knowledge about
+-            // it. Check if first resolution change event was received and if there
+-            // was no previously sent non-empty frame (other than SPS/PPS/EOS) that
+-            // may trigger config from host side.
+-            // Drain can only be finished if we are sure there was no stream = no
+-            // single frame in the stack.
+-            if (mInitialEosBuffer && !mPendingDRC) {
+-                ALOGV("Terminate drain, because there was no stream");
+-                mTaskRunner->PostTask(FROM_HERE, ::base::BindOnce(std::move(request.decodeCb),
+-                                                                  VideoDecoder::DecodeStatus::kOk));
+-                return;
+-            }
+-
+-            if (!sendV4L2DecoderCmd(false)) {
+-                std::move(request.decodeCb).Run(VideoDecoder::DecodeStatus::kError);
+-                onError();
+-                return;
+-            }
+-            mDrainCb = std::move(request.decodeCb);
+-            setState(State::Draining);
+-            return;
+-        }
+-
+-        auto dma_buf_id = getDmabufId(mDecodeRequests.front().buffer->dmabuf.handle()->data[0]);
+-        if (!dma_buf_id) {
+-            ALOGE("Failed to get dmabuf id");
+-            onError();
+-            return;
+-        }
+-
+-        std::optional<V4L2WritableBufferRef> inputBuffer;
+-        size_t targetIndex = 0;
+-
+-        // If there's an existing input buffer for this dma buffer, use it.
+-        for (; targetIndex < mNextInputBufferId; targetIndex++) {
+-            if (mLastDmaBufferId[targetIndex] == dma_buf_id) {
+-                break;
+-            }
+-        }
+-
+-        if (targetIndex < kNumInputBuffers) {
+-            // If we didn't find a buffer and there is an unused buffer, use that one.
+-            if (targetIndex == mNextInputBufferId) {
+-                mNextInputBufferId++;
+-            }
+-
+-            inputBuffer = mInputQueue->getFreeBuffer(targetIndex);
+-        }
+-
+-        // If we didn't find a reusable/unused input buffer, clobber a free one.
+-        if (!inputBuffer) {
+-            inputBuffer = mInputQueue->getFreeBuffer();
+-        }
+-
+-        // Pause if no free input buffer. We resume decoding after dequeueing input buffers.
+-        if (!inputBuffer) {
+-            ALOGV("There is no free input buffer.");
+-            return;
++        if (!mDecodeRequests.front().buffer) {
++            if (!mSourceSeen) return true;
++            // All preceding compressed requests have been QBUF'd. Real hardware
++            // may hold the final input until STOP, so wait for DQ only at drain completion.
++            if (!sendV4L2DecoderCmd(false)) return false;
++            mDrainCb = std::move(mDecodeRequests.front().decodeCb);
++            mDecodeRequests.pop(); mState=State::Draining; progress();
++            return true;
+         }
+-
+-        mLastDmaBufferId[inputBuffer->bufferId()] = *dma_buf_id;
+-
+-        auto request = std::move(mDecodeRequests.front());
++        auto b=mInputQueue->getFreeBuffer();
++        if (!b) return true;
++        auto& request=mDecodeRequests.front();
++        const int32_t id=request.buffer->id;
++        if (mPendingDecodeCbs.count(id) || mExpectedFrames.count(id) ||
++            mExpectedFrames.size() >= kMaxPendingRequests || id<0 ||
++            request.buffer->size!=request.buffer->dmabuf.size() ||
++            request.buffer->offset!=request.buffer->dmabuf.offset()) return false;
++        auto inputFence = request.buffer->dmabuf.fence();
++        if (inputFence.wait(1000000000LL)!=C2_OK) return false;
++        auto acquired = request.buffer->dmabuf.map();
++        if (acquired.wait(1000000000LL)!=C2_OK) return false;
++        C2ReadView view=acquired.get();
++        const size_t size=request.buffer->size;
++        if (view.error()!=C2_OK || b->getPlaneSize(0)>kMaxMap ||
++            !flame_venus::copyAccessUnit(b->getPlaneMapping(0),b->getPlaneSize(0),
++                                         view.data(),view.capacity(),size)) return false;
++        b->setTimeStamp({.tv_sec=id,.tv_usec=0});
++        b->setPlaneDataOffset(0,0); b->setPlaneBytesUsed(0,size);
++        if (!std::move(*b).queueMMap()) return false;
++        if (request.buffer->expectsFrame) mExpectedFrames.insert(id);
++        mPendingDecodeCbs.emplace(id,std::move(request.decodeCb));
+         mDecodeRequests.pop();
+-
+-        const int32_t bitstreamId = request.buffer->id;
+-        ALOGV("QBUF to input queue, bitstreadId=%d", bitstreamId);
+-        inputBuffer->setTimeStamp({.tv_sec = bitstreamId});
+-        size_t planeSize = inputBuffer->getPlaneSize(0);
+-        if (request.buffer->size > planeSize) {
+-            ALOGE("The input size (%zu) is not enough, we need %zu", planeSize,
+-                  request.buffer->size);
+-            onError();
+-            return;
+-        }
+-
+-        ALOGV("Set bytes_used=%zu, offset=%zu", request.buffer->offset + request.buffer->size,
+-              request.buffer->offset);
+-        inputBuffer->setPlaneDataOffset(0, request.buffer->offset);
+-        inputBuffer->setPlaneBytesUsed(0, request.buffer->offset + request.buffer->size);
+-        std::vector<int> fds;
+-        fds.push_back(std::move(request.buffer->dmabuf.handle()->data[0]));
+-        if (!std::move(*inputBuffer).queueDMABuf(fds)) {
+-            ALOGE("%s(): Failed to QBUF to input queue, bitstreamId=%d", __func__, bitstreamId);
+-            onError();
+-            return;
+-        }
+-
+-        mPendingDecodeCbs.insert(std::make_pair(bitstreamId, std::move(request.decodeCb)));
+-    }
+-}
+-
+-void V4L2Decoder::flush() {
+-    ATRACE_CALL();
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    if (mState == State::Idle) {
+-        ALOGV("Nothing need to flush, ignore.");
+-        return;
+-    }
+-    if (mState == State::Error) {
+-        ALOGE("Ignore due to error state.");
+-        return;
+-    }
+-
+-    // Call all pending callbacks.
+-    for (auto& item : mPendingDecodeCbs) {
+-        std::move(item.second).Run(VideoDecoder::DecodeStatus::kAborted);
+-    }
+-    mPendingDecodeCbs.clear();
+-    if (mDrainCb) {
+-        std::move(mDrainCb).Run(VideoDecoder::DecodeStatus::kAborted);
+-    }
+-
+-    // Streamoff both V4L2 queues to drop input and output buffers.
+-    const bool isOutputStreaming = mOutputQueue->isStreaming();
+-    mDevice->stopPolling();
+-    mOutputQueue->streamoff();
+-
+-    // Extract currently enqueued output picture buffers to be queued later first.
+-    // See b/270003218 and b/297228544.
+-    for (auto& [v4l2Id, frame] : mFrameAtDevice) {
+-        // Find corresponding mapping block ID (DMABUF ID) to V4L2 buffer ID.
+-        // The buffer was enqueued to device therefore such mapping have to exist.
+-        auto blockIdIter =
+-                std::find_if(mBlockIdToV4L2Id.begin(), mBlockIdToV4L2Id.end(),
+-                             [v4l2Id = v4l2Id](const auto& el) { return el.second == v4l2Id; });
+-
+-        ALOG_ASSERT(blockIdIter != mBlockIdToV4L2Id.end());
+-        size_t blockId = blockIdIter->first;
+-        mReuseFrameQueue.push(std::make_pair(blockId, std::move(frame)));
+-    }
+-    mFrameAtDevice.clear();
+-
+-    mInputQueue->streamoff();
+-
+-    // Streamon both V4L2 queues.
+-    mInputQueue->streamon();
+-    if (isOutputStreaming) {
+-        mOutputQueue->streamon();
+-    }
+-
+-    // If there is no free buffer at mOutputQueue, tryFetchVideoFrame() should be triggerred after
+-    // a buffer is DQBUF from output queue. Now all the buffers are dropped at mOutputQueue, we
+-    // have to trigger tryFetchVideoFrame() here.
+-    if (mVideoFramePool) {
+-        tryFetchVideoFrame();
+-    }
+-
+-    if (!mDevice->startPolling(mTaskRunner,
+-                               ::base::BindRepeating(&V4L2Decoder::serviceDeviceTask, mWeakThis),
+-                               ::base::BindRepeating(&V4L2Decoder::onError, mWeakThis))) {
+-        ALOGE("Failed to start polling V4L2 device.");
+-        onError();
+-        return;
+-    }
+-
+-    setState(State::Idle);
+-}
+-
+-void V4L2Decoder::serviceDeviceTask(bool event) {
+-    ATRACE_CALL();
+-    ALOGV("%s(event=%d) state=%s InputQueue(%s):%zu+%zu/%zu, OutputQueue(%s):%zu+%zu/%zu", __func__,
+-          event, StateToString(mState), (mInputQueue->isStreaming() ? "streamon" : "streamoff"),
+-          mInputQueue->freeBuffersCount(), mInputQueue->queuedBuffersCount(),
+-          mInputQueue->allocatedBuffersCount(),
+-          (mOutputQueue->isStreaming() ? "streamon" : "streamoff"),
+-          mOutputQueue->freeBuffersCount(), mOutputQueue->queuedBuffersCount(),
+-          mOutputQueue->allocatedBuffersCount());
+-
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    if (mState == State::Error) return;
+-
+-    // Dequeue output and input queue.
+-    bool inputDequeued = false;
+-    while (mInputQueue->queuedBuffersCount() > 0) {
+-        bool success;
+-        V4L2ReadableBufferRef dequeuedBuffer;
+-        std::tie(success, dequeuedBuffer) = mInputQueue->dequeueBuffer();
+-        if (!success) {
+-            ALOGE("Failed to dequeue buffer from input queue.");
+-            onError();
+-            return;
+-        }
+-        if (!dequeuedBuffer) break;
+-
+-        inputDequeued = true;
+-
+-        // Run the corresponding decode callback.
+-        int32_t id = dequeuedBuffer->getTimeStamp().tv_sec;
+-        ALOGV("DQBUF from input queue, bitstreamId=%d", id);
+-        auto it = mPendingDecodeCbs.find(id);
+-        if (it == mPendingDecodeCbs.end()) {
+-            ALOGW("Callback is already abandoned.");
+-            continue;
+-        }
+-        std::move(it->second).Run(VideoDecoder::DecodeStatus::kOk);
+-        mPendingDecodeCbs.erase(it);
+-    }
+-
+-    bool outputDequeued = false;
+-    while (mOutputQueue->queuedBuffersCount() > 0) {
+-        bool success;
+-        V4L2ReadableBufferRef dequeuedBuffer;
+-        std::tie(success, dequeuedBuffer) = mOutputQueue->dequeueBuffer();
+-        if (!success) {
+-            ALOGE("Failed to dequeue buffer from output queue.");
+-            onError();
+-            return;
+-        }
+-        if (!dequeuedBuffer) break;
+-
+-        outputDequeued = true;
+-
+-        const size_t bufferId = dequeuedBuffer->bufferId();
+-        const int32_t bitstreamId = static_cast<int32_t>(dequeuedBuffer->getTimeStamp().tv_sec);
+-        const size_t bytesUsed = dequeuedBuffer->getPlaneBytesUsed(0);
+-        const bool isLast = dequeuedBuffer->isLast();
+-        ALOGV("DQBUF from output queue, bufferId=%zu, bitstreamId=%d, bytesused=%zu, isLast=%d",
+-              bufferId, bitstreamId, bytesUsed, isLast);
+-
+-        // Get the corresponding VideoFrame of the dequeued buffer.
+-        auto it = mFrameAtDevice.find(bufferId);
+-        ALOG_ASSERT(it != mFrameAtDevice.end(), "buffer %zu is not found at mFrameAtDevice",
+-                    bufferId);
+-        auto frame = std::move(it->second);
+-        mFrameAtDevice.erase(it);
+-
+-        if (bytesUsed > 0) {
+-            ALOGV("Send output frame(bitstreamId=%d) to client", bitstreamId);
+-            frame->setBitstreamId(bitstreamId);
+-            frame->setVisibleRect(mVisibleRect);
+-            mOutputCb.Run(std::move(frame));
+-        } else {
+-            // Workaround(b/168750131): If the buffer is not enqueued before the next drain is done,
+-            // then the driver will fail to notify EOS. So we recycle the buffer immediately.
+-            ALOGV("Recycle empty buffer %zu back to V4L2 output queue.", bufferId);
+-            dequeuedBuffer.reset();
+-            auto outputBuffer = mOutputQueue->getFreeBuffer(bufferId);
+-            ALOG_ASSERT(outputBuffer, "V4L2 output queue slot %zu is not freed.", bufferId);
+-
+-            if (!std::move(*outputBuffer).queueDMABuf(frame->getFDs())) {
+-                ALOGE("%s(): Failed to recycle empty buffer to output queue.", __func__);
+-                onError();
+-                return;
+-            }
+-            mFrameAtDevice.insert(std::make_pair(bufferId, std::move(frame)));
+-        }
+-
+-        if (mDrainCb && isLast) {
+-            ALOGV("All buffers are drained.");
+-            sendV4L2DecoderCmd(true);
+-            std::move(mDrainCb).Run(VideoDecoder::DecodeStatus::kOk);
+-            setState(State::Idle);
+-        }
+-    }
+-
+-    // Handle resolution change event.
+-    if (event && dequeueResolutionChangeEvent()) {
+-        if (!changeResolution()) {
+-            onError();
+-            return;
+-        }
+-    }
+-
+-    // We freed some input buffers, continue handling decode requests.
+-    if (inputDequeued) {
+-        mTaskRunner->PostTask(FROM_HERE,
+-                              ::base::BindOnce(&V4L2Decoder::pumpDecodeRequest, mWeakThis));
+-    }
+-    // We free some output buffers, try to get VideoFrame.
+-    if (outputDequeued) {
+-        mTaskRunner->PostTask(FROM_HERE,
+-                              ::base::BindOnce(&V4L2Decoder::tryFetchVideoFrame, mWeakThis));
++        if (!mInputQueue->isStreaming() && !mInputQueue->streamon()) return false;
++        progress();
+     }
++    return true;
+ }
+ 
+-bool V4L2Decoder::dequeueResolutionChangeEvent() {
+-    ATRACE_CALL();
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    struct v4l2_event ev;
+-    memset(&ev, 0, sizeof(ev));
+-    while (mDevice->ioctl(VIDIOC_DQEVENT, &ev) == 0) {
+-        if (ev.type == V4L2_EVENT_SOURCE_CHANGE &&
+-            ev.u.src_change.changes & V4L2_EVENT_SRC_CH_RESOLUTION) {
+-            return true;
+-        }
++bool V4L2Decoder::serviceEvents() {
++    for (size_t i=0;i<16;i++) {
++        v4l2_event e{};
++        if (mDevice->ioctl(VIDIOC_DQEVENT,&e)) return errno==EAGAIN;
++        if (e.type==V4L2_EVENT_SOURCE_CHANGE) {
++            if (!(e.u.src_change.changes&V4L2_EVENT_SRC_CH_RESOLUTION) || !setupCapture()) return false;
++        } else if (e.type==V4L2_EVENT_EOS) {
++            if (mState!=State::Draining || mEosSeen) return false;
++            mEosSeen=true; progress();
++        } else return false;
+     }
+     return false;
+ }
+-
+-bool V4L2Decoder::changeResolution() {
+-    ATRACE_CALL();
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    if (mInitialEosBuffer) {
+-        mInitialEosBuffer = nullptr;
+-    }
+-
+-    if (!startOutputQueue(mMinNumOutputBuffers, V4L2_MEMORY_DMABUF)) {
+-        ALOGE("Failed to start output queue during DRC.");
+-        return false;
+-    }
+-
+-    // If drain request is pending then it means that previous call to pumpDecodeRequest
+-    // stalled the request, bacause there was no way of notifing the component that
+-    // drain has finished. Send this request the drain to device.
+-    if (!mDecodeRequests.empty() && mDecodeRequests.front().buffer == nullptr) {
+-        mTaskRunner->PostTask(FROM_HERE,
+-                              ::base::BindOnce(&V4L2Decoder::pumpDecodeRequest, mWeakThis));
+-    }
+-
+-    // Release the previous VideoFramePool before getting a new one to guarantee only one pool
+-    // exists at the same time.
+-    mVideoFramePool.reset();
+-    // Always use flexible pixel 420 format YCBCR_420_888 in Android.
+-    mVideoFramePool = mGetPoolCb.Run(mCodedSize, HalPixelFormat::YCBCR_420_888,
+-                                     mOutputQueue->allocatedBuffersCount());
+-    if (!mVideoFramePool) {
+-        ALOGE("Failed to get block pool with size: %s", toString(mCodedSize).c_str());
+-        return false;
++bool V4L2Decoder::serviceInput() {
++    while (mInputQueue->queuedBuffersCount()) {
++        auto [ok,b]=mInputQueue->dequeueBuffer();
++        if (!ok) return false;
++        if (!b) break;
++        auto ts=b->getTimeStamp();
++        if (b->isError() || ts.tv_sec<0 || ts.tv_sec>INT32_MAX || ts.tv_usec) return false;
++        auto it=mPendingDecodeCbs.find(static_cast<int32_t>(ts.tv_sec));
++        if (it==mPendingDecodeCbs.end()) return false;
++        auto cb=std::move(it->second); mPendingDecodeCbs.erase(it);
++        b.reset(); progress(); std::move(cb).Run(DecodeStatus::kOk);
+     }
+-
+-    tryFetchVideoFrame();
+     return true;
+ }
+-
+-bool V4L2Decoder::setupOutputFormat(const ui::Size& size) {
+-    for (const uint32_t& pixfmt :
+-         mDevice->enumerateSupportedPixelformats(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)) {
+-        if (std::find(kSupportedOutputFourccs.begin(), kSupportedOutputFourccs.end(), pixfmt) ==
+-            kSupportedOutputFourccs.end()) {
+-            ALOGD("Pixel format %s is not supported, skipping...", fourccToString(pixfmt).c_str());
+-            continue;
+-        }
+-
+-        if (mOutputQueue->setFormat(pixfmt, size, 0) != std::nullopt) {
+-            return true;
+-        }
++bool V4L2Decoder::serviceCapture() {
++    while (!mLastSeen && mOutputQueue->queuedBuffersCount()) {
++        auto [ok,b]=mOutputQueue->dequeueBuffer();
++        if (!ok) return false;
++        if (!b) break;
++        const bool last=b->isLast();
++        const auto used=b->getPlaneBytesUsed(0), offset=b->getPlaneDataOffset(0);
++        if (b->planesCount()!=1 || !flame_venus::captureBounds(b->getPlaneSize(0),used,offset,
++            b->isError(),last,mState==State::Draining)) return false;
++        if (last) mLastSeen=true;
++        if (used>offset) {
++            auto ts=b->getTimeStamp();
++            if (ts.tv_sec<0 || ts.tv_sec>INT32_MAX || ts.tv_usec ||
++                mPendingCapture.size()>=mOutputQueue->allocatedBuffersCount()) return false;
++            mPendingCapture.push_back(std::move(b));
++        } else b.reset(); // empty LAST has no image and is never recycled
++        progress();
+     }
+-
+-    ALOGE("Failed to find supported pixel format");
+-    return false;
++    return true;
+ }
+-
+ void V4L2Decoder::tryFetchVideoFrame() {
+-    ATRACE_CALL();
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    if (!mVideoFramePool) {
+-        ALOGE("mVideoFramePool is null, failed to get the instance after resolution change?");
+-        onError();
+-        return;
+-    }
+-
+-    if (mOutputQueue->freeBuffersCount() == 0) {
+-        ALOGV("No free V4L2 output buffers, ignore.");
+-        return;
+-    }
+-
+-    if (mReuseFrameQueue.empty()) {
+-        if (!mVideoFramePool->getVideoFrame(
+-                    ::base::BindOnce(&V4L2Decoder::onVideoFrameReady, mWeakThis))) {
+-            ALOGV("%s(): Previous callback is running, ignore.", __func__);
+-        }
+-
+-        return;
+-    }
+-
+-    // Reuse output picture buffers that were abandoned after STREAMOFF first.
+-    // NOTE(b/270003218 and b/297228544): This avoids issues with lack of
+-    // ability to return all picture buffers on STREAMOFF from VDA and
+-    // saves on IPC with BufferQueue increasing overall responsiveness.
+-    uint32_t blockId = mReuseFrameQueue.front().first;
+-    std::unique_ptr<VideoFrame> frame = std::move(mReuseFrameQueue.front().second);
+-    mReuseFrameQueue.pop();
+-
+-    // Avoid recursive calls
+-    mTaskRunner->PostTask(FROM_HERE, ::base::BindOnce(&V4L2Decoder::onVideoFrameReady, mWeakThis,
+-                                                      std::make_pair(std::move(frame), blockId)));
++    if (mPendingCapture.empty() || mFetchPending) return;
++    if (!mVideoFramePool) { onError(); return; }
++    mFetchPending=mVideoFramePool->getVideoFrame(
++      ::base::BindOnce(&V4L2Decoder::onVideoFrameReady,mWeakThis));
++    if (!mFetchPending) onError();
+ }
+-
+-void V4L2Decoder::onVideoFrameReady(
+-        std::optional<VideoFramePool::FrameWithBlockId> frameWithBlockId) {
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    if (!frameWithBlockId) {
+-        ALOGE("Got nullptr VideoFrame.");
+-        onError();
+-        return;
+-    }
+-
+-    // Unwrap our arguments.
+-    std::unique_ptr<VideoFrame> frame;
+-    uint32_t blockId;
+-    std::tie(frame, blockId) = std::move(*frameWithBlockId);
+-
+-    std::optional<V4L2WritableBufferRef> outputBuffer;
+-    // Find the V4L2 buffer that is associated with this block.
+-    auto iter = mBlockIdToV4L2Id.find(blockId);
+-    if (iter != mBlockIdToV4L2Id.end()) {
+-        // If we have met this block in the past, reuse the same V4L2 buffer.
+-        outputBuffer = mOutputQueue->getFreeBuffer(iter->second);
+-        if (!outputBuffer) {
+-            // NOTE(b/281477122): There is a bug in C2BufferQueueBlock. Its buffer queue slots
+-            // cache is inconsistent when MediaSync is used and a buffer with the same dmabuf id
+-            // can be returned twice despite being already in use by V4L2Decoder. We drop the
+-            // buffer here in order to prevent unwanted errors. It is safe, bacause its allocation
+-            // will be kept alive by the C2GraphicBlock instance.
+-            ALOGW("%s(): The frame have been supplied again, despite being already enqueued",
+-                  __func__);
+-            tryFetchVideoFrame();
+-            return;
+-        }
+-    } else if (mBlockIdToV4L2Id.size() < mOutputQueue->allocatedBuffersCount()) {
+-        // If this is the first time we see this block, give it the next
+-        // available V4L2 buffer.
+-        const size_t v4l2BufferId = mBlockIdToV4L2Id.size();
+-        mBlockIdToV4L2Id.emplace(blockId, v4l2BufferId);
+-        outputBuffer = mOutputQueue->getFreeBuffer(v4l2BufferId);
+-        ALOG_ASSERT(v4l2BufferId == outputBuffer->bufferId());
+-    } else {
+-        // If this happens, this is a bug in VideoFramePool. It should never
+-        // provide more blocks than we have V4L2 buffers.
+-        ALOGE("Got more different blocks than we have V4L2 buffers for.");
+-    }
+-
+-    if (!outputBuffer) {
+-        ALOGE("V4L2 buffer not available. blockId=%u", blockId);
+-        onError();
+-        return;
+-    }
+-
+-    uint32_t v4l2Id = outputBuffer->bufferId();
+-    ALOGV("QBUF to output queue, blockId=%u, V4L2Id=%u", blockId, v4l2Id);
+-
+-    if (!std::move(*outputBuffer).queueDMABuf(frame->getFDs())) {
+-        ALOGE("%s(): Failed to QBUF to output queue, blockId=%u, V4L2Id=%u", __func__, blockId,
+-              v4l2Id);
+-        onError();
+-        return;
+-    }
+-    if (mFrameAtDevice.find(v4l2Id) != mFrameAtDevice.end()) {
+-        ALOGE("%s(): V4L2 buffer %d already enqueued.", __func__, v4l2Id);
+-        onError();
+-        return;
+-    }
+-    mFrameAtDevice.insert(std::make_pair(v4l2Id, std::move(frame)));
+-
+-    tryFetchVideoFrame();
++void V4L2Decoder::onVideoFrameReady(std::optional<VideoFramePool::FrameWithBlockId> out) {
++    mFetchPending=false;
++    if (mState==State::Error) return;
++    if (!out || !out->first || mPendingCapture.empty()) { onError(); return; }
++    auto b=std::move(mPendingCapture.front()); mPendingCapture.pop_front();
++    auto frame=std::move(out->first);
++    const auto id=b->bufferId();
++    const auto bitstreamId=static_cast<int32_t>(b->getTimeStamp().tv_sec);
++    const bool last=b->isLast();
++    if (!mExpectedFrames.count(bitstreamId) || !frame->copyVenusMmap(b->getPlaneMapping(0),b->getPlaneSize(0),
++        b->getPlaneBytesUsed(0),b->getPlaneDataOffset(0),
++        mCodedSize.width,mCodedSize.height,mOutputStride,
++        mVisibleRect.width(),mVisibleRect.height())) {
++        b.reset(); onError(); return;
++    }
++    b.reset();
++    if (!last && !mLastSeen && !queueCapture(id)) { onError(); return; }
++    mExpectedFrames.erase(bitstreamId);
++    frame->setBitstreamId(bitstreamId); frame->setVisibleRect(mVisibleRect);
++    progress(); mOutputCb.Run(std::move(frame));
++    tryFetchVideoFrame(); finishDrain(); scheduleTick();
+ }
+-
+-std::optional<size_t> V4L2Decoder::getNumOutputBuffers() {
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    struct v4l2_control ctrl;
+-    memset(&ctrl, 0, sizeof(ctrl));
+-    ctrl.id = V4L2_CID_MIN_BUFFERS_FOR_CAPTURE;
+-    if (mDevice->ioctl(VIDIOC_G_CTRL, &ctrl) != 0) {
+-        ALOGE("ioctl() failed: VIDIOC_G_CTRL");
+-        return std::nullopt;
+-    }
+-    ALOGV("%s() V4L2_CID_MIN_BUFFERS_FOR_CAPTURE returns %u", __func__, ctrl.value);
+-
+-    return ctrl.value + kNumExtraOutputBuffers;
++void V4L2Decoder::finishDrain() {
++    if (mState!=State::Draining || !mDrainCb || !flame_venus::drainComplete(
++        mLastSeen,mEosSeen,mInputQueue->queuedBuffersCount(),mPendingDecodeCbs.size(),
++        mPendingCapture.size(),mFetchPending)) return;
++    if (!mExpectedFrames.empty()) { onError(); return; }
++    auto cb=std::move(mDrainCb);
++    // This fixed-session research path closes/reopens instead of unverified
++    // decoder restart/DRC. No recovery after failed STREAMOFF.
++    if (!closeSession()) { std::move(cb).Run(DecodeStatus::kError); onError(); return; }
++    mState=State::Idle;
++    std::move(cb).Run(DecodeStatus::kOk);
+ }
+-
+-std::optional<struct v4l2_format> V4L2Decoder::getFormatInfo() {
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    struct v4l2_format format;
+-    memset(&format, 0, sizeof(format));
+-    format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+-    if (mDevice->ioctl(VIDIOC_G_FMT, &format) != 0) {
+-        ALOGE("ioctl() failed: VIDIOC_G_FMT");
+-        return std::nullopt;
+-    }
+-
+-    return format;
++void V4L2Decoder::tick() {
++    mTickPending=false;
++    if (mState==State::Error || mState==State::Idle) return;
++    if (!serviceEvents() || !serviceInput() || !serviceCapture() || !pumpDecodeRequest()) {
++        onError(); return;
++    }
++    tryFetchVideoFrame(); finishDrain();
++    if (mState==State::Error || mState==State::Idle) return;
++    if (std::chrono::steady_clock::now()-mLastProgress>kNoProgress &&
++        (mState==State::Draining || !mSourceSeen || !mPendingDecodeCbs.empty() ||
++         !mDecodeRequests.empty() || !mPendingCapture.empty() || mFetchPending ||
++         mExpectedFrames.size()>16)) { onError(); return; }
++    scheduleTick();
+ }
+-
+-Rect V4L2Decoder::getVisibleRect(const ui::Size& codedSize) {
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    struct v4l2_rect* visible_rect = nullptr;
+-    struct v4l2_selection selection_arg;
+-    memset(&selection_arg, 0, sizeof(selection_arg));
+-    selection_arg.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+-    selection_arg.target = V4L2_SEL_TGT_COMPOSE;
+-
+-    if (mDevice->ioctl(VIDIOC_G_SELECTION, &selection_arg) == 0) {
+-        ALOGV("VIDIOC_G_SELECTION is supported");
+-        visible_rect = &selection_arg.r;
+-    } else {
+-        ALOGV("Fallback to VIDIOC_G_CROP");
+-        struct v4l2_crop crop_arg;
+-        memset(&crop_arg, 0, sizeof(crop_arg));
+-        crop_arg.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+-
+-        if (mDevice->ioctl(VIDIOC_G_CROP, &crop_arg) != 0) {
+-            ALOGW("ioctl() VIDIOC_G_CROP failed");
+-            return Rect(codedSize.width, codedSize.height);
+-        }
+-        visible_rect = &crop_arg.c;
+-    }
+-
+-    Rect rect(visible_rect->left, visible_rect->top, visible_rect->left + visible_rect->width,
+-              visible_rect->top + visible_rect->height);
+-    ALOGV("visible rectangle is %s", toString(rect).c_str());
+-    if (!contains(Rect(codedSize.width, codedSize.height), rect)) {
+-        ALOGW("visible rectangle %s is not inside coded size %s", toString(rect).c_str(),
+-              toString(codedSize).c_str());
+-        return Rect(codedSize.width, codedSize.height);
+-    }
+-    if (rect.isEmpty()) {
+-        ALOGW("visible size is empty");
+-        return Rect(codedSize.width, codedSize.height);
+-    }
+-
+-    return rect;
++void V4L2Decoder::scheduleTick() {
++    if (mTickPending || mState==State::Error || mState==State::Idle) return;
++    mTickPending=true;
++    mTaskRunner->PostDelayedTask(FROM_HERE,::base::BindOnce(&V4L2Decoder::tick,mWeakThis),
++                                 ::base::TimeDelta::FromMilliseconds(5));
+ }
+-
+-bool V4L2Decoder::sendV4L2DecoderCmd(bool start) {
+-    ALOGV("%s(start=%d)", __func__, start);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    struct v4l2_decoder_cmd cmd;
+-    memset(&cmd, 0, sizeof(cmd));
+-    cmd.cmd = start ? V4L2_DEC_CMD_START : V4L2_DEC_CMD_STOP;
+-    if (mDevice->ioctl(VIDIOC_DECODER_CMD, &cmd) != 0) {
+-        ALOGE("ioctl() VIDIOC_DECODER_CMD failed: start=%d", start);
+-        return false;
+-    }
+-
+-    return true;
++void V4L2Decoder::progress() { mLastProgress=std::chrono::steady_clock::now(); }
++bool V4L2Decoder::sendV4L2DecoderCmd(bool start,bool tryOnly) {
++    v4l2_decoder_cmd cmd{}; cmd.cmd=start?V4L2_DEC_CMD_START:V4L2_DEC_CMD_STOP;
++    return mDevice->ioctl(tryOnly?VIDIOC_TRY_DECODER_CMD:VIDIOC_DECODER_CMD,&cmd)==0;
+ }
+-
+-bool V4L2Decoder::tryV4L2DecoderCmd(bool start) {
+-    ALOGV("%s(start=%d)", __func__, start);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    struct v4l2_decoder_cmd cmd;
+-    memset(&cmd, 0, sizeof(cmd));
+-    cmd.cmd = start ? V4L2_DEC_CMD_START : V4L2_DEC_CMD_STOP;
+-    if (mDevice->ioctl(VIDIOC_TRY_DECODER_CMD, &cmd) != 0) {
+-        return false;
++void V4L2Decoder::cancelRequests(DecodeStatus status) {
++    while (!mDecodeRequests.empty()) {
++        auto cb=std::move(mDecodeRequests.front().decodeCb); mDecodeRequests.pop();
++        if (cb) std::move(cb).Run(status);
+     }
+-
+-    return true;
++    for (auto& p:mPendingDecodeCbs) if (p.second) std::move(p.second).Run(status);
++    mPendingDecodeCbs.clear();
++    if (mDrainCb) std::move(mDrainCb).Run(status);
++}
++void V4L2Decoder::flush() {
++    if (mState==State::Error || mState==State::Idle) return;
++    cancelRequests(DecodeStatus::kAborted);
++    if (!closeSession()) onError(); else mState=State::Idle;
+ }
+-
+ void V4L2Decoder::onError() {
+-    ALOGV("%s()", __func__);
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    setState(State::Error);
++    if (mState==State::Error) return;
++    ALOGE("Venus MMAP decode failed; no fallback/advertised success");
++    mState=State::Error;
++    closeSession(); cancelRequests(DecodeStatus::kError);
+     mErrorCb.Run();
+ }
+-
+-void V4L2Decoder::setState(State newState) {
+-    ALOGV("%s(%s)", __func__, StateToString(newState));
+-    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+-
+-    if (mState == newState) return;
+-    if (mState == State::Error) {
+-        ALOGV("Already in Error state.");
+-        return;
+-    }
+-
+-    switch (newState) {
+-    case State::Idle:
+-        break;
+-    case State::Decoding:
+-        break;
+-    case State::Draining:
+-        if (mState != State::Decoding) newState = State::Error;
+-        break;
+-    case State::Error:
+-        break;
+-    }
+-
+-    ALOGI("Set state %s => %s", StateToString(mState), StateToString(newState));
+-    mState = newState;
+-}
+-
+-// static
+-const char* V4L2Decoder::StateToString(State state) {
+-    switch (state) {
+-    case State::Idle:
+-        return "Idle";
+-    case State::Decoding:
+-        return "Decoding";
+-    case State::Draining:
+-        return "Draining";
+-    case State::Error:
+-        return "Error";
+-    }
+-}
+-
+-}  // namespace android
++} // namespace android
+diff --git a/v4l2/V4L2Device.cpp b/v4l2/V4L2Device.cpp
+index 0190deb..86041aa 100644
+--- a/v4l2/V4L2Device.cpp
++++ b/v4l2/V4L2Device.cpp
+@@ -13,6 +13,11 @@
+ #include <v4l2_codec2/v4l2/V4L2Device.h>
+ 
+ #include <fcntl.h>
++#include <dirent.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <stdio.h>
++#include <unistd.h>
+ #include <inttypes.h>
+ #include <linux/media.h>
+ #include <linux/videodev2.h>
+@@ -36,6 +41,8 @@
+ #include <utils/Log.h>
+ 
+ #include <v4l2_codec2/common/Fourcc.h>
++#include <v4l2_codec2/common/FlameVenusPolicy.h>
++#include <v4l2_codec2/common/FlameVenusVerified.h>
+ #include <v4l2_codec2/common/VideoPixelFormat.h>
+ 
+ namespace android {
+@@ -155,7 +162,6 @@ V4L2Buffer::V4L2Buffer(scoped_refptr<V4L2Device> device, enum v4l2_buf_type type
+     mV4l2Buffer.index = bufferId;
+     mV4l2Buffer.type = type;
+     mV4l2Buffer.memory = memory;
+-    mV4l2Buffer.memory = V4L2_MEMORY_DMABUF;
+     mPlaneMappings.resize(mV4l2Buffer.length);
+ }
+ 
+@@ -176,8 +182,10 @@ bool V4L2Buffer::query() {
+         return false;
+     }
+ 
+-    DCHECK(mPlaneMappings.size() == mV4l2Buffer.length);
+-
++    if (mPlaneMappings.size() != mV4l2Buffer.length || !mV4l2Buffer.length) return false;
++    for (size_t i=0;i<mV4l2Buffer.length;i++) {
++        if (!mV4l2Planes[i].length || mV4l2Planes[i].length > 64u*1024u*1024u) return false;
++    }
+     return true;
+ }
+ 
+@@ -629,6 +637,14 @@ bool V4L2ReadableBuffer::isLast() const {
+     return mBufferData->mV4l2Buffer.flags & V4L2_BUF_FLAG_LAST;
+ }
+ 
++bool V4L2ReadableBuffer::isError() const {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(mSequenceChecker);
++    return mBufferData->mV4l2Buffer.flags & V4L2_BUF_FLAG_ERROR;
++}
++size_t V4L2ReadableBuffer::getPlaneSize(size_t plane) const {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(mSequenceChecker);
++    return plane < planesCount() ? mBufferData->mV4l2Planes[plane].length : 0;
++}
+ bool V4L2ReadableBuffer::isKeyframe() const {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(mSequenceChecker);
+     ALOG_ASSERT(mBufferData);
+@@ -799,7 +815,7 @@ size_t V4L2Queue::allocateBuffers(size_t count, enum v4l2_memory memory) {
+         return 0;
+     }
+     mPlanesCount = format.fmt.pix_mp.num_planes;
+-    ALOG_ASSERT(mPlanesCount <= static_cast<size_t>(VIDEO_MAX_PLANES));
++    if (!mPlanesCount || mPlanesCount > VIDEO_MAX_PLANES) return 0;
+ 
+     struct v4l2_requestbuffers reqbufs;
+     memset(&reqbufs, 0, sizeof(reqbufs));
+@@ -816,7 +832,11 @@ size_t V4L2Queue::allocateBuffers(size_t count, enum v4l2_memory memory) {
+     ALOGVQ("Queue %u: got %u buffers.", mType, reqbufs.count);
+ 
+     mMemory = memory;
+-
++    if (!reqbufs.count || reqbufs.count > 32) {
++        reqbufs.count = 0;
++        mDevice->ioctl(VIDIOC_REQBUFS, &reqbufs);
++        return 0;
++    }
+     mFreeBuffers = new V4L2BuffersList();
+ 
+     // Now query all buffer information.
+@@ -841,6 +861,15 @@ size_t V4L2Queue::allocateBuffers(size_t count, enum v4l2_memory memory) {
+     return mBuffers.size();
+ }
+ 
++void V4L2Queue::forgetAfterDeviceClose() {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(mSequenceChecker);
++    mWeakThisFactory.InvalidateWeakPtrs();
++    mIsStreaming = false;
++    mQueuedBuffers.clear();
++    mFreeBuffers = nullptr;
++    mBuffers.clear(); // munmap releases VMA/file refs; kernel owns DMA pins
++}
++
+ bool V4L2Queue::deallocateBuffers() {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(mSequenceChecker);
+ 
+@@ -849,7 +878,7 @@ bool V4L2Queue::deallocateBuffers() {
+         return false;
+     }
+ 
+-    if (mBuffers.size() == 0) return true;
++    if (!mFreeBuffers && mBuffers.empty()) return true;
+ 
+     mWeakThisFactory.InvalidateWeakPtrs();
+     mBuffers.clear();
+@@ -993,7 +1022,6 @@ std::pair<bool, V4L2ReadableBufferRef> V4L2Queue::dequeueBuffer() {
+         // this method after the last buffer is dequeued.
+         switch (errno) {
+         case EAGAIN:
+-        case EPIPE:
+             // This is not an error so we'll need to continue polling but won't provide a buffer.
+             mDevice->schedulePoll();
+             return std::make_pair(true, nullptr);
+@@ -1010,8 +1038,16 @@ std::pair<bool, V4L2ReadableBufferRef> V4L2Queue::dequeueBuffer() {
+     }
+ 
+     auto it = mQueuedBuffers.find(v4l2Buffer.index);
+-    ALOG_ASSERT(it != mQueuedBuffers.end());
+-    mQueuedBuffers.erase(*it);
++    if (it == mQueuedBuffers.end() || v4l2Buffer.index >= mBuffers.size() ||
++        v4l2Buffer.memory != mMemory || v4l2Buffer.type != mType ||
++        v4l2Buffer.length != mPlanesCount) return std::make_pair(false,nullptr);
++    const auto& original = mBuffers[v4l2Buffer.index]->v4l2_buffer();
++    for (size_t i=0;i<mPlanesCount;i++) {
++        if (mMemory == V4L2_MEMORY_MMAP && (planes[i].length != original.m.planes[i].length ||
++            planes[i].bytesused > planes[i].length || planes[i].data_offset > planes[i].bytesused))
++            return std::make_pair(false,nullptr);
++    }
++    mQueuedBuffers.erase(it);
+ 
+     if (queuedBuffersCount() > 0) mDevice->schedulePoll();
+ 
+@@ -1169,12 +1205,6 @@ bool V4L2Device::open(Type type, uint32_t v4l2PixFmt) {
+         return false;
+     }
+ 
+-    mDevicePollInterruptFd.reset(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+-    if (!mDevicePollInterruptFd.is_valid()) {
+-        ALOGE("Failed creating a poll interrupt fd");
+-        return false;
+-    }
+-
+     return true;
+ }
+ 
+@@ -1531,182 +1561,42 @@ uint32_t V4L2Device::videoCodecToPixFmt(VideoCodec codec) {
+ }
+ 
+ std::vector<C2Config::level_t> V4L2Device::queryC2Levels(uint32_t pixFmt) {
+-    auto getSupportedLevels = [this](VideoCodec codec, std::vector<C2Config::level_t>* levels) {
+-        uint32_t queryId = 0;
+-        switch (codec) {
+-        case VideoCodec::H264:
+-            queryId = V4L2_CID_MPEG_VIDEO_H264_LEVEL;
+-            break;
+-#ifdef V4L2_CID_MPEG_VIDEO_VP9_LEVEL
+-        case VideoCodec::VP9:
+-            queryId = V4L2_CID_MPEG_VIDEO_VP9_LEVEL;
+-            break;
+-#endif
+-        case VideoCodec::HEVC:
+-            queryId = V4L2_CID_MPEG_VIDEO_HEVC_LEVEL;
+-            break;
+-        default:
+-            return false;
+-        }
+-
+-        v4l2_queryctrl queryCtrl = {};
+-        queryCtrl.id = queryId;
+-        if (ioctl(VIDIOC_QUERYCTRL, &queryCtrl) != 0) {
+-            return false;
+-        }
+-        v4l2_querymenu queryMenu = {};
+-        queryMenu.id = queryCtrl.id;
+-        for (queryMenu.index = queryCtrl.minimum;
+-             static_cast<int>(queryMenu.index) <= queryCtrl.maximum; queryMenu.index++) {
+-            if (ioctl(VIDIOC_QUERYMENU, &queryMenu) == 0) {
+-                const C2Config::level_t level =
+-                        V4L2Device::v4L2LevelToC2Level(codec, queryMenu.index);
+-                if (level != C2Config::LEVEL_UNUSED) levels->push_back(level);
+-            }
+-        }
+-        return true;
+-    };
+-
++    if (pixFmt != V4L2_PIX_FMT_H264) return {};
++    v4l2_queryctrl query{};
++    query.id = V4L2_CID_MPEG_VIDEO_H264_LEVEL;
++    if (ioctl(VIDIOC_QUERYCTRL, &query) || query.minimum < 0 ||
++        query.maximum < query.minimum || query.maximum > 255 ||
++        query.type != V4L2_CTRL_TYPE_MENU || (query.flags & V4L2_CTRL_FLAG_DISABLED)) return {};
+     std::vector<C2Config::level_t> levels;
+-    switch (pixFmt) {
+-    case V4L2_PIX_FMT_H264:
+-    case V4L2_PIX_FMT_H264_SLICE:
+-        if (!getSupportedLevels(VideoCodec::H264, &levels)) {
+-            ALOGW("Driver doesn't support QUERY H264 levels, "
+-                  "use default values, 1-5_2");
+-            levels = {C2Config::LEVEL_AVC_1,   C2Config::LEVEL_AVC_1B,  C2Config::LEVEL_AVC_1_1,
+-                      C2Config::LEVEL_AVC_1_2, C2Config::LEVEL_AVC_1_3, C2Config::LEVEL_AVC_2,
+-                      C2Config::LEVEL_AVC_2_1, C2Config::LEVEL_AVC_2_2, C2Config::LEVEL_AVC_3,
+-                      C2Config::LEVEL_AVC_3_1, C2Config::LEVEL_AVC_3_2, C2Config::LEVEL_AVC_4,
+-                      C2Config::LEVEL_AVC_4_1, C2Config::LEVEL_AVC_4_2, C2Config::LEVEL_AVC_5,
+-                      C2Config::LEVEL_AVC_5_1, C2Config::LEVEL_AVC_5_2};
++    for (int i = query.minimum; i <= query.maximum; ++i) {
++        v4l2_querymenu menu{};
++        menu.id = query.id;
++        menu.index = i;
++        if (ioctl(VIDIOC_QUERYMENU, &menu) == 0) {
++            auto level = v4L2LevelToC2Level(VideoCodec::H264, menu.index);
++            if (level != C2Config::LEVEL_UNUSED) levels.push_back(level);
+         }
+-        break;
+-    case V4L2_PIX_FMT_VP8:
+-    case V4L2_PIX_FMT_VP8_FRAME:
+-        if (!getSupportedLevels(VideoCodec::VP8, &levels)) {
+-            ALOGW("Driver doesn't support QUERY VP8 levels, use default values, unused");
+-            levels = {C2Config::LEVEL_UNUSED};
+-        }
+-        break;
+-    case V4L2_PIX_FMT_VP9:
+-    case V4L2_PIX_FMT_VP9_FRAME:
+-        if (!getSupportedLevels(VideoCodec::VP9, &levels)) {
+-            ALOGW("Driver doesn't support QUERY VP9 levels, use default values, 1-5");
+-            levels = {C2Config::LEVEL_VP9_1,   C2Config::LEVEL_VP9_1_1, C2Config::LEVEL_VP9_2,
+-                      C2Config::LEVEL_VP9_2_1, C2Config::LEVEL_VP9_3,   C2Config::LEVEL_VP9_3_1,
+-                      C2Config::LEVEL_VP9_4,   C2Config::LEVEL_VP9_4_1, C2Config::LEVEL_VP9_5};
+-        }
+-        break;
+-    case V4L2_PIX_FMT_HEVC:
+-    case V4L2_PIX_FMT_HEVC_SLICE:
+-        if (!getSupportedLevels(VideoCodec::VP9, &levels)) {
+-            ALOGW("Driver doesn't support QUERY HEVC levels, use default values");
+-            levels = {C2Config::LEVEL_HEVC_MAIN_1,   C2Config::LEVEL_HEVC_MAIN_2,
+-                      C2Config::LEVEL_HEVC_MAIN_2_1, C2Config::LEVEL_HEVC_MAIN_3,
+-                      C2Config::LEVEL_HEVC_MAIN_3_1, C2Config::LEVEL_HEVC_MAIN_4,
+-                      C2Config::LEVEL_HEVC_MAIN_4_1, C2Config::LEVEL_HEVC_MAIN_5,
+-                      C2Config::LEVEL_HEVC_MAIN_5_1, C2Config::LEVEL_HEVC_MAIN_5_2,
+-                      C2Config::LEVEL_HEVC_MAIN_6,   C2Config::LEVEL_HEVC_MAIN_6_1,
+-                      C2Config::LEVEL_HEVC_MAIN_6_2};
+-        }
+-        break;
+-    default:
+-        ALOGE("Unhandled pixelformat %s", fourccToString(pixFmt).c_str());
+-        return {};
+     }
+-
+-    std::sort(levels.begin(), levels.end());
+-    levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+     return levels;
+ }
+ 
+ std::vector<C2Config::profile_t> V4L2Device::queryC2Profiles(uint32_t pixFmt) {
+-    auto getSupportedProfiles = [this](VideoCodec codec,
+-                                       std::vector<C2Config::profile_t>* profiles) {
+-        uint32_t queryId = 0;
+-        switch (codec) {
+-        case VideoCodec::H264:
+-            queryId = V4L2_CID_MPEG_VIDEO_H264_PROFILE;
+-            break;
+-        case VideoCodec::VP8:
+-            queryId = V4L2_CID_MPEG_VIDEO_VP8_PROFILE;
+-            break;
+-        case VideoCodec::VP9:
+-            queryId = V4L2_CID_MPEG_VIDEO_VP9_PROFILE;
+-            break;
+-        case VideoCodec::HEVC:
+-            queryId = V4L2_CID_MPEG_VIDEO_HEVC_PROFILE;
+-            break;
+-        default:
+-            return false;
+-        }
+-
+-        v4l2_queryctrl queryCtrl = {};
+-        queryCtrl.id = queryId;
+-        if (ioctl(VIDIOC_QUERYCTRL, &queryCtrl) != 0) {
+-            return false;
+-        }
+-        v4l2_querymenu queryMenu = {};
+-        queryMenu.id = queryCtrl.id;
+-        for (queryMenu.index = queryCtrl.minimum;
+-             static_cast<int>(queryMenu.index) <= queryCtrl.maximum; queryMenu.index++) {
+-            if (ioctl(VIDIOC_QUERYMENU, &queryMenu) == 0) {
+-                const C2Config::profile_t profile =
+-                        V4L2Device::v4L2ProfileToC2Profile(codec, queryMenu.index);
+-                if (profile != C2Config::PROFILE_UNUSED) profiles->push_back(profile);
+-            }
+-        }
+-        return true;
+-    };
+-
++    if (pixFmt != V4L2_PIX_FMT_H264) return {};
++    v4l2_queryctrl query{};
++    query.id = V4L2_CID_MPEG_VIDEO_H264_PROFILE;
++    if (ioctl(VIDIOC_QUERYCTRL, &query) || query.minimum < 0 ||
++        query.maximum < query.minimum || query.maximum > 255 ||
++        query.type != V4L2_CTRL_TYPE_MENU || (query.flags & V4L2_CTRL_FLAG_DISABLED)) return {};
+     std::vector<C2Config::profile_t> profiles;
+-    switch (pixFmt) {
+-    case V4L2_PIX_FMT_H264:
+-    case V4L2_PIX_FMT_H264_SLICE:
+-        if (!getSupportedProfiles(VideoCodec::H264, &profiles)) {
+-            ALOGW("Driver doesn't support QUERY H264 profiles, "
+-                  "use default values, Base, Main, High");
+-            profiles = {
+-                    C2Config::PROFILE_AVC_BASELINE,
+-                    C2Config::PROFILE_AVC_CONSTRAINED_BASELINE,
+-                    C2Config::PROFILE_AVC_MAIN,
+-                    C2Config::PROFILE_AVC_HIGH,
+-            };
++    for (int i = query.minimum; i <= query.maximum; ++i) {
++        v4l2_querymenu menu{};
++        menu.id = query.id;
++        menu.index = i;
++        if (ioctl(VIDIOC_QUERYMENU, &menu) == 0) {
++            auto profile = v4L2ProfileToC2Profile(VideoCodec::H264, menu.index);
++            if (profile != C2Config::PROFILE_UNUSED) profiles.push_back(profile);
+         }
+-        break;
+-    case V4L2_PIX_FMT_VP8:
+-    case V4L2_PIX_FMT_VP8_FRAME:
+-        if (!getSupportedProfiles(VideoCodec::VP8, &profiles)) {
+-            ALOGW("Driver doesn't support QUERY VP8 profiles, use default values, Profile0");
+-            profiles = {C2Config::PROFILE_VP8_0};
+-        }
+-        break;
+-    case V4L2_PIX_FMT_VP9:
+-    case V4L2_PIX_FMT_VP9_FRAME:
+-        if (!getSupportedProfiles(VideoCodec::VP9, &profiles)) {
+-            ALOGW("Driver doesn't support QUERY VP9 profiles, use default values, Profile0");
+-            profiles = {C2Config::PROFILE_VP9_0};
+-        }
+-        break;
+-    case V4L2_PIX_FMT_HEVC:
+-    case V4L2_PIX_FMT_HEVC_SLICE:
+-        if (!getSupportedProfiles(VideoCodec::HEVC, &profiles)) {
+-            ALOGW("Driver doesn't support QUERY HEVC profiles, "
+-                  "use default values, Main");
+-            profiles = {
+-                    C2Config::PROFILE_HEVC_MAIN,
+-            };
+-        }
+-        break;
+-    default:
+-        ALOGE("Unhandled pixelformat %s", fourccToString(pixFmt).c_str());
+-        return {};
+     }
+-
+-    // Erase duplicated profiles.
+-    std::sort(profiles.begin(), profiles.end());
+-    profiles.erase(std::unique(profiles.begin(), profiles.end()), profiles.end());
+     return profiles;
+ }
+ 
+@@ -2114,18 +2004,7 @@ void V4L2Device::getSupportedResolution(uint32_t pixelFormat, ui::Size* minResol
+             break;
+         }
+     }
+-    if (isEmpty(*maxResolution)) {
+-        maxResolution->set(1920, 1088);
+-        ALOGE("GetSupportedResolution failed to get maximum resolution for fourcc %s, "
+-              "fall back to %s",
+-              fourccToString(pixelFormat).c_str(), toString(*maxResolution).c_str());
+-    }
+-    if (isEmpty(*minResolution)) {
+-        minResolution->set(16, 16);
+-        ALOGE("GetSupportedResolution failed to get minimum resolution for fourcc %s, "
+-              "fall back to %s",
+-              fourccToString(pixelFormat).c_str(), toString(*minResolution).c_str());
+-    }
++
+ }
+ 
+ std::vector<uint32_t> V4L2Device::enumerateSupportedPixelformats(v4l2_buf_type bufType) {
+@@ -2284,14 +2163,50 @@ C2Config::level_t V4L2Device::getDefaultLevel(VideoCodec codec) {
+ 
+ // static
+ SupportedCapabilities V4L2Device::queryDecodingCapabilities(VideoCodec codec) {
+-    SupportedCapabilities caps;
++    using namespace flame_venus;
++    SupportedCapabilities caps{};
+     caps.codec = codec;
+-    caps.supportedLevels = V4L2Device::getSupportedDecodeLevels(codec);
+-    caps.defaultLevel = V4L2Device::getDefaultLevel(codec);
+-    caps.supportedProfiles = V4L2Device::getSupportedProfiles(
+-            V4L2Device::Type::kDecoder, {V4L2Device::videoCodecToPixFmt(codec)});
+-    caps.defaultLevel = V4L2Device::getDefaultLevel(codec);
+-
++    if (!kVerified || codec != VideoCodec::H264) return caps;
++    const auto infos = getDeviceInfosForType(Type::kDecoder);
++    if (infos.size() != 1) return caps;
++    auto device = V4L2Device::create();
++    if (!device->openDevicePath(infos[0].first, Type::kDecoder)) return caps;
++    const auto profiles = device->queryC2Profiles(V4L2_PIX_FMT_H264);
++    const auto levels = device->queryC2Levels(V4L2_PIX_FMT_H264);
++    const auto profile = v4L2ProfileToC2Profile(codec, kProfile);
++    const auto level = v4L2LevelToC2Level(codec, kLevel);
++    const auto found = [](const auto& list, auto value) {
++        return std::find(list.begin(), list.end(), value) != list.end();
++    };
++    if (profile == C2Config::PROFILE_UNUSED || level == C2Config::LEVEL_UNUSED ||
++        !found(profiles, profile) || !found(levels, level)) return caps;
++    // A single verified stream geometry, never a guessed range.
++    v4l2_frmsizeenum frame{};
++    frame.pixel_format = V4L2_PIX_FMT_H264;
++    bool geometry = false;
++    while (frame.index < 256 && device->ioctl(VIDIOC_ENUM_FRAMESIZES, &frame) == 0) {
++        if (frame.type == V4L2_FRMSIZE_TYPE_DISCRETE) {
++            geometry = frame.discrete.width == kWidth && frame.discrete.height == kHeight;
++        } else if (frame.type == V4L2_FRMSIZE_TYPE_STEPWISE ||
++                   frame.type == V4L2_FRMSIZE_TYPE_CONTINUOUS) {
++            const auto& f = frame.stepwise;
++            geometry = f.step_width && f.step_height &&
++              kWidth >= f.min_width && kWidth <= f.max_width &&
++              kHeight >= f.min_height && kHeight <= f.max_height &&
++              (kWidth-f.min_width) % f.step_width == 0 &&
++              (kHeight-f.min_height) % f.step_height == 0;
++        }
++        if (geometry) break;
++        ++frame.index;
++    }
++    if (!geometry) return caps;
++    SupportedProfile sp{};
++    sp.profile = profile;
++    sp.min_resolution = sp.max_resolution = ui::Size(kWidth,kHeight);
++    caps.supportedProfiles = {sp};
++    caps.supportedLevels = {level};
++    caps.defaultProfile = profile;
++    caps.defaultLevel = level;
+     return caps;
+ }
+ 
+@@ -2369,6 +2284,14 @@ bool V4L2Device::startPolling(scoped_refptr<base::SequencedTaskRunner> taskRunne
+                               base::RepeatingClosure errorCallback) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(mClientSequenceChecker);
+ 
++    if (!mDevicePollInterruptFd.is_valid()) {
++    mDevicePollInterruptFd.reset(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
++    if (!mDevicePollInterruptFd.is_valid()) {
++        ALOGE("Failed creating a poll interrupt fd");
++        return false;
++    }
++
++    }
+     if (!mDevicePoller) {
+         mDevicePoller = std::make_unique<android::V4L2DevicePoller>(this, "V4L2DeviceThreadPoller",
+                                                                     std::move(taskRunner));
+@@ -2381,6 +2304,14 @@ bool V4L2Device::startPolling(scoped_refptr<base::SequencedTaskRunner> taskRunne
+     return ret;
+ }
+ 
++bool V4L2Device::closeMmapDecoderSession() {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(mClientSequenceChecker);
++    const bool stopped = stopPolling();
++    closeDevice();
++    for (const auto& entry : mQueues) entry.second->forgetAfterDeviceClose();
++    return stopped;
++}
++
+ bool V4L2Device::stopPolling() {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(mClientSequenceChecker);
+ 
+@@ -2441,12 +2372,25 @@ bool V4L2Device::hasCapabilities(uint32_t capabilities) {
+     return (caps.capabilities & capabilities) == capabilities;
+ }
+ 
+-bool V4L2Device::openDevicePath(const std::string& path, Type /*type*/) {
++bool V4L2Device::openDevicePath(const std::string& path, Type type) {
+     ALOG_ASSERT(!mDeviceFd.is_valid());
+-
+-    mDeviceFd.reset(HANDLE_EINTR(::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC)));
++    if (type != Type::kDecoder || path.substr(0, 5) != "/dev/" ||
++        !flame_venus::videoNode(path.substr(5))) return false;
++    mDeviceFd.reset(HANDLE_EINTR(::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)));
+     if (!mDeviceFd.is_valid()) return false;
+-
++    struct stat st{};
++    struct v4l2_capability caps{};
++    if (fstat(mDeviceFd.get(), &st) != 0 || !S_ISCHR(st.st_mode) ||
++        ioctl(VIDIOC_QUERYCAP, &caps) != 0 ||
++        !flame_venus::venusDecoder(caps)) {
++        mDeviceFd.reset();
++        return false;
++    }
++    // Only use the exact node captured by the native proof, no scan/open of
++    // unrelated cameras. The HAL may lack generic sysfs read permission.
++    if (major(st.st_rdev) != 81 || path != flame_venus::kVideoNode) {
++        mDeviceFd.reset(); return false;
++    }
+     return true;
+ }
+ 
+@@ -2457,52 +2401,23 @@ void V4L2Device::closeDevice() {
+ }
+ 
+ // static
+-const V4L2Device::DeviceInfos& V4L2Device::getDeviceInfosForType(V4L2Device::Type type) {
+-    // video input/output devices are registered as /dev/videoX in V4L2.
+-    static constexpr const char* kVideoDevicePattern = "/dev/video";
+-    static const DeviceInfos sNoDevices = {};
+-    static std::mutex sDeviceInfosCacheLock;
+-    static std::map<Type, DeviceInfos> sDeviceInfosCache;
+-
+-    std::lock_guard lock(sDeviceInfosCacheLock);
+-    if (sDeviceInfosCache.find(type) != sDeviceInfosCache.end()) {
+-        return sDeviceInfosCache[type];
+-    }
+-
+-    v4l2_buf_type bufType;
+-    switch (type) {
+-    case Type::kDecoder:
+-        bufType = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+-        break;
+-    case Type::kEncoder:
+-        bufType = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+-        break;
+-    default:
+-        ALOGE("Only decoder and encoder types are supported!!");
+-        return sNoDevices;
+-    }
+-
+-    DeviceInfos deviceInfos;
+-    for (int i = 0; i < 10; ++i) {
+-        std::string path = base::StringPrintf("%s%d", kVideoDevicePattern, i);
+-
+-        scoped_refptr<V4L2Device> device = V4L2Device::create();
+-        if (!device->openDevicePath(path, type)) {
+-            continue;
+-        }
+-
+-        const auto& supportedPixelformats = device->enumerateSupportedPixelformats(bufType);
+-        if (!supportedPixelformats.empty()) {
+-            ALOGV("Found device: %s", path.c_str());
+-            deviceInfos.push_back(std::make_pair(path, supportedPixelformats));
+-        }
+-
+-        device->closeDevice();
+-    }
+-
+-    sDeviceInfosCache[type] = deviceInfos;
+-
+-    return sDeviceInfosCache[type];
++V4L2Device::DeviceInfos V4L2Device::getDeviceInfosForType(V4L2Device::Type type) {
++    DeviceInfos devices;
++    if (type != Type::kDecoder) return devices;
++    const std::string_view node(flame_venus::kVideoNode);
++    if (!flame_venus::kVerified || node.size()<=5 || node.substr(0,5)!="/dev/" ||
++        !flame_venus::videoNode(node.substr(5))) return devices;
++    const std::string path = flame_venus::kVideoNode;
++    auto device = V4L2Device::create();
++    if (!device->openDevicePath(path,type)) return devices;
++    auto input = device->enumerateSupportedPixelformats(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++    auto output = device->enumerateSupportedPixelformats(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++    if (std::find(input.begin(),input.end(),V4L2_PIX_FMT_H264)!=input.end() &&
++        std::find(output.begin(),output.end(),V4L2_PIX_FMT_NV12)!=output.end()) {
++        devices.emplace_back(path,std::vector<uint32_t>{V4L2_PIX_FMT_H264});
++    }
++    device->closeDevice();
++    return devices;
+ }
+ 
+ std::string V4L2Device::getDevicePathFor(Type type, uint32_t pixFmt) {
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2ComponentFactory.h b/v4l2/include/v4l2_codec2/v4l2/V4L2ComponentFactory.h
+index 2c25628..6d301ff 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2ComponentFactory.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2ComponentFactory.h
+@@ -16,13 +16,12 @@ namespace android {
+ 
+ struct SupportedCapabilities;
+ class DecodeInterface;
+-class EncodeInterface;
+ 
+ class V4L2ComponentFactory : public C2ComponentFactory {
+ public:
+     static std::unique_ptr<V4L2ComponentFactory> create(
+             const std::string& componentName, std::shared_ptr<C2ReflectorHelper> reflector);
+-    V4L2ComponentFactory(const std::string& componentName, bool isEncoder,
++    V4L2ComponentFactory(const std::string& componentName,
+                          std::shared_ptr<C2ReflectorHelper> reflector);
+     ~V4L2ComponentFactory() override = default;
+ 
+@@ -34,13 +33,10 @@ public:
+                                 InterfaceDeleter deleter) override;
+ 
+ private:
+-    c2_status_t createEncodeInterface(std::shared_ptr<EncodeInterface>* intfImpl);
+     c2_status_t createDecodeInterface(std::shared_ptr<DecodeInterface>* intfImpl);
+ 
+     const std::string mComponentName;
+-    const bool mIsEncoder;
+     std::shared_ptr<C2ReflectorHelper> mReflector;
+-    std::unique_ptr<SupportedCapabilities> mCapabilites;
+ };
+ 
+ }  // namespace android
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+index e537f0c..a5b11d3 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -9,13 +9,17 @@
+ 
+ #include <cstdint>
+ #include <memory>
++#include <deque>
++#include <map>
++#include <queue>
++#include <set>
++#include <chrono>
+ #include <optional>
+ #include <utility>
+ 
+ #include <base/callback.h>
+ #include <base/memory/weak_ptr.h>
+ 
+-#include <ui/GraphicBuffer.h>
+ #include <ui/Rect.h>
+ #include <ui/Size.h>
+ #include <v4l2_codec2/common/Fourcc.h>
+@@ -23,7 +27,6 @@
+ #include <v4l2_codec2/components/VideoDecoder.h>
+ #include <v4l2_codec2/components/VideoFrame.h>
+ #include <v4l2_codec2/components/VideoFramePool.h>
+-#include <v4l2_codec2/plugin_store/DmabufHelpers.h>
+ #include <v4l2_codec2/v4l2/V4L2Device.h>
+ 
+ namespace android {
+@@ -31,8 +34,7 @@ namespace android {
+ // Currently we only support flexible pixel 420 format YCBCR_420_888 in Android.
+ // Here is the list of flexible 420 format.
+ constexpr std::initializer_list<uint32_t> kSupportedOutputFourccs = {
+-        Fourcc::YU12, Fourcc::YV12, Fourcc::YM12, Fourcc::YM21,
+-        Fourcc::NV12, Fourcc::NV21, Fourcc::NM12, Fourcc::NM21,
++        Fourcc::NV12,
+ };
+ 
+ class V4L2Decoder : public VideoDecoder {
+@@ -48,119 +50,64 @@ public:
+     void flush() override;
+ 
+ private:
+-    static constexpr size_t kNumInputBuffers = 16;
+-
+-    enum class State {
+-        Idle,  // Not received any decode buffer after initialized, flushed, or drained.
+-        Decoding,
+-        Draining,
+-        Error,
+-    };
+-    static const char* StateToString(State state);
+-
++    static constexpr size_t kNumInputBuffers = 4;
++    static constexpr size_t kMaxBuffers = 32;
++    enum class State { Idle, Decoding, Draining, Error };
+     struct DecodeRequest {
+-        DecodeRequest(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB decodeCb)
+-              : buffer(std::move(buffer)), decodeCb(std::move(decodeCb)) {}
+-        DecodeRequest(DecodeRequest&&) = default;
+-        ~DecodeRequest() = default;
+-
+-        std::unique_ptr<ConstBitstreamBuffer> buffer;  // nullptr means Drain
++        std::unique_ptr<ConstBitstreamBuffer> buffer;
+         DecodeCB decodeCb;
+     };
+ 
+     V4L2Decoder(uint32_t debugStreamId, scoped_refptr<::base::SequencedTaskRunner> taskRunner);
+-    bool start(const VideoCodec& codec, const size_t inputBufferSize,
+-               const size_t minNumOutputBuffers, GetPoolCB getPoolCb, OutputCB outputCb,
+-               ErrorCB errorCb, bool isSecure);
+-    bool setupInputFormat(const uint32_t inputPixelFormat, const size_t inputBufferSize);
+-
+-    // Sets minimal resolution and allocates minimal amount of output buffers for
+-    // drain done signaling.
+-    bool setupInitialOutput();
+-    // Find the first output format and sets output to its minimal resolution.
+-    bool setupMinimalOutputFormat();
+-    // Allocates the at least |minOutputBuffersCount| of output buffers using set format
+-    bool startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memory memory);
+-
+-    void pumpDecodeRequest();
+-
+-    void serviceDeviceTask(bool event);
+-    bool dequeueResolutionChangeEvent();
+-    bool changeResolution();
+-    bool setupOutputFormat(const ui::Size& size);
+-
++    bool start(const VideoCodec&, size_t, size_t, GetPoolCB, OutputCB, ErrorCB, bool);
++    bool openSession();
++    bool closeSession();
++    bool setupCapture();
++    bool queueCapture(size_t id);
++    bool pumpDecodeRequest();
++    bool serviceEvents();
++    bool serviceInput();
++    bool serviceCapture();
++    bool sendV4L2DecoderCmd(bool start, bool tryOnly = false);
+     void tryFetchVideoFrame();
+     void onVideoFrameReady(std::optional<VideoFramePool::FrameWithBlockId> frameWithBlockId);
+-
+-    std::optional<size_t> getNumOutputBuffers();
+-    std::optional<struct v4l2_format> getFormatInfo();
+-    Rect getVisibleRect(const ui::Size& codedSize);
+-    bool sendV4L2DecoderCmd(bool start);
+-    bool tryV4L2DecoderCmd(bool start);
+-
+-    void setState(State newState);
++    void finishDrain();
++    void scheduleTick();
++    void tick();
++    void progress();
++    void cancelRequests(DecodeStatus status);
+     void onError();
+ 
+-    uint32_t mDebugStreamId;
+-
++    const uint32_t mDebugStreamId;
++    uint32_t mOutputStride = 0;
++    uint64_t mOutputSizeImage = 0;
++    size_t mInputBufferSize = 0;
++    size_t mMinNumOutputBuffers = 0;
++    GetPoolCB mGetPoolCb;
++    OutputCB mOutputCb;
++    ErrorCB mErrorCb;
++    DecodeCB mDrainCb;
+     std::unique_ptr<VideoFramePool> mVideoFramePool;
+-
+     scoped_refptr<V4L2Device> mDevice;
+     scoped_refptr<V4L2Queue> mInputQueue;
+     scoped_refptr<V4L2Queue> mOutputQueue;
+-
+-    // Contains the initial EOS buffer, until DRC event is dequeued.
+-    sp<GraphicBuffer> mInitialEosBuffer;
+-
+     std::queue<DecodeRequest> mDecodeRequests;
+     std::map<int32_t, DecodeCB> mPendingDecodeCbs;
+-    // Marks that we need to wait for DRC before drain can complete.
+-    bool mPendingDRC = false;
+-    // Holds information about secure playback, which won't allow decoder to
+-    // access frames in order to provide extra meta information (like checking
+-    // for pending DRC).
+-    bool mIsSecure;
+-    VideoCodec mCodec;
+-
+-    // Tracks the last DMA buffer ID which was used for a given V4L2 input
+-    // buffer ID. Used to try to avoid re-importing buffers.
+-    unique_id_t mLastDmaBufferId[kNumInputBuffers];
+-
+-    // The next input buffer ID to allocate. Note that since we don't un-allocate
+-    // ids, all entries less than this in mLastDmaBufferId are valid.
+-    size_t mNextInputBufferId = 0;
+-
+-    size_t mMinNumOutputBuffers = 0;
+-    GetPoolCB mGetPoolCb;
+-    OutputCB mOutputCb;
+-    DecodeCB mDrainCb;
+-    ErrorCB mErrorCb;
+-
++    std::set<int32_t> mExpectedFrames;
++    std::deque<V4L2ReadableBufferRef> mPendingCapture;
+     ui::Size mCodedSize;
+     Rect mVisibleRect;
+-
+-    // Currently enqueued frame at the deocder device, mapped using V4L2 buffer ID.
+-    std::map<size_t, std::unique_ptr<VideoFrame>> mFrameAtDevice;
+-
+-    // A queue of previously enqueued frames, that were returned during flush
+-    // (STREAMOFF). Those frames will be reused as soon as `tryFetchVideoFrame`
+-    // is called. This is a workaround for b/297228544 and helps with general
+-    // responsiveness of the video playback due to b/270003218.
+-    std::queue<std::pair<size_t, std::unique_ptr<VideoFrame>>> mReuseFrameQueue;
+-
+-    // Block IDs can be arbitrarily large, but we only have a limited number of
+-    // buffers. This maintains an association between a block ID and a specific
+-    // V4L2 buffer index.
+-    std::map<size_t, size_t> mBlockIdToV4L2Id;
+-
++    bool mSourceSeen = false;
++    bool mLastSeen = false;
++    bool mEosSeen = false;
++    bool mTickPending = false;
++    bool mFetchPending = false;
+     State mState = State::Idle;
+-
++    std::chrono::steady_clock::time_point mLastProgress;
+     scoped_refptr<::base::SequencedTaskRunner> mTaskRunner;
+-
+     ::base::WeakPtr<V4L2Decoder> mWeakThis;
+     ::base::WeakPtrFactory<V4L2Decoder> mWeakThisFactory{this};
+ };
+ 
+-}  // namespace android
+-
+-#endif  // ANDROID_V4L2_CODEC2_V4L2_V4L2_DECODER_H
++} // namespace android
++#endif
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
+index 29d4a2e..d275c27 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
+@@ -135,7 +135,9 @@ private:
+ 
+     std::unique_ptr<V4L2BufferRefBase> mBufferData;
+ 
+-    SEQUENCE_CHECKER(mSequenceChecker);
++#if DCHECK_IS_ON()
++    ::base::SequenceChecker mSequenceChecker;
++#endif
+ };
+ 
+ // A reference to a read-only, dequeued buffer.
+@@ -151,6 +153,8 @@ class V4L2ReadableBuffer : public ::base::RefCountedThreadSafe<V4L2ReadableBuffe
+ public:
+     // Returns whether the V4L2_BUF_FLAG_LAST flag is set for this buffer.
+     bool isLast() const;
++    bool isError() const;
++    size_t getPlaneSize(size_t plane) const;
+     // Returns whether the V4L2_BUF_FLAG_KEYFRAME flag is set for this buffer.
+     bool isKeyframe() const;
+     // Return the timestamp set by the driver on this buffer.
+@@ -182,7 +186,9 @@ private:
+ 
+     std::unique_ptr<V4L2BufferRefBase> mBufferData;
+ 
+-    SEQUENCE_CHECKER(mSequenceChecker);
++#if DCHECK_IS_ON()
++    ::base::SequenceChecker mSequenceChecker;
++#endif
+ };
+ 
+ // Shortcut for naming consistency.
+@@ -334,10 +340,14 @@ private:
+     V4L2Queue(scoped_refptr<V4L2Device> dev, enum v4l2_buf_type type,
+               ::base::OnceClosure destroyCb);
+     friend class V4L2QueueFactory;
++    friend class V4L2Device;
++    void forgetAfterDeviceClose();
+     friend class V4L2BufferRefBase;
+     friend class ::base::RefCountedThreadSafe<V4L2Queue>;
+ 
+-    SEQUENCE_CHECKER(mSequenceChecker);
++#if DCHECK_IS_ON()
++    ::base::SequenceChecker mSequenceChecker;
++#endif
+ 
+     ::base::WeakPtrFactory<V4L2Queue> mWeakThisFactory{this};
+ };
+@@ -479,6 +489,9 @@ public:
+     // Stop polling this V4L2Device if polling was active. No new events will be posted after this
+     // method has returned.
+     bool stopPolling();
++    // Caller must release every outstanding readable/writable ref first.
++    // Close real fd even when STREAMOFF failed; discard only local queue state.
++    bool closeMmapDecoderSession();
+     // Schedule a polling event if polling is enabled. This method is intended to be called from
+     // V4L2Queue, clients should not need to call it directly.
+     void schedulePoll();
+@@ -502,7 +515,7 @@ private:
+     using DeviceInfos = std::vector<std::pair<std::string, std::vector<uint32_t>>>;
+ 
+     // Enumerate all V4L2 devices on the system for |type| and return them
+-    static const DeviceInfos& getDeviceInfosForType(V4L2Device::Type type);
++    static DeviceInfos getDeviceInfosForType(V4L2Device::Type type);
+ 
+     friend class ::base::RefCountedThreadSafe<V4L2Device>;
+     V4L2Device(uint32_t debugStreamId);
+@@ -543,7 +556,9 @@ private:
+     // ready to be dequeued.
+     std::unique_ptr<android::V4L2DevicePoller> mDevicePoller;
+ 
+-    SEQUENCE_CHECKER(mClientSequenceChecker);
++#if DCHECK_IS_ON()
++    ::base::SequenceChecker mClientSequenceChecker;
++#endif
+ };
+ 
+ }  // namespace android

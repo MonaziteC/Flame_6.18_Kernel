@@ -1,0 +1,47 @@
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -19,6 +19,8 @@
+ #include "hfi_parser.h"
+ #include "core.h"
+ #include <linux/capability.h>
++#include <linux/cred.h>
++#include <linux/user_namespace.h>
+ #include <linux/sizes.h>
+ #include "helpers.h"
+ #include "vdec.h"
+@@ -2093,6 +2095,26 @@
+ 	return vb2_queue_init(dst_vq);
+ }
+ 
++/* Experimental follow-up only: enable at module load AFTER native decode
++ * proof. No SELinux relaxation or added Linux capability. VFS DAC and the
++ * platform's video_device LSM checks have already run before this callback.
++ * Restrict the ordinary path to Android's actual initial-userns mediacodec
++ * identity and supplementary camera group, matching stock HAL launch.
++ */
++static bool flame_android_c2;
++module_param(flame_android_c2, bool, 0400);
++MODULE_PARM_DESC(flame_android_c2, "Opt-in tested Flame mediacodec MMAP decoder access");
++
++static bool flame_c2_open_allowed(void)
++{
++	const kuid_t codec_uid = make_kuid(&init_user_ns, 1046); /* AID_MEDIA_CODEC */
++	const kgid_t camera_gid = make_kgid(&init_user_ns, 1006); /* AID_CAMERA */
++
++	return flame_android_c2 && current_user_ns() == &init_user_ns &&
++		uid_eq(current_euid(), codec_uid) && uid_eq(current_fsuid(), codec_uid) &&
++		in_egroup_p(camera_gid);
++}
++
+ static int vdec_open(struct file *file)
+ {
+ 	struct venus_core *core = video_drvdata(file);
+@@ -2105,7 +2127,7 @@
+ 	if (IS_IRIS1(core)) {
+ 		if (!READ_ONCE(core->flame_ready) || test_bit(0, &core->sys_error))
+ 			return -EIO;
+-		if (!capable(CAP_SYS_ADMIN))
++		if (!capable(CAP_SYS_ADMIN) && !flame_c2_open_allowed())
+ 			return -EPERM;
+ 	}
+ 

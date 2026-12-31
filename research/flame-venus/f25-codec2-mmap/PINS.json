@@ -1,0 +1,33 @@
+{
+  "v4l2_codec2_revision": "af9fcc0819b689786af44c2711320414b29b01a3",
+  "android_platform_headers_tag": "android-17.0.0_r1",
+  "pixelos_frameworks_av_branch": "seventeen",
+  "reference_build": 17174557,
+  "reference_target": "aosp_cf_arm64_only_phone-userdebug",
+  "reference_manifest_sha256": "7517f70efaad9ec5c712d70ee8754df3496a9f46fc71843295128c8c2c310c62",
+  "libchrome_commit": "e121fd972dcf72a4354b5190286aa32c37f2d86b",
+  "libchrome_callback_header_git_blob": "07c3dc4985dfa0966526b4b201335dfe977c9264",
+  "libchrome_weakptr_header_git_blob": "6b94b0e8c297f8a99d33796a0b4c3a5dbf330a4a",
+  "libevent_commit": "589cb34d7368a2216a1e708b867a8c2da4e2b654",
+  "modp_b64_commit": "5dac538059455079c873d306d25e0c6c75ea3845",
+  "hidl_gen_sha256": "9a3101a5a1c5db874ad661573cb60b324cea328954a10c9c750dcf3b6bd96863",
+  "codec2_hidl_frozen_hashes": 9,
+  "policy_git_blob": "5d0284f6d913a4969385deefc835dc8621d3804b",
+  "source_archive_sha256": {
+    "external/libchrome@e121fd972dcf72a4354b5190286aa32c37f2d86b/base.tar.gz": "75ac9ff6c8649add4260c2e57816333754dbd99e3f2de19e0565247e629f179b",
+    "external/libchrome@e121fd972dcf72a4354b5190286aa32c37f2d86b/build.tar.gz": "07939dc9dc677d980000463723016d34293aea4959e52148c0e02451bcc00e6d",
+    "external/libchrome@e121fd972dcf72a4354b5190286aa32c37f2d86b/Android.bp": "c1889f9ddea72a5e5ece09d3b4270afd3c0039cc95f8541b1b90a1502f75099b",
+    "external/libchrome@e121fd972dcf72a4354b5190286aa32c37f2d86b/third_party/modp_b64.tar.gz": "1e7bf0ef140b78f567e4ade73c86585a1dae4a43ee049607b7c7a6cdd4fd432d",
+    "external/libchrome@e121fd972dcf72a4354b5190286aa32c37f2d86b/third_party/ashmem.tar.gz": "147e77265710d2b1eef04a91142ed923be63001369e5835397f16ec8831668a1",
+    "external/libevent@589cb34d7368a2216a1e708b867a8c2da4e2b654/root.tar.gz": "e0e8f551172e167a67ca9aa53702cb665b189c2351d08e43cef18df69eb52d6c",
+    "external/modp_b64@5dac538059455079c873d306d25e0c6c75ea3845/root.tar.gz": "f9ba5021ec10c0d6ec687398a9225c84b875ec386744f48335c2fd7c00a13c41"
+  },
+  "source_objects": {
+    "chrome_base": 254,
+    "event": 24,
+    "modp_b64": 1,
+    "codec2": 23
+  },
+  "disabled_source_link_sha256": "ff024da0b97e700f19ef55b8942c767b3a43015589cc3f7422873c8417b2f1d7",
+  "runtime_tested": false
+}

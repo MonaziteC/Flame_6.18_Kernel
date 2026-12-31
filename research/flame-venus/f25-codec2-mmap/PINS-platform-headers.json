@@ -1,0 +1,107 @@
+[
+  {
+    "repo": "frameworks/av",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "media/codec2/components/base/include",
+    "tree": "26a5335ce8e8ffc454dc93c351abcde6c3eb78fe",
+    "tar_sha256": "0ddd49da630a1e2dd341acf7ab682e7f0be24a0b722ed195964400522424d3a6"
+  },
+  {
+    "repo": "frameworks/av",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "media/codec2/core/include",
+    "tree": "9b3251e1fd5955fbb47d2c36b6e679b87874c2cc",
+    "tar_sha256": "a2c095ca984db5a11105fa8ae9882f3a675249f0460544ace5a1f0c28de3277f"
+  },
+  {
+    "repo": "frameworks/av",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "media/codec2/hal/hidl/1.0/utils/include",
+    "tree": "324c6e760ecd30dd9e6c172926132ecc43adc0c8",
+    "tar_sha256": "341800d3d86cb45ff53e115e57e6bbc8f2efe688b9ffce401d2e3c17735ad4b9"
+  },
+  {
+    "repo": "frameworks/av",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "media/codec2/sfplugin/utils",
+    "tree": "a5dec339587b20f09df81a3a06d636a31f020512",
+    "tar_sha256": "0f21eb14eaaa3de1e0143c16a2ba3ae8f3a2329db50b2ba5eab06684e069f140"
+  },
+  {
+    "repo": "frameworks/av",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "media/codec2/vndk/include",
+    "tree": "2cf577e775ebb2ee4846d5def6670f5b3804eadd",
+    "tar_sha256": "9fc377427370c4370ffd59f14a8a3a56e7b34ae7610e806ac00ce40e7718b15a"
+  },
+  {
+    "repo": "frameworks/av",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "media/module/foundation/include",
+    "tree": "27e95204e9e0abf06fbaf816ca5a66a0c8e0f78f",
+    "tar_sha256": "f22ae0af136bc8fb57f10243f60dc6633c1f72dd77ff8da0e4177abd2a155458"
+  },
+  {
+    "repo": "prebuilts/vndk/v34",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "arm64/include/generated-headers/hardware/interfaces/graphics/common/1.0/android.hardware.graphics.common@1.0_genc++_headers/gen",
+    "tree": "5e02cc833e3af07653344a418bb31937d559184f",
+    "tar_sha256": "0891a98587ee33e942c88884e1246b87202f2e9492666d8fe0df8de6d0d1b69c"
+  },
+  {
+    "repo": "hardware/libhardware",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "include_all",
+    "tree": "4dab32fe47d18f25a1d11f1fc132811d574e433a",
+    "tar_sha256": "e9372ed854bc1b3bce17f5244d138f48dde9281d928ec5039d2bc1b37b88a0b3"
+  },
+  {
+    "repo": "system/libhidl",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "base/include",
+    "tree": "5117b54646b461940adb1110f449e0fb02a3f606",
+    "tar_sha256": "c031692da4052e1babcd917f9422b36f166445d51cd24e095f556b3fcae7f57c"
+  },
+  {
+    "repo": "system/libhidl",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "transport/include",
+    "tree": "24c5b24c1e251c70f5aa88875b7539d1dd040bfd",
+    "tar_sha256": "8c9305070ca485c5d0f9002668726ad20192d00e0fb16a03f0d38caba846a93c"
+  },
+  {
+    "repo": "frameworks/native",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "libs/math/include",
+    "tree": "5eced6684ae7ef8a2c82e029ca74f30a347e8020",
+    "tar_sha256": "e07c5922b2c9d3823871afcd3b509f8ac3aaf093b60ca54e06416ac47b648b26"
+  },
+  {
+    "repo": "frameworks/native",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "headers/media_plugin",
+    "tree": "9294eb6c5deb7c11eeaa9173797b7fed5a0ba5a8",
+    "tar_sha256": "6d5ce68018f7e60aee17678ca69591e21ec85a57a9167cbddf081d37f23b89ea"
+  },
+  {
+    "repo": "frameworks/native",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "libs/ui/include",
+    "tree": "9c4eb904841a7f0852a196de82e4e90e3b670a18",
+    "tar_sha256": "c70af05d0c08655bb532fc494f895cf90a50c3b2ed18b3e83d07d9cbcda22743"
+  },
+  {
+    "repo": "system/core",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "libutils/binder/include",
+    "tree": "759504b527c879c3e61ba1710fe32e62cf9ce87c",
+    "tar_sha256": "197467972239de60dafbb2bc6f83135a97ac4a701e6243f4b2109ea0513bc7ef"
+  },
+  {
+    "repo": "system/core",
+    "tag": "refs/tags/android-17.0.0_r1",
+    "path": "libutils/include",
+    "tree": "a12a72fdcfbb0153b67fef13763e226aa09d320e",
+    "tar_sha256": "ffa346f1c4c82375e7dddcde6677ae44da065b1844c3468e704158f514dd9f6f"
+  }
+]

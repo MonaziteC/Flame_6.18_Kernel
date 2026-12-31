@@ -1,0 +1,8 @@
+<!-- Source-only. Do not merge/advertise until accepted native frame proof and audited binary. -->
+<manifest version="1.0" type="device">
+    <hal format="hidl">
+        <name>android.hardware.media.c2</name>
+        <transport>hwbinder</transport>
+        <fqname>@1.0::IComponentStore/flame_venus</fqname>
+    </hal>
+</manifest>
