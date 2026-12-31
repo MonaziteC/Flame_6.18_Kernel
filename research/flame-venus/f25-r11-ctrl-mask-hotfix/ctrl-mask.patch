@@ -1,0 +1,16 @@
+--- a/research/flame-venus/f25-r11-final-host/Test-R11-Venus.ps1
++++ b/research/flame-venus/f25-r11-final-host/Test-R11-Venus.ps1
+@@ -315,7 +315,12 @@
+  $dma2=Find-CoreRecord $rows ($prefix+'SM8150 DMA audit extent=4096 pages=1 ret=0$') $dma1.Index
+  $queue=Find-CoreRecord $rows ($prefix+'SM8150 queue profile=456 header=288 extent=3145728 sfr=4096$') $dma2.Index
+  $resume=Find-CoreRecord $rows ($prefix+'SM8150 SCM remote-state resume=1 ret=0$') $queue.Index
+- $ctrl=Find-CoreRecord $rows ($prefix+'SM8150 CTRL_INIT complete profile=456 status=0x1$') $resume.Index
++ $ctrl=Find-CoreRecord $rows ($prefix+'SM8150 CTRL_INIT complete profile=456 status=0x[0-9a-f]{1,8}$') $resume.Index
++ $statusMatch=[regex]::Match($ctrl.Message,'status=0x([0-9a-f]{1,8})$')
++ Need $statusMatch.Success 'Invalid actual CTRL_INIT status'
++ [uint32]$ctrlStatus=[uint32]::Parse($statusMatch.Groups[1].Value,[Globalization.NumberStyles]::HexNumber,[Globalization.CultureInfo]::InvariantCulture)
++ # Exact kernel tests: error status mask 0xfe is clear, INIT status bit 0 set.
++ Need (($ctrlStatus -band 0xfe) -eq 0 -and ($ctrlStatus -band 1) -eq 1) 'Actual CTRL_INIT error bits or missing init bit'
+  $mask=Find-CoreRecord $rows ($prefix+'SM8150 firmware decoder mask=0x701a$') $ctrl.Index
+  # SYS_INIT completion depends on the decoder mask, not the independent
+  # firmware image-version property callback. If version is present, verify it;
