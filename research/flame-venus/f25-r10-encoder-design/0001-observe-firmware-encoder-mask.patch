@@ -1,0 +1,54 @@
+--- a/drivers/media/platform/qcom/venus/hfi_msgs.c
++++ b/drivers/media/platform/qcom/venus/hfi_msgs.c
+@@ -285,7 +285,8 @@
+ /* A known Coral codec mask must contain H264 for the first hardware test.
+  * Never search arbitrary words for a codec tag; an unknown layout is not proof.
+  */
+-static int flame_sm8150_dec_mask(const u32 *data, u32 words, u32 props, u32 *mask)
++static int flame_sm8150_codec_masks(const u32 *data, u32 words, u32 props,
++				   u32 *mask, u32 *enc_mask)
+ {
+ 	if (!props || props > words)
+ 		return -EINVAL;
+@@ -300,6 +301,7 @@
+ 			if (words < 2 || props > words - 2)
+ 				return -EINVAL;
+ 			*mask = data[0];
++			*enc_mask = data[1]; /* exact stock HFI4 word, observation only */
+ 			return 0;
+ 		case HFI_PROPERTY_PARAM_MAX_SESSIONS_SUPPORTED:
+ 			skip = 1;
+@@ -324,7 +326,7 @@
+ 			      void *packet)
+ {
+ 	struct hfi_msg_sys_init_done_pkt *pkt = packet;
+-	u32 mask = ~0U;
++	u32 mask = ~0U, enc_mask = 0;
+ 	int rem_bytes;
+ 	u32 error;
+ 
+@@ -350,16 +352,20 @@
+ 			error = HFI_ERR_SYS_INVALID_PARAMETER;
+ 			goto done;
+ 		}
+-		ret = flame_sm8150_dec_mask(pkt->data, rem_bytes / sizeof(u32),
+-					   pkt->num_properties, &mask);
++		ret = flame_sm8150_codec_masks(pkt->data, rem_bytes / sizeof(u32),
++					       pkt->num_properties, &mask, &enc_mask);
+ 		if (ret == -EINVAL) {
+ 			error = HFI_ERR_SYS_INVALID_PARAMETER;
+ 			goto done;
+ 		}
+-		if (!ret)
++		if (!ret) {
+ 			dev_info(core->dev, "SM8150 firmware decoder mask=%#x\n", mask);
+-		else
++			dev_info(core->dev, "SM8150 firmware encoder raw mask=%#x (not registered or verified)\n",
++				 enc_mask);
++		} else {
+ 			dev_info(core->dev, "SM8150 decoder mask not established; H264 research only\n");
++			dev_info(core->dev, "SM8150 encoder raw mask not established\n");
++		}
+ 	}
+ 	error = hfi_parser(core, inst, pkt->data, rem_bytes);
+ 	if (!error && IS_IRIS1(core)) {
