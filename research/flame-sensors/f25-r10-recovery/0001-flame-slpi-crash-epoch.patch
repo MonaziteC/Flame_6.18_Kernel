@@ -1,0 +1,86 @@
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -686,13 +686,12 @@
+ MODULE_PARM_DESC(flame_slpi_manual_boot,
+ 		 "Opt in to userspace-managed Pixel 4 SLPI startup");
+ 
+-static bool qcom_pas_flame_slpi_manual(const struct device *dev)
++static bool qcom_pas_flame_slpi_device(const struct device *dev)
+ {
+ 	const char *model;
+ 	struct resource res;
+ 
+-	if (!flame_slpi_manual_boot ||
+-	    !of_machine_is_compatible("google,floral-sm8150") ||
++	if (!of_machine_is_compatible("google,floral-sm8150") ||
+ 	    !of_machine_is_compatible("qcom,sm8150") ||
+ 	    of_property_read_string(of_root, "model", &model) ||
+ 	    strcmp(model, "Google Pixel 4") ||
+@@ -703,6 +702,11 @@
+ 		return false;
+ 
+ 	return res.start == 0x05c00000 && resource_size(&res) == 0x4000;
++}
++
++static bool qcom_pas_flame_slpi_manual(const struct device *dev)
++{
++	return flame_slpi_manual_boot && qcom_pas_flame_slpi_device(dev);
+ }
+ 
+ /*
+@@ -726,16 +730,53 @@
+ }
+ static DEVICE_ATTR_RO(flame_slpi_manual_boot);
+ 
++/*
++ * Read-only physical SLPI crash epoch, independent of the manual-boot
++ * switch (the existing Flame paired boot uses automatic PAS startup).
++ * The remoteproc core already increments crash_cnt when processing a
++ * genuine crash, before recovery. This reports that real counter only;
++ * it does not trigger recovery, signal the DSP or read/write any MMIO.
++ * A consumer must separately verify state=running, the current endpoint,
++ * and the same epoch again after real PD registration/discovery.
++ */
++static bool qcom_pas_flame_slpi_epoch_active(struct device *dev)
++{
++	struct qcom_pas *pas = dev_get_drvdata(dev);
++
++	return pas && pas->rproc && pas->pas_id == 12 &&
++	       qcom_pas_flame_slpi_device(dev);
++}
++
++static ssize_t flame_slpi_crash_count_show(struct device *dev,
++					   struct device_attribute *attr,
++					   char *buf)
++{
++	struct qcom_pas *pas = dev_get_drvdata(dev);
++
++	if (!qcom_pas_flame_slpi_epoch_active(dev))
++		return -ENODEV;
++
++	return sysfs_emit(buf, "%u\n", READ_ONCE(pas->rproc->crash_cnt));
++}
++static DEVICE_ATTR_RO(flame_slpi_crash_count);
++
+ static struct attribute *qcom_pas_attrs[] = {
+ 	&dev_attr_flame_slpi_manual_boot.attr,
++	&dev_attr_flame_slpi_crash_count.attr,
+ 	NULL,
+ };
+ 
+ static umode_t qcom_pas_attr_is_visible(struct kobject *kobj,
+ 				      struct attribute *attr, int n)
+ {
+-	return qcom_pas_flame_slpi_manual_active(kobj_to_dev(kobj)) ?
+-		attr->mode : 0;
++	struct device *dev = kobj_to_dev(kobj);
++
++	if (attr == &dev_attr_flame_slpi_manual_boot.attr)
++		return qcom_pas_flame_slpi_manual_active(dev) ? attr->mode : 0;
++	if (attr == &dev_attr_flame_slpi_crash_count.attr)
++		return qcom_pas_flame_slpi_epoch_active(dev) ? attr->mode : 0;
++
++	return 0;
+ }
+ 
+ static const struct attribute_group qcom_pas_attr_group = {

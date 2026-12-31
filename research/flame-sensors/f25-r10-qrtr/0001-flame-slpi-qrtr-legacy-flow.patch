@@ -1,0 +1,585 @@
+qrtr: preserve real nonblocking Qualcomm credit ABI on Flame SLPI
+
+The shipping Android QRTR QCCI client uses MSG_DONTWAIT and waits for
+a zero-length datagram after EAGAIN. ACK drops the flag at high
+watermark and waits indefinitely under the socket lock. Restore the
+stock Coral behavior only for direct userspace on Flame's physical
+sensor DSP endpoint. The real matching RESUME_TX is the sole source of
+credit notifications; no QMI response or disconnected peer is invented.
+Bound and cancel per-socket waiters without port identity reuse.
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -91,6 +91,7 @@
+ 	struct sock sk;
+ 	struct sockaddr_qrtr us;
+ 	struct sockaddr_qrtr peer;
++	atomic_t legacy_waiters;
+ };
+ 
+ static inline struct qrtr_sock *qrtr_sk(struct sock *sk)
+@@ -132,6 +133,12 @@
+ 	struct xarray qrtr_tx_flow;
+ 	struct mutex qrtr_tx_lock; /* for qrtr_tx_flow */
+ 
++	/* Direct Flame SLPI userspace compatibility; all other endpoints
++	 * retain upstream flow control and never receive credit datagrams.
++	 */
++	bool legacy_flow;
++	atomic_t legacy_waiters;
++
+ 	struct sk_buff_head rx_queue;
+ 	struct list_head item;
+ };
+@@ -142,15 +149,30 @@
+  * @pending: number of waiting senders
+  * @tx_failed: indicates that a message with confirm_rx flag was lost
+  */
++struct qrtr_legacy_waiter {
++	struct list_head item;
++	struct sock *sk;
++	struct sk_buff *credit;
++};
++
+ struct qrtr_tx_flow {
+ 	struct wait_queue_head resume_tx;
+ 	int pending;
+ 	int tx_failed;
++	struct list_head legacy_waiters; /* protected by resume_tx.lock */
++	unsigned int legacy_count;
+ };
+ 
+ #define QRTR_TX_FLOW_HIGH	10
+ #define QRTR_TX_FLOW_LOW	5
+ 
++/* Bound additional lifetime/memory independently of the upstream flow
++ * table. One record per socket per flow, with an already allocated
++ * zero-length skb so the real RX credit needs no waiter allocation.
++ */
++#define QRTR_LEGACY_FLOW_WAITERS	64
++#define QRTR_LEGACY_NODE_WAITERS	256
++
+ static int qrtr_local_enqueue(struct qrtr_node *node, struct sk_buff *skb,
+ 			      int type, struct sockaddr_qrtr *from,
+ 			      struct sockaddr_qrtr *to);
+@@ -160,6 +182,134 @@
+ static struct qrtr_sock *qrtr_port_lookup(int port);
+ static void qrtr_port_put(struct qrtr_sock *ipc);
+ 
++/* Caller holds flow->resume_tx.lock (or owns an unpublished/dead node).
++ * Cancelled or disconnected waiters must not receive a synthetic credit.
++ */
++static void qrtr_legacy_drop(struct qrtr_node *node,
++			     struct qrtr_tx_flow *flow,
++			     struct qrtr_legacy_waiter *waiter)
++{
++	list_del(&waiter->item);
++	flow->legacy_count--;
++	atomic_dec(&node->legacy_waiters);
++	atomic_dec(&qrtr_sk(waiter->sk)->legacy_waiters);
++	kfree_skb(waiter->credit);
++	sock_put(waiter->sk);
++	kfree(waiter);
++}
++
++/* Caller has serialized the flow, or owns it after node release. */
++static void qrtr_legacy_clear_flow(struct qrtr_node *node,
++				   struct qrtr_tx_flow *flow)
++{
++	struct qrtr_legacy_waiter *waiter, *tmp;
++
++	list_for_each_entry_safe(waiter, tmp, &flow->legacy_waiters, item)
++		qrtr_legacy_drop(node, flow, waiter);
++}
++
++/* This is the exact old Qualcomm EAGAIN/credit contract, scoped to
++ * userspace on the physical sensor endpoint. No sleep at the watermark.
++ * Use the real sending socket, not a subsequently reused port number.
++ */
++static int qrtr_legacy_wait(struct qrtr_node *node,
++			    struct qrtr_tx_flow *flow, struct sock *sk)
++{
++	struct qrtr_legacy_waiter *waiter;
++
++	list_for_each_entry(waiter, &flow->legacy_waiters, item)
++		if (waiter->sk == sk)
++			return -EAGAIN;
++
++	if (flow->legacy_count >= QRTR_LEGACY_FLOW_WAITERS)
++		return -ENOBUFS;
++	if (atomic_inc_return(&node->legacy_waiters) > QRTR_LEGACY_NODE_WAITERS) {
++		atomic_dec(&node->legacy_waiters);
++		return -ENOBUFS;
++	}
++
++	waiter = kzalloc(sizeof(*waiter), GFP_ATOMIC);
++	if (!waiter)
++		goto err_count;
++	waiter->credit = alloc_skb(0, GFP_ATOMIC);
++	if (!waiter->credit) {
++		kfree(waiter);
++		goto err_count;
++	}
++	waiter->sk = sk;
++	sock_hold(sk);
++	atomic_inc(&qrtr_sk(sk)->legacy_waiters);
++	list_add_tail(&waiter->item, &flow->legacy_waiters);
++	flow->legacy_count++;
++	return -EAGAIN;
++
++err_count:
++	atomic_dec(&node->legacy_waiters);
++	return -ENOMEM;
++}
++
++/* Called ONLY for a parsed, matching real remote RESUME_TX under the
++ * same flow lock used by port removal. Keep it atomic with cancellation,
++ * so close/rebind cannot race a late enqueue into a purged socket queue.
++ */
++static void qrtr_legacy_resume(struct qrtr_node *node,
++			       struct qrtr_tx_flow *flow,
++			       u32 remote_node, u32 remote_port)
++{
++	struct qrtr_legacy_waiter *waiter, *tmp;
++	struct qrtr_cb *cb;
++	int err;
++
++	list_for_each_entry_safe(waiter, tmp, &flow->legacy_waiters, item) {
++		if (READ_ONCE(node->ep) &&
++		    !sock_flag(waiter->sk, SOCK_DEAD)) {
++			cb = (struct qrtr_cb *)waiter->credit->cb;
++			memset(cb, 0, sizeof(*cb));
++			cb->src_node = remote_node;
++			cb->src_port = remote_port;
++			cb->type = QRTR_TYPE_RESUME_TX;
++			err = sock_queue_rcv_skb(waiter->sk, waiter->credit);
++			if (!err)
++				waiter->credit = NULL;
++			else
++				pr_warn_ratelimited("qrtr: Flame SLPI real credit enqueue failed %d port=%u:%u\n",
++						    err, remote_node, remote_port);
++		}
++		qrtr_legacy_drop(node, flow, waiter);
++	}
++}
++
++/* Called with the socket locked, before its bound port changes or is
++ * erased. Serialize with RX credits without taking a socket lock in
++ * interrupt context. Do not send protocol data on cleanup.
++ */
++static void qrtr_legacy_cancel_socket(struct sock *sk)
++{
++	struct qrtr_legacy_waiter *waiter, *tmp;
++	struct qrtr_tx_flow *flow;
++	struct qrtr_node *node;
++	unsigned long index;
++
++	if (!atomic_read(&qrtr_sk(sk)->legacy_waiters))
++		return;
++
++	mutex_lock(&qrtr_node_lock);
++	list_for_each_entry(node, &qrtr_all_nodes, item) {
++		if (!node->legacy_flow)
++			continue;
++		mutex_lock(&node->qrtr_tx_lock);
++		xa_for_each(&node->qrtr_tx_flow, index, flow) {
++			spin_lock_irq(&flow->resume_tx.lock);
++			list_for_each_entry_safe(waiter, tmp, &flow->legacy_waiters, item)
++				if (waiter->sk == sk)
++					qrtr_legacy_drop(node, flow, waiter);
++			spin_unlock_irq(&flow->resume_tx.lock);
++		}
++		mutex_unlock(&node->qrtr_tx_lock);
++	}
++	mutex_unlock(&qrtr_node_lock);
++}
++
+ /* Release node resources and free the node.
+  *
+  * Do not call directly, use qrtr_node_release.  To be used with
+@@ -189,9 +339,11 @@
+ 
+ 	skb_queue_purge(&node->rx_queue);
+ 
+-	/* Free tx flow counters */
+-	xa_for_each(&node->qrtr_tx_flow, index, flow)
++	/* Free tx flow counters and any abandoned legacy waiters. */
++	xa_for_each(&node->qrtr_tx_flow, index, flow) {
++		qrtr_legacy_clear_flow(node, flow);
+ 		kfree(flow);
++	}
+ 	xa_destroy(&node->qrtr_tx_flow);
+ 	kfree(node);
+ }
+@@ -223,18 +375,31 @@
+ 	u64 remote_node = le32_to_cpu(pkt->client.node);
+ 	u32 remote_port = le32_to_cpu(pkt->client.port);
+ 	struct qrtr_tx_flow *flow;
+-	unsigned long key;
++	unsigned long key, flags;
++
++	/* The stock credit ABI also validates the control payload command.
++	 * For other endpoints preserve the upstream parser's behavior.
++	 */
++	if (node->legacy_flow &&
++	    le32_to_cpu(pkt->cmd) != QRTR_TYPE_RESUME_TX)
++		goto out;
+ 
+ 	key = remote_node << 32 | remote_port;
+ 
+ 	flow = xa_load(&node->qrtr_tx_flow, key);
+ 	if (flow) {
+-		spin_lock(&flow->resume_tx.lock);
++		spin_lock_irqsave(&flow->resume_tx.lock, flags);
+ 		flow->pending = 0;
+-		spin_unlock(&flow->resume_tx.lock);
++		if (node->legacy_flow && flow->legacy_count) {
++			pr_info_ratelimited("qrtr: Flame SLPI real RESUME_TX port=%llu:%u waiters=%u\n",
++					    remote_node, remote_port, flow->legacy_count);
++			qrtr_legacy_resume(node, flow, remote_node, remote_port);
++		}
++		spin_unlock_irqrestore(&flow->resume_tx.lock, flags);
+ 		wake_up_interruptible_all(&flow->resume_tx);
+ 	}
+ 
++out:
+ 	consume_skb(skb);
+ }
+ 
+@@ -254,7 +419,7 @@
+  * Return: 1 if confirm_rx should be set, 0 otherwise or errno failure
+  */
+ static int qrtr_tx_wait(struct qrtr_node *node, int dest_node, int dest_port,
+-			int type)
++			int type, struct sock *sk, unsigned int flags)
+ {
+ 	unsigned long key = (u64)dest_node << 32 | dest_port;
+ 	struct qrtr_tx_flow *flow;
+@@ -271,6 +436,7 @@
+ 		flow = kzalloc(sizeof(*flow), GFP_KERNEL);
+ 		if (flow) {
+ 			init_waitqueue_head(&flow->resume_tx);
++			INIT_LIST_HEAD(&flow->legacy_waiters);
+ 			if (xa_err(xa_store(&node->qrtr_tx_flow, key, flow,
+ 					    GFP_KERNEL))) {
+ 				kfree(flow);
+@@ -285,13 +451,33 @@
+ 		return 1;
+ 
+ 	spin_lock_irq(&flow->resume_tx.lock);
++	/*
++	 * Limit the compatibility credit ABI to the endpoint's original
++	 * directly assigned remote node, not a bridged alias, kernel
++	 * QMI socket, blocking caller or other transport.
++	 */
++	if (node->legacy_flow && (flags & MSG_DONTWAIT) && sk &&
++	    !sk->sk_kern_sock && dest_node == READ_ONCE(node->nid) &&
++	    READ_ONCE(node->ep) && !flow->tx_failed &&
++	    flow->pending >= QRTR_TX_FLOW_HIGH) {
++		confirm_rx = qrtr_legacy_wait(node, flow, sk);
++		pr_info_ratelimited("qrtr: Flame SLPI nonblocking full port=%u:%u pending=%d waiters=%u ret=%d\n",
++				    dest_node, dest_port, flow->pending,
++				    flow->legacy_count, confirm_rx);
++		goto out_unlock;
++	}
++	if (node->legacy_flow && (flags & MSG_DONTWAIT) && sk &&
++	    !sk->sk_kern_sock && dest_node != READ_ONCE(node->nid) &&
++	    flow->pending >= QRTR_TX_FLOW_HIGH)
++		pr_warn_ratelimited("qrtr: Flame SLPI bridged alias not opted in port=%u:%u primary=%u\n",
++				    dest_node, dest_port, READ_ONCE(node->nid));
+ 	ret = wait_event_interruptible_locked_irq(flow->resume_tx,
+ 						  flow->pending < QRTR_TX_FLOW_HIGH ||
+ 						  flow->tx_failed ||
+-						  !node->ep);
++						  !READ_ONCE(node->ep));
+ 	if (ret < 0) {
+ 		confirm_rx = ret;
+-	} else if (!node->ep) {
++	} else if (!READ_ONCE(node->ep)) {
+ 		confirm_rx = -EPIPE;
+ 	} else if (flow->tx_failed) {
+ 		flow->tx_failed = 0;
+@@ -300,6 +486,7 @@
+ 		flow->pending++;
+ 		confirm_rx = flow->pending == QRTR_TX_FLOW_LOW;
+ 	}
++out_unlock:
+ 	spin_unlock_irq(&flow->resume_tx.lock);
+ 
+ 	return confirm_rx;
+@@ -329,19 +516,25 @@
+ 		spin_lock_irq(&flow->resume_tx.lock);
+ 		flow->tx_failed = 1;
+ 		spin_unlock_irq(&flow->resume_tx.lock);
++		/* A failed confirm did not grant any remote credit. Wake
++		 * blocking senders only so the next real attempt may retry.
++		 */
++		if (node->legacy_flow)
++			wake_up_interruptible_all(&flow->resume_tx);
+ 	}
+ }
+ 
+ /* Pass an outgoing packet socket buffer to the endpoint driver. */
+-static int qrtr_node_enqueue(struct qrtr_node *node, struct sk_buff *skb,
+-			     int type, struct sockaddr_qrtr *from,
+-			     struct sockaddr_qrtr *to)
++static int qrtr_node_enqueue_flags(struct qrtr_node *node, struct sk_buff *skb,
++				   int type, struct sockaddr_qrtr *from,
++				   struct sockaddr_qrtr *to, unsigned int flags)
+ {
+ 	struct qrtr_hdr_v1 *hdr;
+ 	size_t len = skb->len;
+ 	int rc, confirm_rx;
+ 
+-	confirm_rx = qrtr_tx_wait(node, to->sq_node, to->sq_port, type);
++	confirm_rx = qrtr_tx_wait(node, to->sq_node, to->sq_port, type,
++				  skb->sk, flags);
+ 	if (confirm_rx < 0) {
+ 		kfree_skb(skb);
+ 		return confirm_rx;
+@@ -382,6 +575,13 @@
+ 	return rc;
+ }
+ 
++static int qrtr_node_enqueue(struct qrtr_node *node, struct sk_buff *skb,
++			     int type, struct sockaddr_qrtr *from,
++			     struct sockaddr_qrtr *to)
++{
++	return qrtr_node_enqueue_flags(node, skb, type, from, to, 0);
++}
++
+ /* Lookup node by id.
+  *
+  * callers must release with qrtr_node_release()
+@@ -415,8 +615,11 @@
+ 
+ 	spin_lock_irqsave(&qrtr_nodes_lock, flags);
+ 	radix_tree_insert(&qrtr_nodes, nid, node);
+-	if (node->nid == QRTR_EP_NID_AUTO)
+-		node->nid = nid;
++	if (node->nid == QRTR_EP_NID_AUTO) {
++		WRITE_ONCE(node->nid, nid);
++		if (node->legacy_flow)
++			pr_info("qrtr: Flame SLPI direct remote node=%u\n", nid);
++	}
+ 	spin_unlock_irqrestore(&qrtr_nodes_lock, flags);
+ }
+ 
+@@ -578,7 +781,8 @@
+  *
+  * The specified endpoint must have the xmit function pointer set on call.
+  */
+-int qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int nid)
++static int __qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int nid,
++				    bool legacy_flow)
+ {
+ 	struct qrtr_node *node;
+ 
+@@ -594,6 +798,8 @@
+ 	skb_queue_head_init(&node->rx_queue);
+ 	node->nid = QRTR_EP_NID_AUTO;
+ 	node->ep = ep;
++	node->legacy_flow = legacy_flow;
++	atomic_set(&node->legacy_waiters, 0);
+ 
+ 	xa_init(&node->qrtr_tx_flow);
+ 	mutex_init(&node->qrtr_tx_lock);
+@@ -607,8 +813,19 @@
+ 
+ 	return 0;
+ }
++
++int qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int nid)
++{
++	return __qrtr_endpoint_register(ep, nid, false);
++}
+ EXPORT_SYMBOL_GPL(qrtr_endpoint_register);
+ 
++int qrtr_endpoint_register_legacy_flow(struct qrtr_endpoint *ep, unsigned int nid)
++{
++	return __qrtr_endpoint_register(ep, nid, true);
++}
++EXPORT_SYMBOL_GPL(qrtr_endpoint_register_legacy_flow);
++
+ /**
+  * qrtr_endpoint_unregister - unregister endpoint
+  * @ep: endpoint to unregister
+@@ -627,7 +844,7 @@
+ 	void __rcu **slot;
+ 
+ 	mutex_lock(&node->ep_lock);
+-	node->ep = NULL;
++	WRITE_ONCE(node->ep, NULL);
+ 	mutex_unlock(&node->ep_lock);
+ 
+ 	/* Notify the local controller about the event */
+@@ -646,8 +863,14 @@
+ 
+ 	/* Wake up any transmitters waiting for resume-tx from the node */
+ 	mutex_lock(&node->qrtr_tx_lock);
+-	xa_for_each(&node->qrtr_tx_flow, index, flow)
++	xa_for_each(&node->qrtr_tx_flow, index, flow) {
++		if (node->legacy_flow) {
++			spin_lock_irq(&flow->resume_tx.lock);
++			qrtr_legacy_clear_flow(node, flow);
++			spin_unlock_irq(&flow->resume_tx.lock);
++		}
+ 		wake_up_interruptible_all(&flow->resume_tx);
++	}
+ 	mutex_unlock(&node->qrtr_tx_lock);
+ 
+ 	qrtr_node_release(node);
+@@ -689,6 +912,8 @@
+ 	int port = ipc->us.sq_port;
+ 	struct sockaddr_qrtr to;
+ 
++	qrtr_legacy_cancel_socket(&ipc->sk);
++
+ 	to.sq_family = AF_QIPCRTR;
+ 	to.sq_node = QRTR_NODE_BCAST;
+ 	to.sq_port = QRTR_PORT_CTRL;
+@@ -984,7 +1209,11 @@
+ 	}
+ 
+ 	type = le32_to_cpu(qrtr_type);
+-	rc = enqueue_fn(node, skb, type, &ipc->us, addr);
++	if (node)
++		rc = qrtr_node_enqueue_flags(node, skb, type, &ipc->us, addr,
++					     msg->msg_flags);
++	else
++		rc = enqueue_fn(node, skb, type, &ipc->us, addr);
+ 	if (rc >= 0)
+ 		rc = len;
+ 
+@@ -1274,6 +1503,7 @@
+ 	ipc->us.sq_family = AF_QIPCRTR;
+ 	ipc->us.sq_node = qrtr_local_nid;
+ 	ipc->us.sq_port = 0;
++	atomic_set(&ipc->legacy_waiters, 0);
+ 
+ 	return 0;
+ }
+--- a/net/qrtr/qrtr.h
++++ b/net/qrtr/qrtr.h
+@@ -25,6 +25,12 @@
+ 
+ int qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int nid);
+ 
++/* Qualcomm legacy userspace credit ABI, selected only by the Flame SLPI
++ * transport after verifying the board and physical DT edge.
++ */
++int qrtr_endpoint_register_legacy_flow(struct qrtr_endpoint *ep,
++				       unsigned int nid);
++
+ void qrtr_endpoint_unregister(struct qrtr_endpoint *ep);
+ 
+ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len);
+--- a/net/qrtr/smd.c
++++ b/net/qrtr/smd.c
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include <linux/module.h>
++#include <linux/of.h>
++#include <linux/jiffies.h>
+ #include <linux/skbuff.h>
+ #include <linux/rpmsg.h>
+ 
+@@ -14,6 +16,7 @@
+ 	struct qrtr_endpoint ep;
+ 	struct rpmsg_endpoint *channel;
+ 	struct device *dev;
++	bool flame_slpi;
+ };
+ 
+ /* from smd to qrtr */
+@@ -40,13 +43,21 @@
+ static int qcom_smd_qrtr_send(struct qrtr_endpoint *ep, struct sk_buff *skb)
+ {
+ 	struct qrtr_smd_dev *qdev = container_of(ep, struct qrtr_smd_dev, ep);
++	unsigned long started = 0;
+ 	int rc;
+ 
+ 	rc = skb_linearize(skb);
+ 	if (rc)
+ 		goto out;
+ 
++	if (qdev->flame_slpi)
++		started = jiffies;
+ 	rc = rpmsg_send(qdev->channel, skb->data, skb->len);
++	if (qdev->flame_slpi &&
++	    (rc || time_after_eq(jiffies, started + msecs_to_jiffies(1000))))
++		dev_warn_ratelimited(qdev->dev,
++				     "Flame SLPI QRTR real rpmsg_send ret=%d elapsed_ms=%u\n",
++				     rc, jiffies_to_msecs(jiffies - started));
+ 
+ out:
+ 	if (rc)
+@@ -56,6 +67,51 @@
+ 	return rc;
+ }
+ 
++/* qcom_glink_native parents the IPCRTR rpmsg child to the GLINK edge
++ * device; qcom_glink_smem sets that device's of_node to the edge DT node.
++ * Select the direct Flame sensor DSP endpoint, never the ADSP/modem or
++ * a generic QRTR tunnel. No firmware/remote node IDs are inferred here.
++ */
++static bool qcom_smd_flame_slpi(struct rpmsg_device *rpdev)
++{
++	struct device_node *edge, *rproc, *root;
++	const char *model, *label;
++	u32 remote_pid, board[2];
++	bool match = false;
++
++	if (!of_machine_is_compatible("google,floral-sm8150"))
++		return false;
++
++	root = of_find_node_by_path("/");
++	if (!root)
++		return false;
++	if (of_property_read_string(root, "model", &model) ||
++	    strcmp(model, "Google Pixel 4") ||
++	    of_property_read_u32_array(root, "qcom,board-id", board, 2) ||
++	    board[0] != 0x61e05 || board[1])
++		goto out_root;
++
++	if (!rpdev->dev.parent)
++		goto out_root;
++	edge = rpdev->dev.parent->of_node;
++	if (!edge || !of_node_name_eq(edge, "glink-edge") ||
++	    of_property_read_string(edge, "label", &label) ||
++	    strcmp(label, "dsps") ||
++	    of_property_read_u32(edge, "qcom,remote-pid", &remote_pid) ||
++	    remote_pid != 3)
++		goto out_root;
++
++	rproc = of_get_parent(edge);
++	if (rproc) {
++		match = of_device_is_compatible(rproc, "qcom,sm8150-slpi-pas") &&
++			of_node_name_eq(rproc, "remoteproc");
++		of_node_put(rproc);
++	}
++out_root:
++	of_node_put(root);
++	return match;
++}
++
+ static int qcom_smd_qrtr_probe(struct rpmsg_device *rpdev)
+ {
+ 	struct qrtr_smd_dev *qdev;
+@@ -69,7 +125,15 @@
+ 	qdev->dev = &rpdev->dev;
+ 	qdev->ep.xmit = qcom_smd_qrtr_send;
+ 
+-	rc = qrtr_endpoint_register(&qdev->ep, QRTR_EP_NID_AUTO);
++	qdev->flame_slpi = qcom_smd_flame_slpi(rpdev);
++	if (qdev->flame_slpi) {
++		rc = qrtr_endpoint_register_legacy_flow(&qdev->ep,
++						      QRTR_EP_NID_AUTO);
++		if (!rc)
++			dev_info(qdev->dev, "Flame SLPI QRTR legacy credit ABI enabled\n");
++	} else {
++		rc = qrtr_endpoint_register(&qdev->ep, QRTR_EP_NID_AUTO);
++	}
+ 	if (rc)
+ 		return rc;
+ 
