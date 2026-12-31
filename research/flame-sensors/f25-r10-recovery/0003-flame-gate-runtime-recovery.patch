@@ -32,3 +32,11 @@
      if(waiter){
          int64_t now=monotonic_ms(NULL);if(now<0)goto wait_fail;
          int64_t end=now+30000;
+@@ -280,6 +283,7 @@
+         const char *target=flame_finish_target(true,true,pre_boot_seed()&&state(&c)==1,
+              prop_is(LISTENER_PROP,"1"),prop_is("init.svc.vendor.sensors","running"));
+         if(strcmp(target,"vendor.flame-ssc-wait"))goto phase_fail;
++        rp_confirm_cold_epoch(&c); /* optional, does not alter first release */
+         stage="finish selector publication";
+         if(__system_property_set("vendor.flame.sensor.finish_stop_service",target))goto phase_fail;
+         __android_log_print(ANDROID_LOG_INFO,TAG,"registered native listener and genuine registry/accel/gyro SUIDs before HAL; no pre-HAL sampling");

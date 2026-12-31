@@ -131,7 +131,14 @@ int main(void){
  setup(18,true,false,true);set(RP_PHASE,"ready");run("no repeated authorized recovery",1,0,0,0);
  setup(18,true,false,true);set("sys.boot_completed","0");run("no pre-desktop recovery",1,0,0,0);
  struct ctx c={.sysfs=4};
- setup(18,true,false,true);set(RP_BOOT_EPOCH,"");rp_record_cold_epoch(&c);assert(!strcmp(get(RP_BOOT_EPOCH),"18"));
- setup(18,true,false,true);set(RP_BOOT_EPOCH,"");epoch_available=false;rp_record_cold_epoch(&c);assert(!*get(RP_BOOT_EPOCH));
- puts("PASS pure epoch parsing and optional first epoch (cold failure does not authorize recovery)");
+ setup(18,true,false,true);set(RP_BOOT_EPOCH,"");set(RP_PHASE,"");set(HAL_RELEASE_PROP,"0");
+ rp_record_cold_epoch(&c);assert(!strcmp(get(RP_BOOT_EPOCH),"18")&&!*get(RP_PHASE));
+ rp_confirm_cold_epoch(&c);assert(!strcmp(get(RP_PHASE),"idle"));
+ setup(18,true,false,true);set(RP_BOOT_EPOCH,"");set(RP_PHASE,"");set(HAL_RELEASE_PROP,"0");
+ rp_record_cold_epoch(&c);phys_epoch=19;rp_confirm_cold_epoch(&c);assert(!*get(RP_PHASE));
+ setup(18,true,false,true);set(RP_PHASE,"");set(HAL_RELEASE_PROP,"0");set(LISTENER_PROP,"0");
+ rp_confirm_cold_epoch(&c);assert(!*get(RP_PHASE));
+ setup(18,true,false,true);set(RP_BOOT_EPOCH,"");set(RP_PHASE,"");epoch_available=false;
+ rp_record_cold_epoch(&c);assert(!*get(RP_BOOT_EPOCH)&&!*get(RP_PHASE));
+ puts("PASS pure epoch parsing, optional cold snapshot and postregistration epoch confirmation; startup crash or absent ACK never arms recovery");
 }

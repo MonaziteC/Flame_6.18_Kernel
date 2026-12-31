@@ -42,13 +42,31 @@ static void rp_record_cold_epoch(struct ctx*c) {
  struct flame_epoch a=rp_kernel_epoch(c);
  if(a.state==FLAME_EPOCH_VALID&&state(c)==1){
   struct flame_epoch b=rp_kernel_epoch(c);
-  if(flame_epoch_eq(a,b)&&!rp_set_epoch(RP_BOOT_EPOCH,a.value)&&
-     !__system_property_set(RP_PHASE,"idle")){
-   __android_log_print(ANDROID_LOG_INFO,TAG,"SLPI actual cold epoch=%u",a.value);
+  if(flame_epoch_eq(a,b)&&!rp_set_epoch(RP_BOOT_EPOCH,a.value)){
+   __android_log_print(ANDROID_LOG_INFO,TAG,"SLPI initial epoch snapshot=%u (listener not yet confirmed)",a.value);
    return;
   }
  }
  __android_log_print(ANDROID_LOG_WARN,TAG,"No stable cold epoch; first release unchanged, runtime recovery not armed");
+}
+/* The initial epoch is taken before listener method0. Arm runtime
+ * recovery only when the original successful waiter has observed its real
+ * ACK, genuine SUIDs, and the very same physical epoch after registration.
+ * A startup crash or unavailable observer cannot authorize later retirement
+ * of a possibly current listener. Cold HAL release remains unchanged. */
+static void rp_confirm_cold_epoch(struct ctx*c) {
+ struct flame_epoch boot=rp_prop_epoch(RP_BOOT_EPOCH);
+ struct flame_epoch listener=rp_prop_epoch(RP_LISTENER_EPOCH);
+ struct flame_epoch a=rp_kernel_epoch(c);
+ if(flame_epoch_eq(boot,listener)&&flame_epoch_eq(boot,a)&&
+    prop_is(HAL_RELEASE_PROP,"0")&&prop_is(LISTENER_SVC,"running")&&
+    prop_is(LISTENER_PROP,"1")&&state(c)==1&&
+    flame_epoch_eq(a,rp_kernel_epoch(c))&&
+    !__system_property_set(RP_PHASE,"idle")){
+  __android_log_print(ANDROID_LOG_INFO,TAG,"SLPI actual cold registration confirmed epoch=%u",a.value);
+  return;
+ }
+ __android_log_print(ANDROID_LOG_WARN,TAG,"Cold listener epoch not confirmed after real discovery; normal HAL release unchanged, runtime recovery not armed");
 }
 static bool rp_prerequisites(void) {
  return paired()&&prop_is(SEED_PROP,"1")&&prop_is(SSC_READY_PROP,"1")&&
