@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "reviewed": true,
+  "kernel_release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r9-venus",
+  "dt_mode": "direct-disabled",
+  "profile": "456",
+  "files": {
+    "modules/flame_venus_gate.ko": "69561b8cee844c0eb805965ed639017e9aebb2a4e958873992da151c4b4dd6c2",
+    "modules/venus-core.ko": "7f8eceb33266443e6b9309d5024576001061a3aaa90ab2a79a109d896436b3b9",
+    "modules/venus-dec.ko": "f947d481d91eaa1497e19c28fc72d4b7970046b1da73bec4c5cf21dc7955a302",
+    "Venus/Probe-Venus.ps1": "1936634998d9403bc56d19ab7b325bf325df8d1f10fde65e37275113c52db19d",
+    "Venus/venus_probe": "7a861602da35a53039f56657da85c82a82c51e617e50b09976611445cce0a558",
+    "Venus/fixture.h264": "57663a584bd979aa91154849f93bdc441e6b9e20287bf1407c1a8f7037ffdafd",
+    "Venus/venus-firmware.sha256": "661e6cb6b4ae5b79b32171137ed00e8f7508bd46dc4da96cc4be1a6a947d8c7e"
+  }
+}
