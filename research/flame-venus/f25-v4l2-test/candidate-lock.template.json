@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "reviewed": false,
+  "kernel_release": "REPLACE_AFTER_FULL_KERNEL_ABI_REVIEW",
+  "dt_mode": "direct-disabled",
+  "profile": "REPLACE_WITH_192_OR_456",
+  "remote_module_dir": "/data/local/tmp/flame-venus-reviewed",
+  "files": {
+    "kit/1-loader.img": "REPLACE_AFTER_REVIEW",
+    "kit/2-ram.img": "REPLACE_AFTER_REVIEW",
+    "kit/Probe.ps1": "REPLACE_AFTER_REVIEW",
+    "direct.candidate.dtb": "REPLACE_AFTER_REVIEW",
+    "modules/flame_venus_gate.ko": "REPLACE_AFTER_REVIEW",
+    "modules/venus-core.ko": "REPLACE_AFTER_REVIEW",
+    "modules/venus-dec.ko": "REPLACE_AFTER_REVIEW",
+    "module-abi.txt": "REPLACE_AFTER_REVIEW"
+  }
+}

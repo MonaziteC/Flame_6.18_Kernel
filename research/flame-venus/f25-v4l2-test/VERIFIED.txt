@@ -1,0 +1,17 @@
+Source/fixtures offline only. No test package, kernel, DT, module or phone
+operation performed. The user/parent must approve actual isolated test later.
+
+ARM64 NDK r28c API34 PIE executable, exact SHA:
+7a861602da35a53039f56657da85c82a82c51e617e50b09976611445cce0a558
+Original 24-frame H264 fixture exact SHA:
+57663a584bd979aa91154849f93bdc441e6b9e20287bf1407c1a8f7037ffdafd
+ELF AArch64, NX/RELRO/NOW. Only libc.so and libdl.so; no runtime software
+decoder or framework MediaCodec path. H264 320x192, 24 frames, no B/audio.
+Host selftest validates visible stride/crop, all distinct luma references,
+wrong order, zeros and truncation. Production V4L2 pump 9 fixture cases:
+normal; decoded-content mismatch; V4L2 BUF_ERROR; no SOURCE event; no LAST;
+no EOS; insufficient actual payload; second unexpected source event;
+cleanup failure. All passed (mock only).
+Actual kernel/RAM boot and Android hardware not available here.
+Windows PS5.1 script source manually reviewed but pwsh/Windows absent here,
+so actual shell execution not tested. No fabricated successful result.
