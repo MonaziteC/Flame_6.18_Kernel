@@ -1,0 +1,55 @@
+# Do not install. Experimental cold boot only, after all source/evidence/AV checks.
+# No wait_for_prop / exec_start / rmmod / service restart of existing Android components.
+on post-fs
+    setprop vendor.flame.venus.public.decision pending
+    setprop vendor.flame.venus.public.stage idle
+    setprop vendor.flame.venus.public.consumer_closed 0
+    start vendor.flame_vguard
+
+service vendor.flame_vguard /vendor/bin/flame_venus_boot_guard
+    class hal
+    user system
+    group system
+    disabled
+    oneshot
+    timeout_period 30
+
+# Existing vendor_modprobe domain only; validate exact candidate AV and labels.
+# Individually start, not exec blocking init action queue.
+on property:vendor.flame.venus.public.stage=gate && property:vendor.flame.venus.public.decision=pending && property:vendor.flame.venus.public.consumer_closed=0
+    start vendor.flame_vgate
+service vendor.flame_vgate /vendor/bin/modprobe -d /vendor/lib/modules/flame-public flame_venus_gate enumerate=1
+    class hal
+    user root
+    group root
+    seclabel u:r:vendor_modprobe:s0
+    disabled
+    oneshot
+
+on property:vendor.flame.venus.public.stage=core && property:vendor.flame.venus.public.decision=pending && property:vendor.flame.venus.public.consumer_closed=0
+    start vendor.flame_vcore
+service vendor.flame_vcore /vendor/bin/modprobe -d /vendor/lib/modules/flame-public venus-core flame_sm8150_decode=1 flame_sm8150_qtbl=456
+    class hal
+    user root
+    group root
+    seclabel u:r:vendor_modprobe:s0
+    disabled
+    oneshot
+
+on property:vendor.flame.venus.public.stage=decoder && property:vendor.flame.venus.public.decision=pending && property:vendor.flame.venus.public.consumer_closed=0
+    start vendor.flame_vdec
+service vendor.flame_vdec /vendor/bin/modprobe -d /vendor/lib/modules/flame-public venus-dec flame_android_c2=1
+    class hal
+    user root
+    group root
+    seclabel u:r:vendor_modprobe:s0
+    disabled
+    oneshot
+
+# This service MUST start independently of the gate outcome. No disabled or
+# oneshot: it always reaches registration with one immutable decision.
+service vendor.flame_venus_c2 /vendor/bin/hw/android.hardware.media.c2-default-service
+    class hal
+    user mediacodec
+    group mediadrm camera drmrpc system
+    interface android.hardware.media.c2@1.0::IComponentStore flame_venus

@@ -1,0 +1,11 @@
+# Optional separate passive timing candidate; no C2 VINTF fragment, no module
+# requests, no public capability. Must pass dedicated read-only domain AV first.
+on post-fs
+    start vendor.flame_venus_timing
+service vendor.flame_venus_timing /vendor/bin/flame_venus_timing
+    class main
+    user system
+    group system
+    disabled
+    oneshot
+    timeout_period 125
