@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "status": "UNFINALIZED_TEMPLATE",
+  "kernel_release": null,
+  "vendor": {"bytes": 941215744, "sha256": "f87912ca40bccb2f6b686c189f8ae05501c944bbe681c9233b17946755e27fe9"},
+  "sources": {
+    "R7": {"sha256": "be1d41f0f6f2a670fd80a9003e4611934d1d8ce1ed8ea72dd0ae9f6dc9669b53", "delta_sha256": "a9ff607830de9624badd0a53e3e568b83d691e5bca58a8d79b1b941e1262865d", "delta_bytes": 2583000, "records": 630},
+    "R8": {"sha256": "22a7835cc9990e2847331b698c2ddf7f8ee7c6a85288d9fe32d178a12fceac24", "delta_sha256": "6cc508aac0794d22e8e3fa44105d366d90b3a3857b16496c9d0f529a116ad1e5", "delta_bytes": 2599400, "records": 634}
+  },
+  "kit": {
+    "1-loader.img": {"bytes": 610304, "sha256": "0d59ef26bbf70e63d68a53dd1d30cab0590c1a7315c6183d2a0a216bb731badc"},
+    "2-ram.img": {"bytes": null, "sha256": null}
+  }
+}

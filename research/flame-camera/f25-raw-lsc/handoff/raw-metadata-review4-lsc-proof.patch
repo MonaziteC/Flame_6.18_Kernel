@@ -1,0 +1,96 @@
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -536,7 +536,10 @@
+ 	else if (rawFormat==formats::SBGGR16) cfa=ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR;
+ 	else return false;
+ 	const auto filter = props.get(properties::draft::ColorFilterArrangement);
+-	if (!filter || *filter!=cfa)
++	// This calibration schema is for the observed Flame RGGB mode only.
++	// Android's lens shading map is R, Geven, Godd, B. Other CFA phases
++	// would require their own physically validated mesh/channel ordering.
++	if (!filter || *filter!=cfa || cfa!=ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB)
+ 		return false;
+ 	raw.size=rawSize;
+ 	if (config->validate()==CameraConfiguration::Invalid || config->size()!=2 ||
+@@ -575,7 +578,11 @@
+ 	auto exposure=findProperty("FlameExposureTimeRangeNs",ControlTypeInteger64,true,2);
+ 	auto again=findProperty("FlameAnalogueGainRange",ControlTypeFloat,true,2);
+ 	auto soe=findProperty("FlameTimestampIsStartOfExposure",ControlTypeBool,false,1);
+-	if (!exposure || !again || !soe || !soe->get<bool>() || timing==controls.end())
++	auto lsc=findProperty("FlameLensShadingMapIsApplied",ControlTypeBool,false,1);
++	// No current property implementation: this is an additional hard gate.
++	// A measured RAW mesh alone is insufficient; non-RAW must use that same map.
++	if (!exposure || !again || !soe || !soe->get<bool>() || !lsc || !lsc->get<bool>() ||
++	    timing==controls.end())
+ 		return false;
+ 	auto exposureRange=exposure->get<Span<const int64_t>>();
+ 	auto gainRange=again->get<Span<const float>>();
+--- a/src/android/flame_raw_metadata.h
++++ b/src/android/flame_raw_metadata.h
+@@ -48,6 +48,34 @@
+     return us*1000;
+ }
+ 
++/* An IPA estimate or a nominal tuning map is not an application receipt.
++ * The future worker receipt is bound to the actual captured sequence and
++ * applied ISP parameters before these libcamera metadata controls exist. */
++inline std::optional<std::vector<float>> actualLscMap(const libcamera::ControlList &md,
++                                                     double red, double blue)
++{
++    using namespace libcamera;
++    if(!verifiedFlag(md,"FlameIspParametersAreApplied") || !md.idMap()) return {};
++    auto expected=shadingMap(kProfile,red,blue);
++    if(!expected) return {};
++    for(const auto &[id,desc]:*md.idMap()) {
++        if(desc->name()!="FlameAppliedLensShadingMap" || !md.contains(id)) continue;
++        const auto &v=md.get(id);
++        if(v.type()!=ControlTypeFloat||!v.isArray()||v.numElements()!=expected->size()) return {};
++        const auto actual=v.get<Span<const float>>();
++        for(size_t i=0;i<actual.size();++i) {
++            // Worker applies/report exact Q16 nodes from the calibrated map.
++            // Require genuine same-frame gains and no altered/guessed map.
++            if(!std::isfinite(actual[i]) || actual[i]<1 || actual[i]>32 ||
++               std::abs(double(actual[i])-double((*expected)[i]))>1.0/65536.0 ||
++               std::round(double(actual[i])*65536.0)!=double(actual[i])*65536.0)
++                return {};
++        }
++        return std::vector<float>(actual.begin(),actual.end());
++    }
++    return {};
++}
++
+ template<size_t N>
+ std::array<camera_metadata_rational_t,N> androidRational(const std::array<Rational,N> &in)
+ {
+@@ -67,7 +95,9 @@
+     const auto timestamp=md.get(controls::SensorTimestamp);
+     const auto colour=md.get(controls::ColourGains);
+     if (!gain || !exposure || *exposure<=0 || !timestamp || *timestamp<=0 || !colour ||
+-        colour->size()!=2) return false;
++        colour->size()!=2 || cfa!=0) return false;
++    const auto appliedMap=actualLscMap(md,(*colour)[0],(*colour)[1]);
++    if(!appliedMap || !verifiedFlag(props,"FlameLensShadingMapIsApplied")) return false;
+     const auto iso=sensitivity(kProfile,*gain);
+     const auto whitePoint=neutral((*colour)[0],(*colour)[1]);
+     if (!iso || *iso<isoRange[0] || *iso>isoRange[1] || !whitePoint) return false;
+@@ -105,8 +135,7 @@
+         mode=entry.data.u8[0];
+     }
+     if (mode==ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON) {
+-        auto map=shadingMap(kProfile,(*colour)[0],(*colour)[1]);
+-        if(!map || !out.addEntry(ANDROID_STATISTICS_LENS_SHADING_MAP,*map))
++        if(!out.addEntry(ANDROID_STATISTICS_LENS_SHADING_MAP,*appliedMap))
+             return false;
+     } else if (mode!=ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF) return false;
+     if(!out.setEntry(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,mode)) return false;
+--- a/src/android/flame_raw_profile.h
++++ b/src/android/flame_raw_profile.h
+@@ -35,7 +35,7 @@
+     std::array<Matrix, 2> forward;
+     std::array<Matrix, 2> calibration;
+     unsigned width, height;
+-    // Correction mesh values in Camera2 R, Gr, Gb, B interleaved order.
++    // Observed Flame RGGB calibration: Camera2 R, Geven (=Gr), Godd (=Gb), B.
+     // Both unit-calibrated meshes correspond to the same full active array.
+     std::array<std::vector<float>, 2> shading;
+     // Measured R and B gains for both calibration illuminants.

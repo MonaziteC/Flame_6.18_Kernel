@@ -1,0 +1,418 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -543,6 +543,8 @@
+ 
+ #ifdef FLAME_CAMERA_ANDROID
+ 	rawFrameSize_=rawStride_=0;rawSize_={};
++	lscInputFormat_=inputCfg.pixelFormat;lscInputSize_=inputCfg.size;
++	std::vector<uint8_t>().swap(lscScratch_);
+ 	const StreamConfiguration *processed=nullptr;
+ 	if (outputCfgs.empty()||outputCfgs.size()>2) return -EINVAL;
+ 	for (const StreamConfiguration &cfg : outputCfgs) {
+@@ -862,7 +864,51 @@
+ 
+ } /* namespace */
+ 
++#ifdef FLAME_CAMERA_ANDROID
++bool DebayerCpu::prepareLsc(uint32_t frame, uint32_t captureSequence, const uint8_t *source,
++                            size_t sourceBytes, const flame_lsc::FrameParams &params,
++                            bool processed, const uint8_t *&corrected, flame_lsc::Applied &applied)
++{
++    using flame_lsc::Cfa;
++    const PixelFormat raw=flame::raw16For(lscInputFormat_);
++    Cfa actual;
++    if(raw==formats::SRGGB16)actual=Cfa::Rggb;
++    else if(raw==formats::SGRBG16)actual=Cfa::Grbg;
++    else if(raw==formats::SGBRG16)actual=Cfa::Gbrg;
++    else if(raw==formats::SBGGR16)actual=Cfa::Bggr;
++    else return false;
++    // Only the full known sensor mode; never interpolate on preview crop
++    // coordinates or accept mismatched V4L2/request identity.
++    if(lscInputSize_!=Size(4032,3024) || params.requestFrame!=frame ||
++       params.captureSequence!=captureSequence || params.cfa!=actual ||
++       params.sensorWidth!=lscInputSize_.width || params.sensorHeight!=lscInputSize_.height)
++        return false;
++    flame_lsc::Plan plan;
++    if(!plan.prepare(params))return false;
++    try { lscScratch_.resize(minInputBytes_); }
++    catch(const std::bad_alloc &) {return false;}
++    if(!plan.apply(source,sourceBytes,inputConfig_.stride,lscScratch_.data(),
++                   lscScratch_.size(),inputConfig_.stride) || !plan.appliedMesh(processed,applied))
++        return false;
++    corrected=lscScratch_.data();return true;
++}
++
+ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, DebayerParams params)
++{
++    processInternal(frame,input,output,params,nullptr);
++}
++
++void DebayerCpu::processCalibrated(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
++                                  DebayerParams params, flame_lsc::FrameParams lsc)
++{
++    processInternal(frame,input,output,params,&lsc);
++}
++
++void DebayerCpu::processInternal(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
++                                 const DebayerParams &params, const flame_lsc::FrameParams *lsc)
++#else
++void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, DebayerParams params)
++#endif
+ {
+ 	timespec frameStartTime;
+ 
+@@ -969,6 +1015,15 @@
+ 		}
+ 	}
+ 
++	const uint8_t *processedInput=in.planes()[0].data();
++#ifdef FLAME_CAMERA_ANDROID
++	flame_lsc::Applied appliedLsc;
++	if(lsc && !prepareLsc(frame,captured.sequence,processedInput,captured.planes()[0].bytesused,
++	                     *lsc,true,processedInput,appliedLsc)) {
++		LOG(Debayer, Error) << "Rejected calibrated lens shading snapshot";
++		fail();return;
++	}
++#endif
+ 	stats_->startFrame();
+ 
+ 	bool converted = true;
+@@ -989,7 +1044,7 @@
+ 			uint64_t(pu.offset) < uint64_t(py.offset) + ys;
+ 		converted = !fdOverlap && ya <= UINTPTR_MAX - ys && ua <= UINTPTR_MAX - us &&
+ 			    (ya + ys <= ua || ua + us <= ya) &&
+-			    process2Rows(in.planes()[0].data(), rgbScratch_.data(), [&](uint8_t *&second) {
++			    process2Rows(processedInput, rgbScratch_.data(), [&](uint8_t *&second) {
+ 				if (row + 2 > window_.height)
+ 					return false;
+ 				bool ok = flame_camera::bgr24ToNv12(rgbScratch_.data(), rgbScratch_.size(),
+@@ -1003,9 +1058,9 @@
+ 	} else {
+ 		uint8_t *rgbDst = nv12_ ? rgbScratch_.data() : out.planes()[0].data();
+ 		if (inputConfig_.patternSize.height == 2)
+-			process2(in.planes()[0].data(), rgbDst);
++			process2(processedInput, rgbDst);
+ 		else
+-			process4(in.planes()[0].data(), rgbDst);
++			process4(processedInput, rgbDst);
+ 		if (nv12_)
+ 			converted = flame_camera::bgr24ToNv12(rgbScratch_.data(), rgbScratch_.size(), debayerStride_,
+ 					out.planes()[0].data(), out.planes()[0].size(), outputConfig_.stride,
+@@ -1052,6 +1107,11 @@
+ 	 *
+ 	 * \todo Pass real bufferId once stats buffer passing is changed.
+ 	 */
++#ifdef FLAME_CAMERA_ANDROID
++	// Emit the exact applied quantized map only after successful conversion
++	// and DMA synchronization, before stats and completion are delivered.
++	if(lsc)lscApplied.emit(appliedLsc);
++#endif
+ 	stats_->finishFrame(frame, 0);
+ 	outputBufferReady.emit(output);
+ 	inputBufferReady.emit(input);
+@@ -1069,12 +1129,23 @@
+ void DebayerCpu::processWithRaw(uint32_t frame,FrameBuffer *input,FrameBuffer *output,
+                                 FrameBuffer *raw,DebayerParams params)
+ {
++    processWithRawInternal(frame,input,output,raw,params,nullptr);
++}
++void DebayerCpu::processWithRawCalibrated(uint32_t frame,FrameBuffer *input,FrameBuffer *output,
++                                         FrameBuffer *raw,DebayerParams params,flame_lsc::FrameParams lsc)
++{
++    processWithRawInternal(frame,input,output,raw,params,&lsc);
++}
++void DebayerCpu::processWithRawInternal(uint32_t frame,FrameBuffer *input,FrameBuffer *output,
++                                        FrameBuffer *raw,const DebayerParams &params,const flame_lsc::FrameParams *lsc)
++{
+     if(!raw) {
+-        if(output)process(frame,input,output,params);
++        if(output)processInternal(frame,input,output,params,lsc);
+         else inputBufferReady.emit(input);
+         return;
+     }
+     const auto &captured=input->metadata();
++    flame_lsc::Applied appliedLsc;
+     auto mark=[&](FrameBuffer *buf,bool valid,unsigned used) {
+         auto &m=buf->_d()->metadata();
+         m.status=valid?FrameMetadata::FrameSuccess:
+@@ -1101,11 +1172,15 @@
+                in.planes()[0].size()>=captured.planes()[0].bytesused&&dst.planes()[0].size()>=rawFrameSize_&&
+                flame_raw::unpack10(in.planes()[0].data(),captured.planes()[0].bytesused,inputConfig_.stride,
+                    dst.planes()[0].data(),rawFrameSize_,rawStride_,rawSize_.width,rawSize_.height);
++            const uint8_t *statsSource=in.isValid() && in.planes().size()==1 ? in.planes()[0].data() : nullptr;
++            if(ok&&!output&&lsc)
++                ok=prepareLsc(frame,captured.sequence,statsSource,captured.planes()[0].bytesused,
++                              *lsc,false,statsSource,appliedLsc);
+             if(ok&&!output) {
+-                /* RAW-only still gathers real Bayer statistics. Same crop/phase used by
+-                 * the preview ISP; no fake metadata or second sensor request. */
++                /* RAW is already unpacked from the untouched source. Statistics use
++                 * the same private corrected pixels the preview would use. */
+                 stats_->startFrame();
+-                auto *base=in.planes()[0].data()+window_.x*5/4;
++                auto *base=statsSource+window_.x*5/4;
+                 for(unsigned y=window_.y;y<window_.y+window_.height;y+=2) {
+                     const uint8_t *lines[3]={base+y*inputConfig_.stride,
+                         base+y*inputConfig_.stride,base+(y+1)*inputConfig_.stride};
+@@ -1123,9 +1198,12 @@
+         inputBufferReady.emit(input);
+         return;
+     }
+-    if(!output)stats_->finishFrame(frame,0);
++    if(!output) {
++        if(lsc)lscApplied.emit(appliedLsc);
++        stats_->finishFrame(frame,0);
++    }
+     outputBufferReady.emit(raw);
+-    if(output)process(frame,input,output,params);
++    if(output)processInternal(frame,input,output,params,lsc);
+     else inputBufferReady.emit(input);
+ }
+ #endif
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -21,6 +21,9 @@
+ 
+ #include "debayer.h"
+ #include "swstats_cpu.h"
++#ifdef FLAME_CAMERA_ANDROID
++#include "flame_lsc.h"
++#endif
+ 
+ namespace libcamera {
+ 
+@@ -40,6 +43,13 @@
+ 	void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, DebayerParams params);
+ #ifdef FLAME_CAMERA_ANDROID
+ 	void processWithRaw(uint32_t frame, FrameBuffer *input, FrameBuffer *output, FrameBuffer *raw, DebayerParams params);
++	/* Explicit future calibrated path only. Existing IPA shared-memory ABI
++	 * is untouched, and current request routing never calls these methods. */
++	void processCalibrated(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
++			       DebayerParams params, flame_lsc::FrameParams lsc);
++	void processWithRawCalibrated(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
++				      FrameBuffer *raw, DebayerParams params, flame_lsc::FrameParams lsc);
++	Signal<const flame_lsc::Applied &> lscApplied;
+ 	unsigned int rawFrameSize() const { return rawFrameSize_; }
+ #endif
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize);
+@@ -166,6 +176,17 @@
+ #ifdef FLAME_CAMERA_ANDROID
+ 	unsigned int rawFrameSize_=0,rawStride_=0;
+ 	Size rawSize_;
++	PixelFormat lscInputFormat_;
++	Size lscInputSize_;
++	std::vector<uint8_t> lscScratch_;
++	bool prepareLsc(uint32_t frame, uint32_t captureSequence, const uint8_t *source,
++			size_t sourceBytes, const flame_lsc::FrameParams &params,
++			bool processed, const uint8_t *&corrected, flame_lsc::Applied &applied);
++	void processInternal(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
++			     const DebayerParams &params, const flame_lsc::FrameParams *lsc);
++	void processWithRawInternal(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
++				    FrameBuffer *raw, const DebayerParams &params,
++				    const flame_lsc::FrameParams *lsc);
+ #endif
+ 	std::vector<unsigned int> outputPlaneSizes_;
+ 	std::vector<uint8_t> rgbScratch_;
+--- /dev/null
++++ b/src/libcamera/software_isp/flame_lsc.h
+@@ -0,0 +1,200 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++#include <new>
++#include <vector>
++
++namespace libcamera::flame_lsc {
++
++/* Android lens shading maps use R, G-even-row, G-odd-row, B. The
++ * calibration MUST apply to the same active array and measured CFA. */
++enum class Cfa : uint8_t { Rggb, Grbg, Gbrg, Bggr };
++inline std::array<unsigned,4> mosaicOrder(Cfa cfa)
++{
++    switch (cfa) {
++    case Cfa::Rggb: return {0,1,2,3};
++    case Cfa::Grbg: return {1,0,3,2};
++    case Cfa::Gbrg: return {1,3,0,2};
++    case Cfa::Bggr: return {3,1,2,0};
++    }
++    return {4,4,4,4};
++}
++
++/* Immutable prepared request snapshot. It is separate from shared IPA
++ * DebayerParams to preserve that ABI. Never construct it from nominal tuning
++ * alone; an authenticated calibrated profile and validated timing are required. */
++struct FrameParams {
++    bool enabled = false;
++    uint32_t requestFrame = 0;
++    uint32_t captureSequence = 0;
++    uint32_t sensorWidth = 0, sensorHeight = 0;
++    Cfa cfa = Cfa::Rggb;
++    std::array<uint16_t,4> black{}; // R, Geven, Godd, B in 10-bit codes
++    uint32_t meshWidth = 0, meshHeight = 0;
++    std::vector<float> mesh; // row-major interleaved calibrated gains
++};
++
++/* Produced only after successful CPU application/DMABUF completion. For
++ * RAW-only, processed=false means the identical would-be processed correction
++ * was evaluated on actual pixels for statistics, not applied to RAW output. */
++struct Applied {
++    uint32_t requestFrame = 0, captureSequence = 0;
++    bool processed = false;
++    uint32_t meshWidth = 0, meshHeight = 0;
++    Cfa cfa = Cfa::Rggb;
++    std::array<uint16_t,4> black{};
++    std::vector<float> mesh; // exact quantized gain nodes used by worker
++};
++
++constexpr uint32_t kOne = 1u << 16;
++constexpr uint32_t kMaxGain = 32 * kOne;
++constexpr uint32_t kMaxMesh = 64;
++constexpr uint32_t kMaxDimension = 8192;
++
++inline bool mul(size_t a, size_t b, size_t &out)
++{
++    if (b && a > std::numeric_limits<size_t>::max()/b) return false;
++    out = a*b; return true;
++}
++inline bool overlaps(const uint8_t *a, size_t an, const uint8_t *b, size_t bn)
++{
++    const auto ap=reinterpret_cast<uintptr_t>(a), bp=reinterpret_cast<uintptr_t>(b);
++    if(!a||!b||ap>UINTPTR_MAX-an||bp>UINTPTR_MAX-bn) return true;
++    return ap<bp+bn && bp<ap+an;
++}
++
++/* Coordinates are exactly Android's active-pixel grid definition:
++ * node(x,y) at ((W-1)/(N-1)*x, (H-1)/(M-1)*y). Interpolate in two
++ * fixed-point stages, with rounded Q16 nodes and precomputed Q24 weights.
++ * Gain quantization error is far below one RAW10 code; no per-pixel division. */
++constexpr uint32_t kWeightOne = 1u << 24;
++struct Column { uint32_t left, weight; };
++inline Column coordinate(uint32_t at, uint32_t pixels, uint32_t nodes)
++{
++    const uint32_t pos=at*(nodes-1), d=pixels-1;
++    const uint32_t left=std::min(pos/d,nodes-2);
++    return {left,uint32_t((uint64_t(pos-left*d)*kWeightOne+d/2)/d)};
++}
++inline uint32_t lerp(uint32_t a,uint32_t b,uint32_t weight)
++{
++    // Algebraically identical to a*(1-w)+b*w, one multiply instead of two.
++    return uint32_t(((int64_t(a)<<24)+int64_t(int32_t(b)-int32_t(a))*weight+kWeightOne/2)>>24);
++}
++inline uint16_t correct(uint16_t raw,uint16_t black,uint32_t gain)
++{
++    // Preserve the black offset and signed below-black noise. Saturate only
++    // at the physical 10-bit code limits, not the black reference level.
++    // Valid RAW10 and max 32x Q16 gain imply abs(product)<=2145386496;
++    // the rounding addition is also within int32_t.
++    const int32_t scaled=(int32_t(raw)-black)*int32_t(gain);
++    const int32_t rounded=scaled<0 ? -((-scaled+int32_t(kOne/2))/int32_t(kOne)) : (scaled+int32_t(kOne/2))/int32_t(kOne);
++    return uint16_t(std::clamp<int32_t>(int32_t(black)+rounded,0,1023));
++}
++
++class Plan {
++public:
++    bool prepare(const FrameParams &p)
++    {
++        valid_=false;applied_=false;
++        if (!p.enabled || p.sensorWidth<4 || p.sensorWidth>kMaxDimension ||
++            p.sensorHeight<2 || p.sensorHeight>kMaxDimension ||
++            (p.sensorWidth&3u) || (p.sensorHeight&1u) ||
++            p.meshWidth<2 || p.meshWidth>kMaxMesh ||
++            p.meshHeight<2 || p.meshHeight>kMaxMesh ||
++            p.mesh.size()!=size_t(p.meshWidth)*p.meshHeight*4)
++            return false;
++        order_=mosaicOrder(p.cfa);
++        if (order_[0]>=4 || std::any_of(p.black.begin(),p.black.end(),[](uint16_t b){return b>=1023;}))
++            return false;
++        std::vector<uint32_t> gains;
++        std::vector<Column> columns;
++        try {
++            gains.resize(p.mesh.size());
++            columns.resize(p.sensorWidth);
++        } catch(const std::bad_alloc &) { return false; }
++        bool nonUnity=false;
++        for(size_t i=0;i<p.mesh.size();++i) {
++            const float g=p.mesh[i];
++            if (!std::isfinite(g) || g<1.0f || g>32.0f) return false;
++            gains[i]=uint32_t(std::lround(double(g)*kOne));
++            if(gains[i]<kOne || gains[i]>kMaxGain) return false;
++            nonUnity|=gains[i]>kOne;
++        }
++        // A genuine measured identity mesh does not need an application
++        // path. It must not create an applied-correction proof.
++        if(!nonUnity) return false;
++        for(uint32_t x=0;x<p.sensorWidth;++x)
++            columns[x]=coordinate(x,p.sensorWidth,p.meshWidth);
++        width_=p.sensorWidth;height_=p.sensorHeight;mw_=p.meshWidth;mh_=p.meshHeight;
++        black_=p.black;cfa_=p.cfa;requestFrame_=p.requestFrame;captureSequence_=p.captureSequence;
++        gains_.swap(gains);columns_.swap(columns);
++        valid_=true; return true;
++    }
++
++    size_t rowBytes() const { return size_t(width_)*5/4; }
++    bool apply(const uint8_t *source,size_t sourceBytes,size_t sourceStride,
++               uint8_t *dest,size_t destBytes,size_t destStride)
++    {
++        applied_=false;
++        size_t srcExtent,dstExtent;
++        if(!valid_ || sourceStride<rowBytes() || destStride<rowBytes() ||
++           !mul(height_,sourceStride,srcExtent) || !mul(height_,destStride,dstExtent) ||
++           sourceBytes<srcExtent || destBytes<dstExtent ||
++           overlaps(source,srcExtent,dest,dstExtent)) return false;
++        // All geometry/alias validation precedes writes. Destination padding
++        // remains zero/untouched, and no source bytes are modified.
++        for(uint32_t y=0;y<height_;++y) {
++            std::array<uint32_t,kMaxMesh*4> vertical{};
++            const Column r=coordinate(y,height_,mh_);
++            const size_t top=size_t(r.left)*mw_*4,bottom=top+mw_*4;
++            for(size_t i=0;i<size_t(mw_)*4;++i)
++                vertical[i]=lerp(gains_[top+i],gains_[bottom+i],r.weight);
++            const uint8_t *s=source+size_t(y)*sourceStride;
++            uint8_t *d=dest+size_t(y)*destStride;
++            for(uint32_t x=0;x<width_;x+=4,s+=5,d+=5) {
++                uint8_t low=0;
++                for(unsigned j=0;j<4;++j) {
++                    const uint32_t col=x+j;
++                    const unsigned ch=order_[((y&1u)<<1)|(col&1u)];
++                    const Column c=columns_[col];
++                    const size_t i=size_t(c.left)*4+ch;
++                    const uint32_t gain=lerp(vertical[i],vertical[i+4],c.weight);
++                    const uint16_t raw=uint16_t(s[j])<<2 | ((s[4]>>(2*j))&3u);
++                    const uint16_t out=correct(raw,black_[ch],gain);
++                    d[j]=uint8_t(out>>2);
++                    low|=uint8_t((out&3u)<<(2*j));
++                }
++                d[4]=low;
++            }
++        }
++        applied_=true;return true;
++    }
++    bool appliedMesh(bool processed, Applied &out) const
++    {
++        if(!valid_||!applied_) return false;
++        Applied a;
++        a.requestFrame=requestFrame_;a.captureSequence=captureSequence_;
++        a.processed=processed;a.meshWidth=mw_;a.meshHeight=mh_;a.cfa=cfa_;a.black=black_;
++        try { a.mesh.resize(gains_.size()); }
++        catch(const std::bad_alloc &) {return false;}
++        for(size_t i=0;i<gains_.size();++i)a.mesh[i]=float(gains_[i])/kOne;
++        out=std::move(a);return true;
++    }
++private:
++    bool valid_=false,applied_=false;
++    uint32_t requestFrame_=0,captureSequence_=0;
++    Cfa cfa_=Cfa::Rggb;
++    uint32_t width_=0,height_=0,mw_=0,mh_=0;
++    std::array<uint16_t,4> black_{};
++    std::array<unsigned,4> order_{};
++    std::vector<uint32_t> gains_;
++    std::vector<Column> columns_;
++};
++} // namespace libcamera::flame_lsc
