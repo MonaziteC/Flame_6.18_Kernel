@@ -1,0 +1,19 @@
+; Named RAM-only mandatory sensor database. No writes to sensors_persist_file.
+(type vendor_flame_sensor_catalog_dir)
+(type vendor_flame_sensor_catalog_file)
+(typeattributeset file_type (vendor_flame_sensor_catalog_dir vendor_flame_sensor_catalog_file))
+(allow vendor_flame_sensor_catalog_dir tmpfs_202604 (filesystem (associate)))
+(allow vendor_flame_sensor_catalog_file tmpfs_202604 (filesystem (associate)))
+; Only the trusted guarded vendor init mkdir/restorecon path creates the dir.
+(allow vendor_init_202604 vendor_flame_sensor_catalog_dir (dir (create getattr setattr search read open write add_name relabelto)))
+(allow init_202604 vendor_flame_sensor_catalog_dir (dir (getattr search relabelto)))
+(allow vendor_flame_sensor_seed vendor_flame_sensor_catalog_dir (dir (getattr search open read)))
+; Exact original factory stat/read/create/append behavior; no other file creation.
+(typetransition hal_sensors_default vendor_flame_sensor_catalog_dir file "sensors_list.txt" vendor_flame_sensor_catalog_file)
+(allow hal_sensors_default vendor_flame_sensor_catalog_dir (dir (getattr search write add_name remove_name)))
+(allow hal_sensors_default vendor_flame_sensor_catalog_file (file (create getattr read open write append unlink)))
+; Stock registry-version change unlinks only this dedicated RAM file (0x44ea8).
+; Read-only existing recovery gate, no extra permissions on the factory mount.
+(allow vendor_flame_ssc_gate mnt_vendor_file_202604 (dir (search)))
+(allow vendor_flame_ssc_gate vendor_flame_sensor_catalog_dir (dir (getattr search open read)))
+(allow vendor_flame_ssc_gate vendor_flame_sensor_catalog_file (file (getattr read open)))
