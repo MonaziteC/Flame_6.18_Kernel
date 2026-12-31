@@ -1,0 +1,5 @@
+INPUT  28ad29fa078bb370ad29764c2dbb74c4e4df0bfc7348333335e21f6a9e5b9b7d 21298
+OUTPUT 98224ece20e42f975ef7de55a6fff849cf6c20af3b7808240a5669d72b5c26db 21346
+PASS exact reversible three-attribute edit; codec aliases, limits,
+     software, audio, VP8, HEIC and decoder entries unchanged.
+PASS XML parse and exact R7 performance updates preserve disable flag.

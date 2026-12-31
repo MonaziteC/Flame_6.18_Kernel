@@ -1,0 +1,1 @@
+package android.util; public class Range {int lo,hi;public Range(int l,int h){lo=l;hi=h;} public Integer getLower(){return lo;} public Integer getUpper(){return hi;} public String toString(){return "["+lo+","+hi+"]";}}

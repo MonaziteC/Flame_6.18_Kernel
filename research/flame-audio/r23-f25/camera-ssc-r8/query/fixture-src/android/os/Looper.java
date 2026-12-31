@@ -1,0 +1,1 @@
+package android.os; public class Looper { static Looper l; public static Looper myLooper(){return l;} public static void prepareMainLooper(){l=new Looper();} }

@@ -1,0 +1,9 @@
+ratio=1.333333 pre-codec=[(320, 240), (640, 480), (800, 600), (960, 720), (1024, 768)]
+  empty AVC profile bound survivors=[]
+  empty HEVC profile bound survivors=[]
+ratio=1.777778 pre-codec=[(960, 540), (1024, 576), (1280, 720)]
+  empty AVC profile bound survivors=[]
+  empty HEVC profile bound survivors=[]
+PASS R7 supplied metadata has candidate sizes before codec filtering;
+     no size can survive either empty-profile fallback spatial bound.
+     This does not identify device runtime codec capabilities.

@@ -1,0 +1,47 @@
+{
+  "original_files_verified": {
+    "media_codecs.xml": "da3ae30e46650140e3a06b7df1f7edd7aaec43bf06df92b5ea2bc864a41b2145",
+    "media_codecs_c2.xml": "28ad29fa078bb370ad29764c2dbb74c4e4df0bfc7348333335e21f6a9e5b9b7d",
+    "media_codecs_performance.xml": "63fcc847c24f832bacb33853e70b5dfe36abed0635f736517561d09e20a290ec",
+    "media_codecs_dolby_audio.xml": "65c7243f33cfdc1268cd8f307e8ed1d71c1f6f715eaf3df372af5a2c9f3da853",
+    "media_profiles_V1_0.xml": "32f4e38c960d8f08daa63c5cd7e76452ccac1a309b3e904c99292d20b26be138"
+  },
+  "modified_file": "media_codecs_c2.xml",
+  "new_sha256": "98224ece20e42f975ef7de55a6fff849cf6c20af3b7808240a5669d72b5c26db",
+  "original_bytes": 21298,
+  "new_bytes": 21346,
+  "disabled": [
+    "c2.qti.avc.encoder",
+    "c2.qti.hevc.encoder",
+    "c2.qti.hevc.encoder.cq"
+  ],
+  "disabled_aliases": [
+    "OMX.qcom.video.encoder.avc",
+    "OMX.qcom.video.encoder.hevc"
+  ],
+  "preserved_other_codecs": [
+    "c2.qti.avc.decoder",
+    "c2.qti.avc.decoder.low_latency",
+    "c2.qti.avc.decoder.secure",
+    "c2.qti.heic.encoder",
+    "c2.qti.hevc.decoder",
+    "c2.qti.hevc.decoder.low_latency",
+    "c2.qti.hevc.decoder.secure",
+    "c2.qti.vp8.decoder",
+    "c2.qti.vp8.encoder",
+    "c2.qti.vp9.decoder",
+    "c2.qti.vp9.decoder.secure"
+  ],
+  "preserved_audio": [
+    "c2.dolby.eac3.decoder"
+  ],
+  "untouched_includes": [
+    "media_codecs_c2.xml",
+    "media_codecs_dolby_audio.xml"
+  ],
+  "performance_updates_exist_and_do_not_reenable": [
+    "c2.qti.avc.encoder",
+    "c2.qti.hevc.encoder",
+    "c2.qti.hevc.encoder.cq"
+  ]
+}

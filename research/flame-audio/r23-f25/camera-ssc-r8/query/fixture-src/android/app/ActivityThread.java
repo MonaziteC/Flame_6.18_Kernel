@@ -1,0 +1,1 @@
+package android.app; public class ActivityThread { public static ActivityThread currentActivityThread(){return null;} public static ActivityThread systemMain(){return new ActivityThread();} public android.content.Context getSystemContext(){return new android.content.Context();}}

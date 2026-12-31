@@ -1,0 +1,1 @@
+package android.content.pm; public class PackageManager {public boolean hasSystemFeature(String n){return true;}}

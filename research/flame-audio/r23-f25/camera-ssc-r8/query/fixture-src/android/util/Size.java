@@ -1,0 +1,1 @@
+package android.util; public class Size {int w,h; public Size(int x,int y){w=x;h=y;} public int getWidth(){return w;} public int getHeight(){return h;} public String toString(){return w+"x"+h;}}
