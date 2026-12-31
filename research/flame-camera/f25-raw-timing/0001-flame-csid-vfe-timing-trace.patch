@@ -1,0 +1,578 @@
+diff --git a/drivers/media/platform/qcom/camss/Makefile b/drivers/media/platform/qcom/camss/Makefile
+--- a/drivers/media/platform/qcom/camss/Makefile
++++ b/drivers/media/platform/qcom/camss/Makefile
+@@ -27,4 +27,7 @@
+ 		camss-video.o \
+ 		camss-format.o \
+ 
++# Trace header generated in the source directory.
++CFLAGS_camss-vfe-17x.o += -I$(src)
++
+ obj-$(CONFIG_VIDEO_QCOM_CAMSS) += qcom-camss.o
+diff --git a/drivers/media/platform/qcom/camss/camss-csid.h b/drivers/media/platform/qcom/camss/camss-csid.h
+--- a/drivers/media/platform/qcom/camss/camss-csid.h
++++ b/drivers/media/platform/qcom/camss/camss-csid.h
+@@ -12,6 +12,7 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/interrupt.h>
++#include <linux/spinlock_types.h>
+ #include <media/media-entity.h>
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-device.h>
+@@ -73,6 +74,7 @@
+ };
+ 
+ struct csid_device;
++struct camss_flame_ticks;
+ 
+ struct csid_hw_ops {
+ 	/*
+@@ -160,6 +162,10 @@
+ 	struct regulator_bulk_data *supplies;
+ 	int num_supplies;
+ 	struct completion reset_complete;
++	/* Protect read-only cross-IRQ timestamp sampling from clock shutdown. */
++	spinlock_t flame_timing_lock;
++	bool flame_timing_powered;
++	u8 flame_timing_streams;
+ 	struct csid_testgen_config testgen;
+ 	struct csid_phy_config phy;
+ 	struct v4l2_mbus_framefmt fmt[MSM_CSID_PADS_NUM];
+@@ -168,6 +174,9 @@
+ 	const struct csid_subdev_resources *res;
+ };
+ 
++int camss_csid_flame_timing_read(struct csid_device *csid, unsigned int rdi,
++				struct camss_flame_ticks *ticks);
++
+ struct camss_subdev_resources;
+ 
+ /*
+diff --git a/drivers/media/platform/qcom/camss/camss-csid.c b/drivers/media/platform/qcom/camss/camss-csid.c
+--- a/drivers/media/platform/qcom/camss/camss-csid.c
++++ b/drivers/media/platform/qcom/camss/camss-csid.c
+@@ -734,7 +734,25 @@
+ 		}
+ 
+ 		csid->res->hw_ops->hw_version(csid);
++		if (camss->res->version == CAMSS_8150) {
++			unsigned long flags;
++
++			spin_lock_irqsave(&csid->flame_timing_lock, flags);
++			csid->flame_timing_powered = true;
++			spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
++		}
+ 	} else {
++		/* A VFE IRQ may be sampling CSID. Invalidate and wait for its
++		 * bounded reads before disabling clocks or releasing the domain.
++		 */
++		if (camss->res->version == CAMSS_8150) {
++			unsigned long flags;
++
++			spin_lock_irqsave(&csid->flame_timing_lock, flags);
++			csid->flame_timing_powered = false;
++			csid->flame_timing_streams = 0;
++			spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
++		}
+ 		disable_irq(csid->irq);
+ 		camss_disable_clocks(csid->nclocks, csid->clock);
+ 		regulator_bulk_disable(csid->num_supplies,
+@@ -775,10 +793,25 @@
+ 			return -ENOLINK;
+ 	}
+ 
++	if (!enable && csid->camss->res->version == CAMSS_8150) {
++		unsigned long flags;
++
++		spin_lock_irqsave(&csid->flame_timing_lock, flags);
++		csid->flame_timing_streams = 0;
++		spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
++	}
+ 	if (csid->phy.need_vc_update) {
+ 		csid->res->hw_ops->configure_stream(csid, enable);
+ 		csid->phy.need_vc_update = false;
+ 	}
++	if (enable && csid->camss->res->version == CAMSS_8150) {
++		unsigned long flags;
++
++		spin_lock_irqsave(&csid->flame_timing_lock, flags);
++		if (csid->flame_timing_powered && !csid->testgen.enabled)
++			csid->flame_timing_streams = csid->phy.en_vc;
++		spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
++	}
+ 
+ 	return 0;
+ }
+@@ -1101,6 +1134,7 @@
+ 	csid->camss = camss;
+ 	csid->id = id;
+ 	csid->res = &res->csid;
++	spin_lock_init(&csid->flame_timing_lock);
+ 
+ 	if (dev_WARN_ONCE(dev, !csid->res->parent_dev_ops,
+ 			  "Error: CSID depends on VFE/IFE device ops!\n")) {
+diff --git a/drivers/media/platform/qcom/camss/camss-csid-gen2.c b/drivers/media/platform/qcom/camss/camss-csid-gen2.c
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen2.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen2.c
+@@ -15,6 +15,7 @@
+ #include "camss-csid.h"
+ #include "camss-csid-gen2.h"
+ #include "camss.h"
++#include "camss-flame-timing.h"
+ 
+ /* The CSID 2 IP-block is different from the others,
+  * and is of a bare-bones Lite version, with no PIX
+@@ -338,6 +339,80 @@
+ 		}
+ }
+ 
++/*
++ * Google stock SM8150 CSID175 / lite175 register tables (cam_ife_csid175.h
++ * and cam_ife_csid_lite17x.h) provide 64-bit QTimer latches at RDI_CFG0+0x90
++ * through +0xac. gen2 already enables timestamp and POST_IRQ strobe.
++ * Sample only existing latches; no new interrupts, writes or strobe changes.
++ */
++static bool csid_timing_read64(struct csid_device *csid, unsigned int low,
++			       u64 *value)
++{
++	unsigned int i;
++
++	for (i = 0; i < 3; i++) {
++		u32 high1 = readl(csid->base + low + 4);
++		u32 lo = readl(csid->base + low);
++		u32 high2 = readl(csid->base + low + 4);
++
++		if (high1 == high2) {
++			*value = ((u64)high1 << 32) | lo;
++			return true;
++		}
++	}
++
++	return false;
++}
++
++static bool csid_timing_read_once(struct csid_device *csid, unsigned int base,
++				 struct camss_flame_ticks *v)
++{
++	return csid_timing_read64(csid, base, &v->sof_curr) &&
++	       csid_timing_read64(csid, base + 8, &v->sof_prev) &&
++	       csid_timing_read64(csid, base + 16, &v->eof_curr) &&
++	       csid_timing_read64(csid, base + 24, &v->eof_prev);
++}
++
++int camss_csid_flame_timing_read(struct csid_device *csid, unsigned int rdi,
++				struct camss_flame_ticks *ticks)
++{
++	struct camss_flame_ticks a, b;
++	unsigned long flags;
++	unsigned int base, i;
++	int ret = -ENODATA;
++
++	if (csid->camss->res->version != CAMSS_8150 ||
++	    csid->res->hw_ops != &csid_ops_gen2 ||
++	    rdi >= (csid_is_lite(csid) ? 4 : 3))
++		return -EINVAL;
++	base = CSID_RDI_CFG0(rdi) + 0x90;
++
++	/* Caller holds VFE output_lock. No CSID power/stream path takes that
++	 * lock while holding flame_timing_lock.
++	 */
++	spin_lock_irqsave(&csid->flame_timing_lock, flags);
++	if (!csid->flame_timing_powered || !(csid->flame_timing_streams & BIT(rdi)))
++		goto out;
++	ret = -EAGAIN;
++	for (i = 0; i < 2; i++) {
++		if (!csid_timing_read_once(csid, base, &a) ||
++		    !csid_timing_read_once(csid, base, &b))
++			continue;
++		/* Reject a latch transition during sampling even if each
++		 * individual high/low/high read is successful.
++		 */
++		if (a.sof_curr != b.sof_curr || a.sof_prev != b.sof_prev ||
++		    a.eof_curr != b.eof_curr || a.eof_prev != b.eof_prev)
++			continue;
++		*ticks = b;
++		ret = 0;
++		break;
++	}
++out:
++	spin_unlock_irqrestore(&csid->flame_timing_lock, flags);
++	return ret;
++}
++
+ static int csid_configure_testgen_pattern(struct csid_device *csid, s32 val)
+ {
+ 	if (val > 0 && val <= csid->testgen.nmodes)
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.h b/drivers/media/platform/qcom/camss/camss-vfe.h
+--- a/drivers/media/platform/qcom/camss/camss-vfe.h
++++ b/drivers/media/platform/qcom/camss/camss-vfe.h
+@@ -18,6 +18,9 @@
+ 
+ #include "camss-video.h"
+ #include "camss-vfe-gen1.h"
++#include "camss-flame-timing.h"
++
++struct csid_device;
+ 
+ #define MSM_VFE_PAD_SINK 0
+ #define MSM_VFE_PAD_SRC 1
+@@ -77,6 +80,10 @@
+ 	};
+ 	enum vfe_output_state state;
+ 	unsigned int sequence;
++	/* Optional tracing-only graph binding; under vfe->output_lock. */
++	struct csid_device *flame_timing_csid;
++	u8 flame_timing_rdi;
++	struct camss_flame_pair_state flame_timing_pair;
+ 
+ 	int wait_reg_update;
+ 	struct completion sof;
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe-17x.c b/drivers/media/platform/qcom/camss/camss-vfe-17x.c
+--- a/drivers/media/platform/qcom/camss/camss-vfe-17x.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-17x.c
+@@ -13,6 +13,11 @@
+ 
+ #include "camss.h"
+ #include "camss-vfe.h"
++#include <linux/of.h>
++#include <clocksource/arm_arch_timer.h>
++
++#define CREATE_TRACE_POINTS
++#include "camss-flame-timing-trace.h"
+ 
+ #define VFE_GLOBAL_RESET_CMD			(0x018)
+ #define		GLOBAL_RESET_CMD_CORE		BIT(0)
+@@ -454,6 +459,69 @@
+ 	return -EINVAL;
+ }
+ 
++/* Bind the actual enabled VFE sink -> CSID source pad and real IMX363
++ * sensor while the media graph is in use, outside IRQ context.
++ * Default trace disabled: does not traverse the graph or read new MMIO.
++ */
++static void flame_timing_bind(struct vfe_line *line)
++{
++	struct vfe_device *vfe = to_vfe(line);
++	struct camss *camss = vfe->camss;
++	struct media_pad *sensor, *source;
++	struct v4l2_subdev *sd;
++	struct csid_device *csid = NULL;
++	unsigned int i, rdi;
++	unsigned long flags;
++
++	if (!trace_rdi_timing_enabled() || camss->res->version != CAMSS_8150 ||
++	    line->id > VFE_LINE_RDI2 ||
++	    !of_machine_is_compatible("google,floral-sm8150"))
++		return;
++	sensor = camss_find_sensor_pad(&line->subdev.entity);
++	if (!sensor)
++		return;
++	sd = media_entity_to_v4l2_subdev(sensor->entity);
++	if (!sd->dev ||
++	    !of_device_is_compatible(sd->dev->of_node, "google,flame-imx363"))
++		return;
++	source = media_pad_remote_pad_first(&line->pads[MSM_VFE_PAD_SINK]);
++	if (!source || source->index < MSM_CSID_PAD_FIRST_SRC)
++		return;
++	rdi = source->index - MSM_CSID_PAD_FIRST_SRC;
++	for (i = 0; i < camss->res->csid_num; i++)
++		if (source->entity == &camss->csid[i].subdev.entity) {
++			csid = &camss->csid[i];
++			break;
++		}
++	if (!csid || rdi >= (csid_is_lite(csid) ? 4 : 3))
++		return;
++
++	spin_lock_irqsave(&vfe->output_lock, flags);
++	line->output.flame_timing_csid = csid;
++	line->output.flame_timing_rdi = rdi;
++	line->output.flame_timing_pair = (struct camss_flame_pair_state) {};
++	spin_unlock_irqrestore(&vfe->output_lock, flags);
++}
++
++static void flame_timing_unbind(struct vfe_line *line)
++{
++	struct vfe_device *vfe = to_vfe(line);
++	unsigned long flags;
++
++	if (vfe->camss->res->version != CAMSS_8150)
++		return;
++	spin_lock_irqsave(&vfe->output_lock, flags);
++	line->output.flame_timing_csid = NULL;
++	spin_unlock_irqrestore(&vfe->output_lock, flags);
++}
++
++static int flame_vfe_disable(struct vfe_line *line)
++{
++	/* Invalidate before common disable, especially its error paths. */
++	flame_timing_unbind(line);
++	return vfe_disable(line);
++}
++
+ /*
+  * vfe_enable - Enable streaming on VFE line
+  * @line: VFE line
+@@ -478,6 +546,7 @@
+ 	if (ret < 0)
+ 		goto error_get_output;
+ 
++	flame_timing_bind(line);
+ 	ret = vfe_enable_output_v2(line);
+ 	if (ret < 0)
+ 		goto error_enable_output;
+@@ -487,6 +556,7 @@
+ 	return 0;
+ 
+ error_enable_output:
++	flame_timing_unbind(line);
+ 	vfe_put_output(line);
+ 
+ error_get_output:
+@@ -539,21 +609,26 @@
+  */
+ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
+ {
+-	struct vfe_line *line = &vfe->line[vfe->wm_output_map[wm]];
++	struct vfe_line *line;
+ 	struct camss_buffer *ready_buf;
+ 	struct vfe_output *output;
+ 	unsigned long flags;
+ 	u32 index;
+ 	u64 ts = ktime_get_ns();
++	struct camss_flame_timing_sample sample = {};
++	bool emit = false;
+ 
+ 	spin_lock_irqsave(&vfe->output_lock, flags);
+ 
+-	if (vfe->wm_output_map[wm] == VFE_LINE_NONE) {
++	if (wm >= MSM_VFE_IMAGE_MASTERS_NUM ||
++	    vfe->wm_output_map[wm] == VFE_LINE_NONE ||
++	    vfe->wm_output_map[wm] >= vfe->res->line_num) {
+ 		dev_err_ratelimited(vfe->camss->dev,
+ 				    "Received wm done for unmapped index\n");
+ 		goto out_unlock;
+ 	}
+-	output = &vfe->line[vfe->wm_output_map[wm]].output;
++	line = &vfe->line[vfe->wm_output_map[wm]];
++	output = &line->output;
+ 
+ 	ready_buf = output->buf[0];
+ 	if (!ready_buf) {
+@@ -565,6 +640,32 @@
+ 	ready_buf->vb.vb2_buf.timestamp = ts;
+ 	ready_buf->vb.sequence = output->sequence++;
+ 
++	if (output->flame_timing_csid && trace_rdi_timing_enabled()) {
++		struct csid_device *csid = output->flame_timing_csid;
++
++		sample.vfe = vfe->id;
++		sample.line = line->id;
++		sample.wm = wm;
++		sample.csid = csid->id;
++		sample.rdi = output->flame_timing_rdi;
++		sample.sequence = ready_buf->vb.sequence;
++		sample.vfe_eof_monotonic_ns = ts;
++		sample.host_boot_before_ns = ktime_get_boottime_ns();
++		sample.host_counter_before = arch_timer_read_counter();
++		sample.read_error = camss_csid_flame_timing_read(csid, sample.rdi,
++							       &sample.raw);
++		sample.host_counter_after = arch_timer_read_counter();
++		sample.host_boot_after_ns = ktime_get_boottime_ns();
++		if (!sample.read_error)
++			sample.pair = camss_flame_pair(&sample.raw, &output->flame_timing_pair,
++						      sample.sequence,
++						      &sample.candidate_sof,
++						      &sample.candidate_eof);
++		else
++			output->flame_timing_pair = (struct camss_flame_pair_state) {};
++		emit = true;
++	}
++
+ 	index = 0;
+ 	output->buf[0] = output->buf[1];
+ 	if (output->buf[0])
+@@ -579,6 +680,8 @@
+ 
+ 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+ 
++	if (emit)
++		trace_rdi_timing(&sample);
+ 	vb2_buffer_done(&ready_buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+ 
+ 	return;
+@@ -617,7 +720,7 @@
+ 	.reg_update_clear = vfe_reg_update_clear,
+ 	.reg_update = vfe_reg_update,
+ 	.subdev_init = vfe_subdev_init,
+-	.vfe_disable = vfe_disable,
++	.vfe_disable = flame_vfe_disable,
+ 	.vfe_enable = vfe_enable,
+ 	.vfe_halt = vfe_halt,
+ 	.violation_read = vfe_violation_read,
+diff --git a/drivers/media/platform/qcom/camss/camss-flame-timing.h b/drivers/media/platform/qcom/camss/camss-flame-timing.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/media/platform/qcom/camss/camss-flame-timing.h
+@@ -0,0 +1,85 @@
++/* SPDX-License-Identifier: GPL-2.0-only
++ * Read-only SM8150 sensor timing observation. Never changes VB2 timestamp.
++ */
++#ifndef CAMSS_FLAME_TIMING_H
++#define CAMSS_FLAME_TIMING_H
++#ifdef __KERNEL__
++#include <linux/types.h>
++#else
++#include <stdint.h>
++typedef uint64_t u64;
++typedef uint32_t u32;
++#endif
++
++struct camss_flame_ticks {
++	u64 sof_curr;
++	u64 sof_prev;
++	u64 eof_curr;
++	u64 eof_prev;
++};
++
++enum camss_flame_pair_status {
++	FLAME_PAIR_NO_READ = 0,
++	FLAME_PAIR_INVALID,
++	FLAME_PAIR_FIRST,
++	FLAME_PAIR_STALE,
++	FLAME_PAIR_GAP,
++	FLAME_PAIR_CONTIGUOUS_CANDIDATE,
++};
++struct camss_flame_pair_state {
++	u64 last_eof;
++	u32 last_sequence;
++};
++
++/* SOF/EOF latches update independently. Match the latest completed CSI
++ * frame within the sampled registers; NOT proof that this VFE buffer is
++ * that hardware frame until cadence, route and errors have been observed.
++ */
++static inline enum camss_flame_pair_status
++camss_flame_pair(const struct camss_flame_ticks *raw,
++		struct camss_flame_pair_state *state, u32 sequence,
++		u64 *sof, u64 *eof)
++{
++	u64 s;
++	enum camss_flame_pair_status status;
++
++	*sof = 0;
++	*eof = 0;
++	if (!raw->sof_curr || !raw->eof_curr ||
++	    raw->sof_curr == raw->eof_curr ||
++	    (raw->sof_prev && raw->sof_prev >= raw->sof_curr) ||
++	    (raw->eof_prev && raw->eof_prev >= raw->eof_curr))
++		return FLAME_PAIR_INVALID;
++	/* Next frame may have started already. */
++	s = raw->sof_curr < raw->eof_curr ? raw->sof_curr : raw->sof_prev;
++	if (!s || s >= raw->eof_curr ||
++	    (raw->eof_prev && s <= raw->eof_prev))
++		return FLAME_PAIR_INVALID;
++	*sof = s;
++	*eof = raw->eof_curr;
++	if (!state->last_eof)
++		status = FLAME_PAIR_FIRST;
++	else if (*eof == state->last_eof)
++		return FLAME_PAIR_STALE;
++	else if (*eof < state->last_eof ||
++		 raw->eof_prev != state->last_eof ||
++		 sequence != (u32)(state->last_sequence + 1))
++		status = FLAME_PAIR_GAP;
++	else
++		status = FLAME_PAIR_CONTIGUOUS_CANDIDATE;
++	state->last_eof = *eof;
++	state->last_sequence = sequence;
++	return status;
++}
++
++struct camss_flame_timing_sample {
++	u32 vfe, line, wm, csid, rdi, sequence;
++	u32 pair;
++	int read_error;
++	u64 vfe_eof_monotonic_ns; /* actually assigned to the VB2 buffer */
++	u64 host_boot_before_ns, host_boot_after_ns;
++	u64 host_counter_before, host_counter_after;
++	struct camss_flame_ticks raw;
++	u64 candidate_sof, candidate_eof; /* raw CSID QTimer ticks */
++};
++#endif
+diff --git a/drivers/media/platform/qcom/camss/camss-flame-timing-trace.h b/drivers/media/platform/qcom/camss/camss-flame-timing-trace.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/media/platform/qcom/camss/camss-flame-timing-trace.h
+@@ -0,0 +1,71 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM camss_flame
++
++#if !defined(CAMSS_FLAME_TIMING_TRACE_H) || defined(TRACE_HEADER_MULTI_READ)
++#define CAMSS_FLAME_TIMING_TRACE_H
++
++#include <linux/tracepoint.h>
++#include "camss-flame-timing.h"
++
++TRACE_EVENT(rdi_timing,
++	TP_PROTO(const struct camss_flame_timing_sample *s),
++	TP_ARGS(s),
++	TP_STRUCT__entry(
++		__field(u32, vfe)
++		__field(u32, line)
++		__field(u32, wm)
++		__field(u32, csid)
++		__field(u32, rdi)
++		__field(u32, sequence)
++		__field(u32, pair)
++		__field(int, read_error)
++		__field(u64, vfe_eof_monotonic_ns)
++		__field(u64, host_boot_before_ns)
++		__field(u64, host_boot_after_ns)
++		__field(u64, host_counter_before)
++		__field(u64, host_counter_after)
++		__field(u64, sof_curr)
++		__field(u64, sof_prev)
++		__field(u64, eof_curr)
++		__field(u64, eof_prev)
++		__field(u64, candidate_sof)
++		__field(u64, candidate_eof)
++	),
++	TP_fast_assign(
++		__entry->vfe = s->vfe;
++		__entry->line = s->line;
++		__entry->wm = s->wm;
++		__entry->csid = s->csid;
++		__entry->rdi = s->rdi;
++		__entry->sequence = s->sequence;
++		__entry->pair = s->pair;
++		__entry->read_error = s->read_error;
++		__entry->vfe_eof_monotonic_ns = s->vfe_eof_monotonic_ns;
++		__entry->host_boot_before_ns = s->host_boot_before_ns;
++		__entry->host_boot_after_ns = s->host_boot_after_ns;
++		__entry->host_counter_before = s->host_counter_before;
++		__entry->host_counter_after = s->host_counter_after;
++		__entry->sof_curr = s->raw.sof_curr;
++		__entry->sof_prev = s->raw.sof_prev;
++		__entry->eof_curr = s->raw.eof_curr;
++		__entry->eof_prev = s->raw.eof_prev;
++		__entry->candidate_sof = s->candidate_sof;
++		__entry->candidate_eof = s->candidate_eof;
++	),
++	TP_printk("vfe=%u line=%u wm=%u csid=%u rdi=%u seq=%u pair=%u err=%d vb2_eof_mono=%llu boot_before=%llu boot_after=%llu counter_before=%llu counter_after=%llu sof_curr=%llu sof_prev=%llu eof_curr=%llu eof_prev=%llu candidate_sof=%llu candidate_eof=%llu",
++		__entry->vfe, __entry->line, __entry->wm, __entry->csid, __entry->rdi,
++		__entry->sequence, __entry->pair, __entry->read_error,
++		__entry->vfe_eof_monotonic_ns, __entry->host_boot_before_ns,
++		__entry->host_boot_after_ns, __entry->host_counter_before,
++		__entry->host_counter_after, __entry->sof_curr, __entry->sof_prev,
++		__entry->eof_curr, __entry->eof_prev, __entry->candidate_sof,
++		__entry->candidate_eof)
++);
++
++#endif
++#undef TRACE_INCLUDE_PATH
++#define TRACE_INCLUDE_PATH .
++#undef TRACE_INCLUDE_FILE
++#define TRACE_INCLUDE_FILE camss-flame-timing-trace
++#include <trace/define_trace.h>
