@@ -1,0 +1,105 @@
+diff --git a/xf86drm.c b/xf86drm.c
+index 6ca5626..ed9f09c 100644
+--- a/xf86drm.c
++++ b/xf86drm.c
+@@ -4553,6 +4553,52 @@ drm_device_has_rdev(drmDevicePtr device, dev_t find_rdev)
+     return false;
+ }
+ 
++
++/* Flame: SELinux may allow a caller to open a render node but not list
++ * the generic device directory. The DRM class provides the same node names.
++ * No missing device is fabricated: process_device still stats /dev/dri/name,
++ * verifies the char device, reads its bus data and uses existing FD permissions.
++ * Normal successful enumeration is unchanged. No IDs or filenames are guessed.
++ */
++#ifdef __ANDROID__
++#include <syslog.h>
++#endif
++static DIR *flame_drm_open_index(bool *class_index)
++{
++    DIR *d = opendir(DRM_DIR_NAME);
++    *class_index = false;
++    if (!d && (errno == EACCES || errno == EPERM)) {
++        int primary_errno = errno;
++        d = opendir("/sys/class/drm");
++        int fallback_errno = d ? 0 : errno;
++        *class_index = d != NULL;
++#ifdef __ANDROID__
++        static unsigned reports;
++        if (__atomic_fetch_add(&reports, 1, __ATOMIC_RELAXED) < 4)
++            syslog(LOG_INFO, "FlameDRM class index: original_errno=%d class_errno=%d",
++                                primary_errno, fallback_errno);
++#endif
++        if (!d)
++            errno = fallback_errno;
++        (void)primary_errno;
++    }
++    return d;
++}
++
++static bool flame_drm_node_name(const char *s)
++{
++    if (!strncmp(s, "card", 4))
++        s += 4;
++    else if (!strncmp(s, "renderD", 7))
++        s += 7;
++    else
++        return false;
++    const char *start = s;
++    while (*s >= '0' && *s <= '9')
++        ++s;
++    return s != start && !*s;
++}
++
+ /*
+  * The kernel drm core has a number of places that assume maximum of
+  * 3x64 devices nodes. That's 64 for each of primary, control and
+@@ -4628,6 +4674,7 @@ drm_public int drmGetDeviceFromDevId(dev_t find_rdev, uint32_t flags, drmDeviceP
+ #else
+     drmDevicePtr local_devices[MAX_DRM_NODES];
+     drmDevicePtr d;
++    bool class_index;
+     DIR *sysdir;
+     struct dirent *dent;
+     int subsystem_type;
+@@ -4650,12 +4697,14 @@ drm_public int drmGetDeviceFromDevId(dev_t find_rdev, uint32_t flags, drmDeviceP
+     if (subsystem_type < 0)
+         return subsystem_type;
+ 
+-    sysdir = opendir(DRM_DIR_NAME);
++    sysdir = flame_drm_open_index(&class_index);
+     if (!sysdir)
+         return -errno;
+ 
+     i = 0;
+     while ((dent = readdir(sysdir))) {
++        if (class_index && !flame_drm_node_name(dent->d_name))
++            continue;
+         ret = process_device(&d, dent->d_name, subsystem_type, true, flags);
+         if (ret)
+             continue;
+@@ -4773,6 +4822,7 @@ drm_public int drmGetDevices2(uint32_t flags, drmDevicePtr devices[],
+ {
+     drmDevicePtr local_devices[MAX_DRM_NODES];
+     drmDevicePtr device;
++    bool class_index;
+     DIR *sysdir;
+     struct dirent *dent;
+     int ret, i, node_count, device_count;
+@@ -4780,12 +4830,14 @@ drm_public int drmGetDevices2(uint32_t flags, drmDevicePtr devices[],
+     if (drm_device_validate_flags(flags))
+         return -EINVAL;
+ 
+-    sysdir = opendir(DRM_DIR_NAME);
++    sysdir = flame_drm_open_index(&class_index);
+     if (!sysdir)
+         return -errno;
+ 
+     i = 0;
+     while ((dent = readdir(sysdir))) {
++        if (class_index && !flame_drm_node_name(dent->d_name))
++            continue;
+         ret = process_device(&device, dent->d_name, -1, devices != NULL, flags);
+         if (ret)
+             continue;

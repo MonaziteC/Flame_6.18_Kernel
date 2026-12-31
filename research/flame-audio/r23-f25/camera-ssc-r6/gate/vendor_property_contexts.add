@@ -1,0 +1,3 @@
+vendor.flame.sensor.suid_observed u:object_r:vendor_flame_ssc_ready_prop:s0 exact string
+vendor.flame.sensor.ssc_accel u:object_r:vendor_flame_ssc_ready_prop:s0 exact string
+vendor.flame.sensor.ssc_gyro u:object_r:vendor_flame_ssc_ready_prop:s0 exact string

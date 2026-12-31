@@ -1,0 +1,27 @@
+# Flame R6 Android rear camera: bounded intermediate for the real SoftISP
+
+Only product file: `/vendor/lib64/libcamera.so`. Keep the R5 HAL, Mapper5, provider, IPA + signature, metadata, kernel and every other component unchanged for this patch. No policy change. Does not add a camera/app, change the HAL characteristics or fix application EGL initialization.
+
+## Why
+
+The shipped Camera3 backend processes real IMX363 RAW into a **full** 4024×3024 NV12 intermediate, even if a client asks for a smaller preview. Before R6, the CPU ISP first wrote a 36,505,728-byte temporary BGR image then reread it to populate the actual two-plane NV12 output. R6 retains the identical Bayer interpolation, sampling window, CCM/gamma, statistics callbacks and BT.601 full-range coefficients. It converts pairs of completed rows into their final Y and UV planes before reusing 24,144 bytes of RGB scratch. This removes 36,481,584 bytes of *required transient RGB staging per ISP instance* in this configuration. Not a promise of increased phone FPS or reduced memory by this amount for the entire system. Sensor input, output buffers, request queue, JPEG implementation, fences and DMA completion stay unchanged.
+
+## Input evidence and boundaries
+
+Tested source baseline MonaziteC/Flame_6.18_Kernel `b2e74e25ab68535f95a469067961b3f49f5e409f`. R5 already fixes its reported single [18,18] target FPS range (R4 previously corrected the rectangle and mounting angle). Do not replace `camera.msmnile.so` with R2/R4. In the R5 log camera 0 is enumerated and a CameraManager connects to service, but the service's event log shows no device CONNECT or capture session. The matched Google Camera RenderThread / tombstone reports `EGL_NOT_INITIALIZED`. This R6 camera core change is not an EGL fix; Google Camera's preview, shutter and JPEG require a phone acceptance check.
+
+The 6.17 Coral reference documents dual continuous raw streams and colour output with libcamera 0.7.2 simple + CPU ISP. Those are Linux V4L2/libcamera measurements, not Android JPEG/Camera3 evidence. The rootfs packer verifies glibc `ld-linux-aarch64.so.1` and 0.7 sonames, not Bionic/Camera3, Android Mapper5 or GCam. Keep the equivalent pipeline concept, but do not copy their binaries or advertise any of their other physical cameras. References: [actual measurements](https://github.com/HemangKumawat/omarchy-mobile/blob/coral-bringup-docs/device/coral/NOTES.md#2026-10-19-five-camera-camss-streaming-dual-ov7251-nir-pair-lm36011-off-proof-and-torch), [runtime checks](https://github.com/HemangKumawat/omarchy-mobile-coral/blob/b7490b47fad22d62d87c1566a769741ca15e245e/tools/build-rootfs.py), [kernel patch actually used](https://github.com/HemangKumawat/omarchy-mobile-coral/blob/b7490b47fad22d62d87c1566a769741ca15e245e/kernel/series/coral-fec40357/0010-media-bring-up-five-Coral-cameras-and-concurrent-rea.patch).
+
+## Rebuild
+
+Use libcamera v0.5.2 + exact public 0001..0006 from the R2 `research/flame-audio/r23-f25/camera-ssc-r2/camera/prepare-f25-camera-source.sh`. Apply `0007-flame-two-row-nv12.patch` from the source tree with git apply. The R2 build wrapper `build-f25-camera-core.sh` can build the core from clean sources (its input vendor V is the pre-R2 F25 base and includes the original public IPA verification key, not the R5 image). This does not rebuild or sign a new IPA.
+
+For exact release replay from a configured R2 host/Android cache: run `python3 build-increment.py` from an independent directory containing patched `libcamera-0.5.2`. Set CACHE to the prior R2 source/build working directory, NINJA to its executable, NDK_BIN to r28c LLVM bin directory, and optionally SRC to the patched v0.5.2 source. The script first re-links and strips the **unmodified complete R2 Android object closure** and fails unless the result is byte-identical to the real R5 core. Only one translation unit in this closure is then replaced. The embedded original verification key is unchanged.
+
+## Tests / integration
+
+The source under `camera-ssc-r2/camera` includes `audit-camera-abi.py`, `test-softisp-host.sh` and the fixtures. With its configured host build, `CACHE=... python3 make-compare.py` then `python3 compare-frames.py`, and `./assert-r6; ./assert-r6 negative` use the real compositor/math and generated test signals, not real photos. The only mocked layer is DMA sync on host memfd. No target execution.
+
+Validated byte-for-byte: 187,027,936 bytes of frame planes including padding and statistics (histogram / RGB sums), 40 nonuniform RAW frames across all seven declared sizes and three boundary configurations, four CFAs, optional CCM, two RAW strides, same/separate-plane FDs, both full-height and center-crop edges. Six negative paths and invalid configurations remained rejected. R5 ABI audit: exactly 2,411 exports, 265 imports, unchanged SONAME and dependency sequence, no RPATH. Original signed IPA verifies with the unchanged public key, one-byte-corrupted copy rejected. Actual HAL, provider and Mapper5 remain unchanged.
+
+Old core SHA256 `8b9c4ab73876a80acac0042ae1151e18b62a45d0a695d385d6605f487efa768f`, 1,368,096 bytes; new `9fa3e669fd09f37de5b86c233b31037492dbe513a552ee40abf0be3dcad7f7f4`, 1,370,080 bytes. **Update the file length** and preserve DAC/xattrs (`0:0 0644 u:object_r:vendor_file:s0`); read back the full ELF from a disposable vendor image. No flash or partition operations are part of this component.

@@ -1,0 +1,124 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -561,7 +561,10 @@
+ 			return -EINVAL;
+ 		debayerStride_ = rgbStride;
+ 		try {
+-			rgbScratch_.resize(rgbBytes);
++			/* A two-line Bayer pattern consumes an RGB pair immediately.
++			 * Keep full staging only for other pattern heights. */
++			rgbScratch_.resize(inputConfig_.patternSize.height == 2
++					   ? size_t(rgbStride) * 2 : rgbBytes);
+ 		} catch (const std::bad_alloc &) {
+ 			return -ENOMEM;
+ 		}
+@@ -694,7 +697,8 @@
+ 	lineBufferIndex_ = (lineBufferIndex_ + 1) % (patternHeight + 1);
+ }
+ 
+-void DebayerCpu::process2(const uint8_t *src, uint8_t *dst)
++template<typename FinishPair>
++bool DebayerCpu::process2Rows(const uint8_t *src, uint8_t *dst, FinishPair finishPair)
+ {
+ 	unsigned int yEnd = window_.y + window_.height;
+ 	/* Holds [0] previous- [1] current- [2] next-line */
+@@ -729,7 +733,8 @@
+ 		memcpyNextLine(linePointers);
+ 		(this->*debayer1_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+-		dst += debayerStride_;
++		if (!finishPair(dst))
++			return false;
+ 	}
+ 
+ 	if (window_.y == 0) {
+@@ -745,8 +750,18 @@
+ 		linePointers[2] = linePointers[0];
+ 		(this->*debayer1_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+-		dst += debayerStride_;
++		if (!finishPair(dst))
++			return false;
+ 	}
++	return true;
++}
++
++void DebayerCpu::process2(const uint8_t *src, uint8_t *dst)
++{
++	process2Rows(src, dst, [this](uint8_t *&second) {
++		second += debayerStride_;
++		return true;
++	});
+ }
+ 
+ void DebayerCpu::process4(const uint8_t *src, uint8_t *dst)
+@@ -917,16 +932,48 @@
+ 
+ 	stats_->startFrame();
+ 
+-	uint8_t *rgbDst = nv12_ ? rgbScratch_.data() : out.planes()[0].data();
+-	if (inputConfig_.patternSize.height == 2)
+-		process2(in.planes()[0].data(), rgbDst);
+-	else
+-		process4(in.planes()[0].data(), rgbDst);
+-
+-	if (nv12_ && !flame_camera::bgr24ToNv12(rgbScratch_.data(), rgbScratch_.size(), debayerStride_,
+-			out.planes()[0].data(), out.planes()[0].size(), outputConfig_.stride,
+-			out.planes()[1].data(), out.planes()[1].size(), outputConfig_.stride,
+-			window_.width, window_.height, flame_camera::Bt601Range::Full)) {
++	bool converted = true;
++	if (nv12_ && inputConfig_.patternSize.height == 2) {
++		/* Do not permit aliased output spans even if only different row
++		 * pairs overlap. Check the full bounds before touching output. */
++		auto y = out.planes()[0];
++		auto uv = out.planes()[1];
++		const uintptr_t ya = reinterpret_cast<uintptr_t>(y.data());
++		const uintptr_t ua = reinterpret_cast<uintptr_t>(uv.data());
++		const size_t ys = outputPlaneSizes_[0], us = outputPlaneSizes_[1];
++		const size_t stride = outputConfig_.stride;
++		size_t row = 0;
++		const auto &py = output->planes()[0];
++		const auto &pu = output->planes()[1];
++		const bool fdOverlap = py.fd.get() == pu.fd.get() &&
++			uint64_t(py.offset) < uint64_t(pu.offset) + us &&
++			uint64_t(pu.offset) < uint64_t(py.offset) + ys;
++		converted = !fdOverlap && ya <= UINTPTR_MAX - ys && ua <= UINTPTR_MAX - us &&
++			    (ya + ys <= ua || ua + us <= ya) &&
++			    process2Rows(in.planes()[0].data(), rgbScratch_.data(), [&](uint8_t *&second) {
++				if (row + 2 > window_.height)
++					return false;
++				bool ok = flame_camera::bgr24ToNv12(rgbScratch_.data(), rgbScratch_.size(),
++					debayerStride_, y.data() + row * stride, 2 * stride, stride,
++					uv.data() + (row / 2) * stride, stride, stride,
++					window_.width, 2, flame_camera::Bt601Range::Full);
++				second = rgbScratch_.data();
++				row += 2;
++				return ok;
++			    }) && row == window_.height;
++	} else {
++		uint8_t *rgbDst = nv12_ ? rgbScratch_.data() : out.planes()[0].data();
++		if (inputConfig_.patternSize.height == 2)
++			process2(in.planes()[0].data(), rgbDst);
++		else
++			process4(in.planes()[0].data(), rgbDst);
++		if (nv12_)
++			converted = flame_camera::bgr24ToNv12(rgbScratch_.data(), rgbScratch_.size(), debayerStride_,
++					out.planes()[0].data(), out.planes()[0].size(), outputConfig_.stride,
++					out.planes()[1].data(), out.planes()[1].size(), outputConfig_.stride,
++					window_.width, window_.height, flame_camera::Bt601Range::Full);
++	}
++	if (!converted) {
+ 		LOG(Debayer, Error) << "NV12 conversion rejected buffer layout";
+ 		fail();
+ 		return;
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -133,6 +133,8 @@
+ 	void setupInputMemcpy(const uint8_t *linePointers[]);
+ 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
+ 	void memcpyNextLine(const uint8_t *linePointers[]);
++	template<typename FinishPair>
++	bool process2Rows(const uint8_t *src, uint8_t *dst, FinishPair finishPair);
+ 	void process2(const uint8_t *src, uint8_t *dst);
+ 	void process4(const uint8_t *src, uint8_t *dst);
+ 

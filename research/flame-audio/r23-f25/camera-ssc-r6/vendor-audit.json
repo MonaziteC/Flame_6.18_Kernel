@@ -1,0 +1,16 @@
+{
+  "paths": 3292,
+  "changed": [
+    "bin/flame_ssc_gate",
+    "bin/flame_sscrpcd",
+    "etc/selinux/vendor_property_contexts",
+    "lib64/libcamera.so",
+    "lib64/libdrm.so",
+    "lib64/libflame_chre_sdsp.so"
+  ],
+  "unchanged": 3286,
+  "metadata_verified": 3292,
+  "no_added_or_removed": true,
+  "policy_cil_unchanged": true,
+  "kernel_not_rebuilt": true
+}
