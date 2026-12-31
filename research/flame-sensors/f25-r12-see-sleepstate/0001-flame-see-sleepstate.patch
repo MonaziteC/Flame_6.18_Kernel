@@ -50,7 +50,7 @@ diff -ruN base/arch/arm64/boot/dts/qcom/sm8150-google-flame.dts work/arch/arm64/
  	reserved-memory {
 diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
 --- base/drivers/soc/qcom/smp2p.c	2026-12-31 10:33:14.687650577 -0800
-+++ work/drivers/soc/qcom/smp2p.c	2026-12-31 10:33:58.425953867 -0800
++++ work/drivers/soc/qcom/smp2p.c	2026-12-31 10:43:30.293448269 -0800
 @@ -15,6 +15,8 @@
  #include <linux/module.h>
  #include <linux/platform_device.h>
@@ -72,7 +72,7 @@ diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
  /**
   * struct smp2p_smem_item - in memory communication structure
   * @magic:		magic number
-@@ -159,6 +166,14 @@
+@@ -159,6 +166,17 @@
  
  	struct list_head inbound;
  	struct list_head outbound;
@@ -84,10 +84,13 @@ diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
 +	struct smp2p_entry *flame_sleep_in;
 +	struct notifier_block flame_sleep_nb;
 +	struct wakeup_source *flame_see_ws;
++	size_t flame_in_size;
++	bool flame_see_seen;
++	bool flame_see_high;
  };
  
  #define CREATE_TRACE_POINTS
-@@ -222,6 +237,37 @@
+@@ -222,6 +240,110 @@
  	}
  }
  
@@ -101,16 +104,89 @@ diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
 +	       smem_in == 481 && smem_out == 430;
 +}
 +
-+static void flame_sleepstate_in_event(struct qcom_smp2p *smp2p,
-+				     struct smp2p_entry *entry, u32 status,
-+				     u32 val)
++static void flame_sleepstate_observe(struct qcom_smp2p *smp2p,
++				    bool valid, u32 val)
 +{
-+	if (smp2p->flame_see && entry == smp2p->flame_sleep_in &&
-+	    (status & val & FLAME_SEE_NOTIFY)) {
-+		/* A real rising edge on the named remote-owned SMEM entry only. */
-+		__pm_wakeup_event(smp2p->flame_see_ws, FLAME_SEE_WAKE_MS);
-+		dev_info_ratelimited(smp2p->dev, "Flame SEE sleepstate_see bit0 rise\n");
++	bool high = val & FLAME_SEE_NOTIFY;
++
++	if (!smp2p->flame_see)
++		return;
++	if (!valid) {
++		smp2p->flame_see_seen = false;
++		smp2p->flame_see_high = false;
++		return;
 +	}
++	if (high && (!smp2p->flame_see_seen || !smp2p->flame_see_high)) {
++		/* Stock treats the first asserted sample as well as a rise as
++		 * a wake; do not claim an observed preceding low on first read. */
++		__pm_wakeup_event(smp2p->flame_see_ws, FLAME_SEE_WAKE_MS);
++		dev_info_ratelimited(smp2p->dev,
++			"Flame SEE sleepstate_see bit0 asserted (initial high or rise)\n");
++	}
++	smp2p->flame_see_seen = true;
++	smp2p->flame_see_high = high;
++}
++
++static bool flame_sleepstate_name(const u8 *name)
++{
++	static const u8 expected[SMP2P_MAX_ENTRY_NAME] = "sleepstate_see";
++
++	/* Exact NUL-terminated name, do not require undocumented tail padding. */
++	return !memcmp(name, expected, sizeof("sleepstate_see"));
++}
++
++static int flame_sleepstate_find(struct smp2p_smem_item *in, unsigned int count)
++{
++	u8 name[SMP2P_MAX_ENTRY_NAME];
++	unsigned int i;
++	int match = -1;
++
++	for (i = 0; i < count; i++) {
++		memcpy(name, in->entries[i].name, sizeof(name));
++		if (!flame_sleepstate_name(name))
++			continue;
++		if (match >= 0)
++			return -1; /* ambiguous duplicates */
++		match = i;
++	}
++	return match;
++}
++
++static void flame_sleepstate_scan(struct qcom_smp2p *smp2p)
++{
++	struct smp2p_smem_item *in = smp2p->in;
++	u8 name[SMP2P_MAX_ENTRY_NAME], after[SMP2P_MAX_ENTRY_NAME];
++	unsigned int count;
++	int match;
++	u32 val = 0;
++	bool valid = false;
++
++	if (!smp2p->flame_see)
++		return;
++	/* The generic entry pointer/valid_entries cache survives SSR. Do not
++	 * use that cache for a wake event: re-resolve the real remote-owned
++	 * name on every message, within its actual SMEM allocation. */
++	if (!in || smp2p->flame_in_size < offsetof(struct smp2p_smem_item, entries))
++		goto out;
++	count = READ_ONCE(in->valid_entries);
++	if (!count || count > SMP2P_MAX_ENTRY ||
++	    count > (smp2p->flame_in_size - offsetof(struct smp2p_smem_item, entries)) /
++		    sizeof(in->entries[0]))
++		goto out;
++	match = flame_sleepstate_find(in, count);
++	if (match < 0)
++		goto out;
++	memcpy(name, in->entries[match].name, sizeof(name));
++	val = readl(&in->entries[match].value);
++	memcpy(after, in->entries[match].name, sizeof(after));
++	if (READ_ONCE(in->valid_entries) != count ||
++	    flame_sleepstate_find(in, count) != match ||
++	    !flame_sleepstate_name(name) || !flame_sleepstate_name(after) ||
++	    memcmp(name, after, sizeof(name)))
++		goto out;
++	valid = true;
++out:
++	flame_sleepstate_observe(smp2p, valid, val);
 +}
 +
 +static irqreturn_t flame_sleepstate_parent_irq(int irq, void *data)
@@ -125,15 +201,24 @@ diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
  static void qcom_smp2p_notify_in(struct qcom_smp2p *smp2p)
  {
  	struct smp2p_smem_item *in;
-@@ -258,6 +304,7 @@
- 		entry->last_value = val;
+@@ -233,6 +355,7 @@
+ 	int i;
  
- 		trace_smp2p_notify_in(entry, status, val);
-+		flame_sleepstate_in_event(smp2p, entry, status, val);
+ 	in = smp2p->in;
++	flame_sleepstate_scan(smp2p);
  
- 		/* No changes of this entry? */
- 		if (!status)
-@@ -321,6 +368,8 @@
+ 	/* Match newly created entries */
+ 	for (i = smp2p->valid_entries; i < in->valid_entries; i++) {
+@@ -307,6 +430,8 @@
+ 		}
+ 
+ 		smp2p->in = in;
++		if (smp2p->flame_see)
++			smp2p->flame_in_size = size;
+ 	}
+ 
+ 	if (!smp2p->negotiation_done)
+@@ -321,6 +446,8 @@
  	}
  
  out:
@@ -142,7 +227,7 @@ diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
  	return IRQ_HANDLED;
  }
  
-@@ -430,6 +479,87 @@
+@@ -430,6 +557,87 @@
  	return 0;
  }
  
@@ -230,7 +315,7 @@ diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
  static const struct qcom_smem_state_ops smp2p_state_ops = {
  	.update_bits = smp2p_update_bits,
  };
-@@ -537,7 +667,7 @@
+@@ -537,7 +745,7 @@
  {
  	struct smp2p_entry *entry;
  	struct qcom_smp2p *smp2p;
@@ -239,7 +324,7 @@ diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
  	int irq;
  	int ret;
  
-@@ -567,6 +697,19 @@
+@@ -567,6 +775,19 @@
  	if (ret)
  		goto report_read_failure;
  
@@ -259,7 +344,7 @@ diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
  	irq = platform_get_irq(pdev, 0);
  	if (irq < 0)
  		return irq;
-@@ -618,11 +761,19 @@
+@@ -618,11 +839,19 @@
  		}
  	}
  
@@ -280,7 +365,7 @@ diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
  					IRQF_ONESHOT,
  					NULL, (void *)smp2p);
  	if (ret) {
-@@ -639,18 +790,33 @@
+@@ -639,18 +868,33 @@
  	 * do not have proper autosleep feature may want to handle it with
  	 * other wakeup events (e.g. Power button) instead waking up immediately.
  	 */
@@ -315,7 +400,7 @@ diff -ruN base/drivers/soc/qcom/smp2p.c work/drivers/soc/qcom/smp2p.c
  	list_for_each_entry(entry, &smp2p->inbound, node)
  		irq_domain_remove(entry->domain);
  
-@@ -674,7 +840,16 @@
+@@ -674,7 +918,16 @@
  	struct qcom_smp2p *smp2p = platform_get_drvdata(pdev);
  	struct smp2p_entry *entry;
  

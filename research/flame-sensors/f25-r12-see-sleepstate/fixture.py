@@ -10,7 +10,7 @@ def fn(n):
  return m.group()
 defines='\n'.join(re.findall(r'^#define FLAME_SEE_.*$',s,re.M))
 src=(P/'fixture.c').read_text().replace('/* CANDIDATE */',defines+'\n'+'\n'.join(fn(n) for n in (
- 'flame_sleepstate_match','flame_sleepstate_in_event','flame_sleepstate_parent_irq',
+ 'flame_sleepstate_match','flame_sleepstate_observe','flame_sleepstate_name','flame_sleepstate_find','flame_sleepstate_scan','flame_sleepstate_parent_irq',
  'flame_sleepstate_write','flame_sleepstate_pm_notifier')))
 with tempfile.TemporaryDirectory(prefix='flame-see-fixture-') as d:
  p=Path(d)/'f.c';exe=Path(d)/'f'
