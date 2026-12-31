@@ -1,0 +1,22 @@
+on property:vendor.flame.sensor.ssc_ready=1 && property:vendor.flame.sensor.first_hal_released=0
+    start vendor.sensors
+
+# Both ordering cases trigger. Run SUID lookup only after real RPC registration.
+on property:init.svc.vendor.flame-ssc-gate=stopped && property:vendor.flame.sensor.listener_registered=1 && property:vendor.flame.sensor.first_hal_released=0
+    start vendor.flame-ssc-wait
+
+# Waiter includes SUID checks. An empty query must not kill a registered PD.
+on property:init.svc.vendor.flame-ssc-wait=stopped && property:vendor.flame.sensor.first_hal_released=0
+    setprop vendor.flame.sensor.release_reason waiter
+    setprop vendor.flame.sensor.first_hal_released 1
+
+on property:vendor.flame.sensor.rpc_failed=1 && property:vendor.flame.sensor.first_hal_released=0
+    setprop vendor.flame.sensor.release_reason rpc_exit
+    setprop vendor.flame.sensor.first_hal_released 1
+
+on property:init.svc.vendor.flame-ssc-deadline=stopped && property:vendor.flame.sensor.first_hal_released=0
+    setprop vendor.flame.sensor.release_reason deadline
+    setprop vendor.flame.sensor.first_hal_released 1
+
+on property:vendor.flame.sensor.first_hal_released=1
+    enable vendor.sensors-hal-2-0-multihal
