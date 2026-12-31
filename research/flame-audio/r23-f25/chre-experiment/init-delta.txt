@@ -1,0 +1,21 @@
+DRAFT ONLY — do not apply to R6/R7. Candidate package not deployed.
+1. Existing /vendor/etc/ueventd.rc:
+   /dev/fastrpc-sdsp    0440    system    context_hub
+   (DMA heap remains 0444 system system; no global node or UID changes.)
+2. Existing source native_sdsp() in flame_ssc_gate.c:
+   require (a.st_mode&07777)==0440 and a.st_uid==1000 and a.st_gid==1080
+   Preserve exact SELinux label, double inode/major/minor check and every other gate.
+   Rebuild only after parent confirms corresponding integration target.
+3. Existing /vendor/etc/init/chre_daemon_msm.rc:
+   add disabled to existing oneshot service; preserve socket, uid/group, capabilities,
+   shutdown critical, paths. One single explicit async start:
+   
+   on property:vendor.flame.sensor.listener_registered=1 && property:vendor.flame.sensor.ssc_ready=1 && property:vendor.flame.sensor.registry_ready=1 && property:ro.boot.flame_sensor_registry=1
+       start vendor.chre
+
+   No service restart, no DSP state writes, no blocking exec/wait. Android already
+   bounds HubInfo lookup. Native CHRE provider bounds actual attach/time sync/start,
+   not the lifespan of the final running daemon.
+4. Append policy.cil only after full split-policy compile, effective checks, and
+   authorization; no permissive, new client domains, arbitrary ioctl, physical
+   persist, root, or added registry permissions. Keep current SSC policy and binary.

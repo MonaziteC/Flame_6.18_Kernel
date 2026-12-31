@@ -1,0 +1,49 @@
+OFFLINE SOURCE CANDIDATE ONLY — not integrated or hardware validated.
+R6 successful native SSC generated inputs (SHA256):
+9594df9498f5b279de5103c2f209babbaaeb66cac70e8c636280ff5287633384  build_private_sdsp.py
+4096bfb6d5b064f683235bd8bcd356f9f4eb30b9845d5e142a6729af83412b36  flame_sensor_paths.c
+2db6447fcb9c7842649f0118b69b1b705bbceed27a7037f43cdedc43ccf41fb6  flame_sensor_paths.h
+955a366bb940a1b2625c98be0a75d496ec2870154abef09b49fea90d867c7549  flame_sscrpcd.c
+Qualcomm source 84e3eff90ab902b39ec07eb1b4a87d796b507fcc, NDK r28c.
+
+CHRE independent build 47 C units:
+unstripped SHA 8ea6f478d3c5bd8c7e7792ce899babf355cbe7c0b0cec98f12373523a5b3ab82
+stripped private libflmchre.so size 415920 SHA:
+377753860aa5d0f57f3dd5a3be12cd4985b35b133747ac4fe1cc0c880bbc743f
+AArch64, RELRO, NX stack, NOW; exports exactly 3 remote_handle_* symbols.
+DT_NEEDED only libdl, liblog, libm, libc; 157 imported symbols, 156 strong
+and 1 weak. Exact NDK r28c API34 stub name/version/type audit: 0 missing,
+0 type differences. Live Android linker not tested.
+Original daemon read-only actual R5 ext4 SHA:
+9ca0448b7d7f9abf385b5b18b636d564a59c026e560331a637d48998fad2837a
+Private rebound candidate SHA:
+438bc7c56beca1a080dccd74a149279eb664353a80b8f6daf3658c8f54208910
+Size unchanged 271160, sole 13-byte DT_NEEDED dynstr at file offset 0x2bf1
+replaced, all imports/type/bind and ordered other dependencies unchanged.
+Wrong SHA negative test PASS. Proprietary executable not part of source release.
+
+Host mock native boundary: positive actual-delegation sequence and injected
+native failure/timeout retention, invalid identity/node/name/handle/scalar/
+length and stop cleanup PASS. Real Linux openat2 fixture: read own vendor DSP
+file; all writes, registry/config/sys0, symlink/outside/traversal denied PASS.
+
+Exact Android17 35 split-policy comparison:
+baseline strict rc 255 assertions 14 rule pairs 19
+candidate strict rc 255 assertions 14 rule pairs 19
+Counter of each concrete neverallow/neverallowx expression + offending allow
+rule was identical; no new strict violation incl candidate negative assertions.
+NOT CLEAN: all existing baseline failures remain.
+Offline scratch AV database only, never device policy, shows:
+- baseline chre native SDSP open/read/ioctl/getattr denied; candidate allowed.
+- baseline chre system DMA heap open/read/ioctl denied; candidate allowed.
+- both: sensors native SDSP open/read allowed; other contexthub and sensor HALs
+  native SDSP open denied; all checked roles native device write denied.
+- chre registry create/write/rename/unlink denied; all status property sets denied.
+- existing bootloader/build/exported_default prop reads and vendor_file reads
+  already allowed; no new broad file permission. Existing policy unchanged.
+
+Remaining: deliberate vendor-only DAC/group and constrained policy delta,
+matching exact gate node predicate rebuild, async init ordering, real second
+SDSP attach/IOMMU session, genuine HubInfo and preload/gesture validation.
+No change or deploy authorized by these tests. No policy binaries, original
+daemon, firmware, calibration or private files are part of this handoff.
