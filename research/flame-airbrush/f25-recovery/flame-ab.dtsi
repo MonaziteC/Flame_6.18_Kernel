@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Include after sm8150-google-flame.dts. GPIO102 belongs to MAX77826. */
+&pm8150l_gpios {
+	ab_reset: ab-reset-state {
+		pins = "gpio2";
+		function = "normal";
+		bias-pull-down;
+	};
+};
+
+&tlmm {
+	ab_clkreq: ab-clkreq-state {
+		pins = "gpio103";
+		function = "pci_e1";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+};
+
+&pcie1 {
+	status = "disabled";
+	perst-gpios = <&pm8150l_gpios 2 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&ab_clkreq &ab_reset>;
+};
