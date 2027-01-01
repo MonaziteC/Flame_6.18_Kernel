@@ -1,0 +1,54 @@
+{
+  "reference_r15": "de845a9ed60b572fb2ed8f9770d915e598d163765f2fceb6bb399e4f91dbd837",
+  "candidate_abi": {
+    "libcamera.so": {
+      "sha256": "9fca85fa26e716098feda46a9c90a398d78b8865d16bda9f713a14a93bf17ed6",
+      "HAL_existing_imports_resolved": 94,
+      "NEEDED": [
+        "libcamera-base.so",
+        "libcrypto.so",
+        "libc++_shared.so",
+        "libdl.so",
+        "libc.so"
+      ],
+      "SONAME": [
+        "libcamera.so"
+      ],
+      "IPA_core_imports": 36,
+      "worker_core_imports": 35
+    },
+    "libcamera-default.so": {
+      "sha256": "ce0c03ab0cad89632dab6f8052e1f2e84c03a3f1f0142e2cfd752355d02e700c",
+      "HAL_existing_imports_resolved": 94,
+      "NEEDED": [
+        "libcamera-base.so",
+        "libcrypto.so",
+        "libc++_shared.so",
+        "libdl.so",
+        "libc.so"
+      ],
+      "SONAME": [
+        "libcamera.so"
+      ],
+      "IPA_core_imports": 36,
+      "worker_core_imports": 35
+    }
+  },
+  "original_ipa_module": {
+    "api": 1,
+    "pipeline_version": 0,
+    "size": 520,
+    "name": "simple"
+  },
+  "new_ipa_module": {
+    "api": 1,
+    "pipeline_version": 1,
+    "size": 520,
+    "name": "simple"
+  },
+  "existing_HAL_required_exports_preserved": true,
+  "core_ipa_proxy_pair_link_no_undefined": true,
+  "new_development_signature_verified": true,
+  "old_signatures_rejected": true,
+  "phone_qualification": false
+}

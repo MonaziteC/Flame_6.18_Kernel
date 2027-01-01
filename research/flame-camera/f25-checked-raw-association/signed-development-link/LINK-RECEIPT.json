@@ -1,0 +1,17 @@
+{
+  "IPA_signature_bytes": 256,
+  "IPA_signature_proof": true,
+  "IPA_signature_sha256": "219f419f69e7711ef3ca932bb1c921ae1d39c0411dc7066497c63037facf58aa",
+  "core_checked": "9fca85fa26e716098feda46a9c90a398d78b8865d16bda9f713a14a93bf17ed6",
+  "core_default": "ce0c03ab0cad89632dab6f8052e1f2e84c03a3f1f0142e2cfd752355d02e700c",
+  "immutable_R15_neon_object": "a24443db30bac0dbaad5a316d81d489300106a333570709cf60f26f167ea220b",
+  "ipa_binary": "c9daf297fc94a8889b92504398d567c3221e41ead8eba9fd0275986bb17e5c79",
+  "libipa_static": "d059c7ede0fcc4be606eae9b3da5f1551da7f825246974688f5e78ec13c52df6",
+  "new_development_pubkey_der_sha256": "fcbee58cd31f6602d07c30dcbabe2f41d634fd42cd1e2480b051352e0cc19791",
+  "old_IPA_signature_rejected": true,
+  "old_key_rejected": true,
+  "paired_link": true,
+  "phone_qualification": false,
+  "reference_r15": "de845a9ed60b572fb2ed8f9770d915e598d163765f2fceb6bb399e4f91dbd837",
+  "worker": "8ca7b146ecf853db3c5191844756a791fe96eb6aa0cff2e261dec1caa7882556"
+}
