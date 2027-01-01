@@ -1,0 +1,16 @@
+PASS PMIC actual preparation/restore: matrix, fail-before/after each write, restore errors, native ownership and unknown/high states
+PASS exact PON prepare/restore: all safe configs, input-float containment, failed direction & config, high/alternate/refused
+PASS exact INTB stock input preparation/restore: all known input pulls/drives; output/alternate refused; no output direction
+PASS actual scoped transfer predicate: no token, wrong task/adapter/messages/count, cleared
+PASS actual late one-shot gate: privilege, lease, exact template, all failures, immutable expected prebind, teardown proof, quarantine/retention
+PASS native GENI exact marked-adapter deny, no capability/token, invalid shape/length/register/flags/address; other devices unchanged
+patching file include/linux/flame-abc-lease.h
+patching file include/linux/flame-abc-cold-prep.h
+patching file drivers/pinctrl/qcom/pinctrl-msm.c
+patching file drivers/pinctrl/qcom/pinctrl-spmi-gpio.c
+patching file drivers/i2c/flame-cold-id/cold-id.c
+patching file drivers/i2c/flame-cold-id/lease.c
+patching file drivers/i2c/busses/i2c-qcom-geni.c
+PASS all six exact R15 source preimages, seven paths (one new header), zero-fuzz patch, byte equality
+PASS exact late DT independent deterministic regenerate and canonical equality
+PASS: actual OF predicate, 29 protected direct nodes + 4 child/duplicate, exact disabled-template variant, Venus blocked until claim; Camera/touch unaffected, normal boot unaffected. Structural mocked OF test, not concurrency proof.

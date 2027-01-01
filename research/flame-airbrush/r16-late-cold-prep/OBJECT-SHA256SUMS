@@ -1,0 +1,5 @@
+8473826cba0bd6ca4669290d159abf6dc350fdd39607fa76056ee6fd27ebbd74  modified/drivers/pinctrl/qcom/pinctrl-msm.o
+f9488b2b43646c71d527522ab005c37a40f64511756eafcdf860ff8b9059e998  modified/drivers/pinctrl/qcom/pinctrl-spmi-gpio.o
+20eb114d1c3acfe3925d7fc1e0257ebc4635954bfabad81b7dcd020187c806fc  modified/drivers/i2c/flame-cold-id/cold-id.o
+de769002aa806341e641c34b5dd11e856f93caed7dfa35c5be3d76b00d72dda9  modified/drivers/i2c/flame-cold-id/lease.o
+fcfed3b0d91aadead4c836ec680ce5ba4c182014bc0a0c751a8401f239b8bc1b  modified/drivers/i2c/busses/i2c-qcom-geni.o

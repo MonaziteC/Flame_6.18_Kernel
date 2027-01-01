@@ -1,0 +1,13 @@
+{
+  "candidate_properties_changed_only": [
+    "/soc@0/geniqup@cc0000/i2c@c84000/google,flame-abc-pio-only removed",
+    "/soc@0/geniqup@cc0000/i2c@c84000/google,flame-abc-late-id added",
+    "/soc@0/geniqup@cc0000/i2c@c84000/s2mpg01-id@66/status disabled",
+    "/soc@0/geniqup@cc0000/i2c@c84000/s2mpg01-id@66/intb-gpios TLMM41 added"
+  ],
+  "candidate_sha256": "ef56e114ae313d8e79b3f65ab363355582aff97ef7f336fb4b8d2a6c72cecb2e",
+  "no_active_client_at_boot": true,
+  "reference_sha256": "88186790e9478560bec8645972bea51de2b3b7a6e6ef46a6425c5c522040dcdd",
+  "same_all_other_nodes_and_properties": true,
+  "venus_still_disabled_late_gate_usable": true
+}

@@ -1,0 +1,6 @@
+f450aed9e37e260dcc9829de916ccfc6d312fdef1044653ca80e6237c8e87681  include/linux/flame-abc-lease.h
+3fb9100d069ac365f6e395815e7ddf2db1e99ad77d8069f5380e8768d82da5c8  drivers/pinctrl/qcom/pinctrl-msm.c
+75991566d491e7523fa5b6b0e891a21a0a33899c9de4fb93276145c25e21bcf7  drivers/pinctrl/qcom/pinctrl-spmi-gpio.c
+f1ed2ac64d97a94f5435bce1d82806b480a9a40e442122747f8896ffa80cd3d8  drivers/i2c/flame-cold-id/cold-id.c
+09c10aaea35b2692f83291d93761d07ed3085e9576f766bbff9d6195ebe30d2c  drivers/i2c/flame-cold-id/lease.c
+ed73771a7024b20aa0f1d913b583a22e7c71bf1efa33fffdf4c3506e573642a1  drivers/i2c/busses/i2c-qcom-geni.c

@@ -1,0 +1,1239 @@
+--- a/drivers/media/platform/qcom/venus/Makefile
++++ b/drivers/media/platform/qcom/venus/Makefile
+@@ -12,4 +12,5 @@
+ 
+ obj-$(CONFIG_VIDEO_QCOM_VENUS) += venus-core.o
+ obj-$(CONFIG_VIDEO_QCOM_VENUS) += venus-dec.o
+-# Flame experimental decoder-only image: no encoder module.
++obj-$(CONFIG_VIDEO_QCOM_VENUS) += venus-enc.o
++# Encoder binds only after explicit, firmware-mask-gated core admission.
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -219,6 +219,9 @@
+ 	u32 flame_sys_init_error;
+ 	atomic_t flame_irq_enabled;
+ 	bool flame_ready;
++	bool flame_encode_optin;
++	bool flame_enc_mask_valid;
++	u32 flame_enc_fw_mask;
+ 	bool flame_quarantined;
+ 	struct list_head flame_retained_mmaps;
+ 	struct video_firmware {
+@@ -480,6 +483,8 @@
+ 	struct mutex flame_dma_lock;
+ 	size_t flame_dma_bytes;
+ 	unsigned int flame_dma_count;
++	u32 flame_enc_input_alignment;
++	u32 flame_enc_output_alignment;
+ 	bool flame_session_live;
+ 	bool flame_tearing_down;
+ 	int flame_first_error;
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -368,7 +368,9 @@
+ 	if (ret)
+ 		goto err;
+ 
+-	ret = venus_add_video_core(core, core->res->enc_nodename, "venus-encoder");
++	ret = venus_add_video_core(core, IS_IRIS1(core) && core->enc_codecs &&
++			core->flame_encode_optin ? "video-encoder" : core->res->enc_nodename,
++			"venus-encoder");
+ 	if (ret)
+ 		goto err;
+ 
+@@ -408,6 +410,9 @@
+ static bool flame_sm8150_decode;
+ module_param(flame_sm8150_decode, bool, 0444);
+ MODULE_PARM_DESC(flame_sm8150_decode, "Opt-in Flame SM8150 nonsecure decode only");
++static bool flame_sm8150_encode;
++module_param(flame_sm8150_encode, bool, 0444);
++MODULE_PARM_DESC(flame_sm8150_encode, "Explicit native-only AVC/HEVC encode research (default off)");
+ static unsigned int flame_sm8150_qtbl;
+ module_param(flame_sm8150_qtbl, uint, 0444);
+ MODULE_PARM_DESC(flame_sm8150_qtbl,
+@@ -569,8 +574,17 @@
+ 	return sysfs_emit(buf, "STARTING profile=%u\n", core->flame_qtbl_bytes);
+ }
+ static DEVICE_ATTR_RO(flame_status);
++static ssize_t flame_encoder_fw_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct venus_core *core = dev_get_drvdata(dev);
++	return sysfs_emit(buf, "valid=%u raw=%#x admitted=%#lx optin=%u ready=%u\n",
++		core->flame_enc_mask_valid, core->flame_enc_fw_mask, core->enc_codecs,
++		core->flame_encode_optin, READ_ONCE(core->flame_ready));
++}
++static DEVICE_ATTR_RO(flame_encoder_fw);
+ static struct attribute *flame_venus_attrs[] = {
+ 	&dev_attr_flame_status.attr,
++	&dev_attr_flame_encoder_fw.attr,
+ 	NULL,
+ };
+ static const struct attribute_group flame_venus_group = {
+@@ -616,6 +630,9 @@
+ 		if (ret)
+ 			return ret;
+ 		core->flame_qtbl_bytes = flame_sm8150_qtbl;
++		if (flame_sm8150_encode && flame_sm8150_qtbl != 456)
++			return -EINVAL;
++		core->flame_encode_optin = flame_sm8150_encode;
+ 		dev_info(dev, "SM8150 HFI4 IRIS1 explicit qtbl=%u, CVP disabled\n",
+ 			 core->flame_qtbl_bytes);
+ 	}
+@@ -1495,6 +1512,8 @@
+ static const struct venus_resources sm8150_res = {
+ 	.bw_tbl_dec = sm8150_bw_table,
+ 	.bw_tbl_dec_size = ARRAY_SIZE(sm8150_bw_table),
++	.bw_tbl_enc = sm8150_bw_table,
++	.bw_tbl_enc_size = ARRAY_SIZE(sm8150_bw_table),
+ 	.clks = { "iface", "vcodec0_bus", "cvp_bus", "core",
+ 		  "vcodec0_core", "cvp_core", "bus" },
+ 	.clks_num = 7,
+--- a/drivers/media/platform/qcom/venus/helpers.c
++++ b/drivers/media/platform/qcom/venus/helpers.c
+@@ -283,8 +283,12 @@
+ 	int ret;
+ 
+ 	ret = venus_helper_get_bufreq(inst, type, &bufreq);
+-	if (ret)
++	if (ret) {
++		/* -ENOENT means this exact type absent from successful property reply. */
++		if (IS_IRIS1(core) && inst->session_type == VIDC_SESSION_TYPE_ENC && ret != -ENOENT)
++			return ret;
+ 		return 0;
++	}
+ 
+ 	if (!bufreq.size)
+ 		return 0;
+@@ -297,6 +301,17 @@
+ 			goto fail;
+ 		}
+ 
++		if (IS_IRIS1(core) && inst->session_type == VIDC_SESSION_TYPE_ENC) {
++			struct intbuf *prior;
++			size_t total = 0;
++			list_for_each_entry(prior, &inst->internalbufs, list)
++				total += prior->size;
++			if (bufreq.size > SZ_64M || total > SZ_128M - bufreq.size ||
++			    (bufreq.alignment && (!is_power_of_2(bufreq.alignment) || bufreq.alignment > SZ_1M))) {
++				ret = -ENOMEM;
++				goto fail;
++			}
++		}
+ 		buf->type = bufreq.type;
+ 		buf->size = bufreq.size;
+ 		buf->attrs = DMA_ATTR_WRITE_COMBINE |
+@@ -308,6 +323,12 @@
+ 			goto fail;
+ 		}
+ 
++		if (IS_IRIS1(core) && inst->session_type == VIDC_SESSION_TYPE_ENC &&
++		    (buf->da < 0x25800000ULL || buf->da >= 0xe0000000ULL ||
++		     buf->size > 0xe0000000ULL - buf->da || !IS_ALIGNED(buf->da, (bufreq.alignment ?: 1)))) {
++			ret = -ERANGE;
++			goto dma_free;
++		}
+ 		memset(&bd, 0, sizeof(bd));
+ 		bd.buffer_size = buf->size;
+ 		bd.buffer_type = buf->type;
+@@ -317,6 +338,10 @@
+ 		ret = hfi_session_set_buffers(inst, &bd);
+ 		if (ret) {
+ 			dev_err(dev, "set session buffers failed\n");
++			if (IS_IRIS1(core) && inst->session_type == VIDC_SESSION_TYPE_ENC) {
++				list_add_tail(&buf->list, &inst->internalbufs);
++				return ret; /* release only after actual firmware fence */
++			}
+ 			goto dma_free;
+ 		}
+ 
+@@ -409,7 +434,8 @@
+ 	return 0;
+ 
+ error:
+-	intbufs_unset_buffers(inst, false);
++	if (!(IS_IRIS1(inst->core) && inst->session_type == VIDC_SESSION_TYPE_ENC))
++		intbufs_unset_buffers(inst, false);
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(venus_helper_intbufs_alloc);
+@@ -431,6 +457,7 @@
+ 	struct venus_buffer *buf, *tmp;
+ 	enum flame_session_outcome outcome;
+ 	const char *phase = "begin";
++	const char *direction = inst->session_type == VIDC_SESSION_TYPE_ENC ? "encoder" : "decoder";
+ 	int ret = 0, err;
+ 
+ 	if (!IS_IRIS1(core))
+@@ -492,8 +519,8 @@
+ 
+ abort_session:
+ 	venus_flame_record_error(inst, ret ? ret : -EIO);
+-	dev_err(core->dev, "SM8150 decoder release failed phase=%s ret=%d first=%d state=%u sys_error=%u\n",
+-		phase, ret, READ_ONCE(inst->flame_first_error), inst->state,
++	dev_err(core->dev, "SM8150 %s release failed phase=%s ret=%d first=%d state=%u sys_error=%u\n",
++		direction, phase, ret, READ_ONCE(inst->flame_first_error), inst->state,
+ 		test_bit(0, &core->sys_error));
+ 	if (!test_bit(0, &core->sys_error)) {
+ 		ret = hfi_session_abort(inst);
+@@ -511,8 +538,8 @@
+ 		 */
+ 		synchronize_irq(core->irq);
+ 		WRITE_ONCE(inst->flame_release_outcome, FLAME_SESSION_QUARANTINED);
+-		dev_err(core->dev, "SM8150 decoder release outcome=QUARANTINED status=%d\n",
+-			READ_ONCE(inst->flame_first_error));
++		dev_err(core->dev, "SM8150 %s release outcome=QUARANTINED status=%d\n",
++			direction, READ_ONCE(inst->flame_first_error));
+ 		return READ_ONCE(inst->flame_first_error);
+ 	}
+ 	outcome = FLAME_SESSION_PAS_STOPPED;
+@@ -534,10 +561,10 @@
+ 	WRITE_ONCE(inst->flame_release_outcome, outcome);
+ 	err = READ_ONCE(inst->flame_first_error);
+ 	if (!err && outcome == FLAME_SESSION_END)
+-		dev_info(core->dev, "SM8150 decoder release outcome=END status=0\n");
++		dev_info(core->dev, "SM8150 %s release outcome=END status=0\n", direction);
+ 	else
+-		dev_err(core->dev, "SM8150 decoder release outcome=%s status=%d\n",
+-			outcome == FLAME_SESSION_ABORT ? "ABORT" :
++		dev_err(core->dev, "SM8150 %s release outcome=%s status=%d\n",
++			direction, outcome == FLAME_SESSION_ABORT ? "ABORT" :
+ 			outcome == FLAME_SESSION_PAS_STOPPED ? "PAS_STOPPED" : "END",
+ 			err);
+ 	return err;
+@@ -612,6 +639,8 @@
+ 	else
+ 		v4l2_m2m_dst_buf_remove_by_buf(m2m_ctx, vbuf);
+ 
++	if (IS_IRIS1(inst->core) && inst->session_type == VIDC_SESSION_TYPE_ENC)
++		venus_flame_record_error(inst, -EIO);
+ 	v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
+ }
+ 
+@@ -720,6 +749,10 @@
+ 	 * v4 doesn't send BUFFER_ALLOC_MODE_SUPPORTED property and supports
+ 	 * dynamic buffer mode by default for HFI_BUFFER_OUTPUT/OUTPUT2.
+ 	 */
++	/* Coral 4.14 encoder CAPTURE mode defaults STATIC; register each output.
++	 * Do not send unsupported HFI4 BUFFER_ALLOC_MODE property. */
++	if (IS_IRIS1(core) && inst->session_type == VIDC_SESSION_TYPE_ENC)
++		return false;
+ 	if (IS_V4(core) || IS_V6(core))
+ 		return true;
+ 
+@@ -859,7 +892,8 @@
+ 		hfi_bufreq_set_count_min(req, ver, inst->fw_min_cnt);
+ 	}
+ 
+-	ret = platform_get_bufreq(inst, type, req);
++	ret = IS_IRIS1(inst->core) && inst->session_type == VIDC_SESSION_TYPE_ENC ?
++		-EINVAL : platform_get_bufreq(inst, type, req);
+ 	if (!ret) {
+ 		if (type == HFI_BUFFER_OUTPUT || type == HFI_BUFFER_OUTPUT2)
+ 			inst->fw_min_cnt = hfi_bufreq_get_count_min(req, ver);
+@@ -870,7 +904,7 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = -EINVAL;
++	ret = IS_IRIS1(inst->core) && inst->session_type == VIDC_SESSION_TYPE_ENC ? -ENOENT : -EINVAL;
+ 
+ 	for (i = 0; i < HFI_BUFFER_TYPE_MAX; i++) {
+ 		if (hprop.bufreq[i].type != type)
+@@ -1946,6 +1980,7 @@
+ int venus_helper_vb2_start_streaming(struct venus_inst *inst)
+ {
+ 	int ret;
++	bool guarded_encoder = IS_IRIS1(inst->core) && inst->session_type == VIDC_SESSION_TYPE_ENC;
+ 
+ 	ret = venus_helper_intbufs_alloc(inst);
+ 	if (ret)
+@@ -1953,19 +1988,19 @@
+ 
+ 	ret = session_register_bufs(inst);
+ 	if (ret)
+-		goto err_bufs_free;
++		{ if (guarded_encoder) return ret; goto err_bufs_free; }
+ 
+ 	ret = venus_pm_load_scale(inst);
+ 	if (ret)
+-		goto err_unreg_bufs;
++		{ if (guarded_encoder) return ret; goto err_unreg_bufs; }
+ 
+ 	ret = hfi_session_load_res(inst);
+ 	if (ret)
+-		goto err_unreg_bufs;
++		{ if (guarded_encoder) return ret; goto err_unreg_bufs; }
+ 
+ 	ret = hfi_session_start(inst);
+ 	if (ret)
+-		goto err_unload_res;
++		{ if (guarded_encoder) return ret; goto err_unload_res; }
+ 
+ 	return 0;
+ 
+@@ -2045,7 +2080,7 @@
+ 
+ void venus_helper_init_instance(struct venus_inst *inst)
+ {
+-	if (inst->session_type == VIDC_SESSION_TYPE_DEC) {
++	if (inst->session_type == VIDC_SESSION_TYPE_DEC || IS_IRIS1(inst->core)) {
+ 		INIT_LIST_HEAD(&inst->delayed_process);
+ 		INIT_WORK(&inst->delayed_process_work,
+ 			  delayed_process_buf_func);
+--- a/drivers/media/platform/qcom/venus/hfi_msgs.c
++++ b/drivers/media/platform/qcom/venus/hfi_msgs.c
+@@ -13,6 +13,7 @@
+ #include "hfi.h"
+ #include "hfi_helper.h"
+ #include "hfi_msgs.h"
++#include "helpers.h"
+ #include "hfi_parser.h"
+ 
+ #define SMEM_IMG_VER_TBL	469
+@@ -326,7 +327,7 @@
+ /* A known Coral codec mask must contain H264 for the first hardware test.
+  * Never search arbitrary words for a codec tag; an unknown layout is not proof.
+  */
+-static int flame_sm8150_dec_mask(const u32 *data, u32 words, u32 props, u32 *mask)
++static int flame_sm8150_dec_mask(const u32 *data, u32 words, u32 props, u32 *mask, u32 *enc_mask)
+ {
+ 	if (!props || props > words)
+ 		return -EINVAL;
+@@ -341,6 +342,7 @@
+ 			if (words < 2 || props > words - 2)
+ 				return -EINVAL;
+ 			*mask = data[0];
++			*enc_mask = data[1];
+ 			return 0;
+ 		case HFI_PROPERTY_PARAM_MAX_SESSIONS_SUPPORTED:
+ 			skip = 1;
+@@ -365,7 +367,7 @@
+ 			      void *packet)
+ {
+ 	struct hfi_msg_sys_init_done_pkt *pkt = packet;
+-	u32 mask = ~0U;
++	u32 mask = ~0U, enc_mask = 0;
+ 	int rem_bytes;
+ 	u32 error;
+ 
+@@ -392,20 +394,28 @@
+ 			goto done;
+ 		}
+ 		ret = flame_sm8150_dec_mask(pkt->data, rem_bytes / sizeof(u32),
+-					   pkt->num_properties, &mask);
++					   pkt->num_properties, &mask, &enc_mask);
+ 		if (ret == -EINVAL) {
+ 			error = HFI_ERR_SYS_INVALID_PARAMETER;
+ 			goto done;
+ 		}
+-		if (!ret)
++		if (!ret) {
++			core->flame_enc_mask_valid = true;
++			core->flame_enc_fw_mask = enc_mask;
+ 			dev_info(core->dev, "SM8150 firmware decoder mask=%#x\n", mask);
++			dev_info(core->dev, "SM8150 firmware encoder mask=%#x\n", enc_mask);
++		}
+ 		else
+ 			dev_info(core->dev, "SM8150 decoder mask not established; H264 research only\n");
+ 	}
+ 	error = hfi_parser(core, inst, pkt->data, rem_bytes);
+ 	if (!error && IS_IRIS1(core)) {
+ 		core->dec_codecs &= mask & HFI_VIDEO_CODEC_H264;
+-		core->enc_codecs = 0;
++		/* Intersection with actual firmware reply and conservative HFI4 table. */
++		if (core->flame_encode_optin && core->flame_enc_mask_valid)
++			core->enc_codecs &= enc_mask & (HFI_VIDEO_CODEC_H264 | HFI_VIDEO_CODEC_HEVC);
++		else
++			core->enc_codecs = 0;
+ 	}
+ 
+ done:
+@@ -729,6 +739,11 @@
+ 
+ 	if (session_type == VIDC_SESSION_TYPE_ENC) {
+ 		struct hfi_msg_session_fbd_compressed_pkt *pkt = packet;
++		if (IS_IRIS1(core) && (pkt->shdr.hdr.size < sizeof(*pkt))) {
++			venus_flame_record_error(inst, -EPROTO);
++			venus_helper_vb2_queue_error(inst);
++			return;
++		}
+ 
+ 		timestamp_hi = pkt->time_stamp_hi;
+ 		timestamp_lo = pkt->time_stamp_lo;
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -1664,7 +1664,7 @@
+ 	pkt = (struct hfi_session_set_property_pkt *)packet;
+ 
+ 	ret = pkt_session_set_property(pkt, inst, ptype, pdata);
+-	if (ret == -ENOTSUPP)
++	if (ret == -ENOTSUPP && !(IS_IRIS1(inst->core) && inst->session_type == VIDC_SESSION_TYPE_ENC))
+ 		return 0;
+ 	if (ret)
+ 		return ret;
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -4,6 +4,9 @@
+  * Copyright (C) 2017 Linaro Ltd.
+  */
+ #include <linux/clk.h>
++#include <linux/capability.h>
++#include <linux/flame-abc-lease.h>
++#include <linux/sizes.h>
+ #include <linux/module.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/platform_device.h>
+@@ -168,6 +171,11 @@
+ 	return 0;
+ }
+ 
++static bool flame_enc_geometry(u32 w, u32 h)
++{
++	return (w == 640 && h == 480) || (w == 1280 && h == 720);
++}
++
+ static const struct venus_format *
+ venc_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)
+ {
+@@ -180,6 +188,18 @@
+ 	memset(pixmp->reserved, 0, sizeof(pixmp->reserved));
+ 
+ 	fmt = find_format(inst, pixmp->pixelformat, f->type);
++	if (IS_IRIS1(inst->core)) {
++		if (!fmt || !flame_enc_geometry(pixmp->width, pixmp->height) ||
++		    (pixmp->field != V4L2_FIELD_ANY && pixmp->field != V4L2_FIELD_NONE) ||
++		    pfmt[0].sizeimage > SZ_8M)
++			return NULL;
++		pixmp->field = V4L2_FIELD_NONE;
++		pixmp->num_planes = 1; pixmp->flags = 0;
++		sizeimage = venus_helper_get_framesz(pixmp->pixelformat, pixmp->width, pixmp->height);
++		pfmt[0].sizeimage = max(ALIGN(pfmt[0].sizeimage, SZ_4K), sizeimage);
++		pfmt[0].bytesperline = f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ? ALIGN(pixmp->width, 128) : 0;
++		return fmt;
++	}
+ 	if (!fmt) {
+ 		if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+ 			pixmp->pixelformat = V4L2_PIX_FMT_H264;
+@@ -225,9 +245,7 @@
+ {
+ 	struct venus_inst *inst = to_inst(file);
+ 
+-	venc_try_fmt_common(inst, f);
+-
+-	return 0;
++	return venc_try_fmt_common(inst, f) ? 0 : -EINVAL;
+ }
+ 
+ static int venc_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
+@@ -244,7 +262,9 @@
+ 	if (!q)
+ 		return -EINVAL;
+ 
+-	if (vb2_is_busy(q))
++	if (vb2_is_busy(q) || (IS_IRIS1(inst->core) &&
++	    (READ_ONCE(inst->flame_session_live) || READ_ONCE(inst->flame_tearing_down) ||
++	    vb2_is_busy(v4l2_m2m_get_src_vq(inst->m2m_ctx)) || vb2_is_busy(v4l2_m2m_get_dst_vq(inst->m2m_ctx)))))
+ 		return -EBUSY;
+ 
+ 	orig_pixmp = *pixmp;
+@@ -252,6 +272,16 @@
+ 	fmt = venc_try_fmt_common(inst, f);
+ 	if (!fmt)
+ 		return -EINVAL;
++	if (IS_IRIS1(inst->core)) {
++		inst->width = inst->out_width = pixmp->width;
++		inst->height = inst->out_height = pixmp->height;
++		if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
++			inst->fmt_out = fmt; inst->input_buf_size = pixmp->plane_fmt[0].sizeimage;
++		} else {
++			inst->fmt_cap = fmt; inst->output_buf_size = pixmp->plane_fmt[0].sizeimage;
++		}
++		return 0;
++	}
+ 
+ 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+ 		pixfmt_out = pixmp->pixelformat;
+@@ -326,8 +356,11 @@
+ 		pixmp->height = inst->out_height;
+ 	}
+ 
+-	venc_try_fmt_common(inst, f);
+-
++	if (!venc_try_fmt_common(inst, f)) return -EINVAL;
++	if (IS_IRIS1(inst->core)) {
++		u32 actual = f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ? inst->input_buf_size : inst->output_buf_size;
++		if (actual) pixmp->plane_fmt[0].sizeimage = actual;
++	}
+ 	return 0;
+ }
+ 
+@@ -367,6 +400,10 @@
+ 	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
+ 		return -EINVAL;
+ 
++	if (IS_IRIS1(inst->core) && (s->r.left || s->r.top ||
++	    s->r.width != inst->out_width || s->r.height != inst->out_height ||
++	    READ_ONCE(inst->flame_session_live)))
++		return -EINVAL;
+ 	if (s->r.width > inst->out_width ||
+ 	    s->r.height > inst->out_height)
+ 		return -EINVAL;
+@@ -407,6 +444,11 @@
+ 		timeperframe->numerator = inst->timeperframe.numerator;
+ 
+ 	out->capability = V4L2_CAP_TIMEPERFRAME;
++	if (IS_IRIS1(inst->core)) {
++		if (timeperframe->numerator != 1 || timeperframe->denominator != 30 ||
++		    READ_ONCE(inst->flame_session_live)) return -EINVAL;
++		inst->timeperframe = *timeperframe; inst->fps = 30; return 0;
++	}
+ 
+ 	us_per_frame = timeperframe->numerator * (u64)USEC_PER_SEC;
+ 	do_div(us_per_frame, timeperframe->denominator);
+@@ -452,6 +494,13 @@
+ 			return -EINVAL;
+ 	}
+ 
++	if (IS_IRIS1(inst->core)) {
++		if (fsize->index > 1) return -EINVAL;
++		fsize->type = V4L2_FRMSIZE_TYPE_DISCRETE;
++		fsize->discrete.width = fsize->index ? 1280 : 640;
++		fsize->discrete.height = fsize->index ? 720 : 480;
++		return 0;
++	}
+ 	if (fsize->index)
+ 		return -EINVAL;
+ 
+@@ -483,6 +532,11 @@
+ 			return -EINVAL;
+ 	}
+ 
++	if (IS_IRIS1(inst->core)) {
++		if (fival->index || !flame_enc_geometry(fival->width, fival->height)) return -EINVAL;
++		fival->type = V4L2_FRMIVAL_TYPE_DISCRETE;
++		fival->discrete.numerator = 1; fival->discrete.denominator = 30; return 0;
++	}
+ 	if (fival->index)
+ 		return -EINVAL;
+ 
+@@ -530,6 +584,8 @@
+ 	struct hfi_frame_data fdata = {0};
+ 	int ret = 0;
+ 
++	/* Root qualification uses only mapped zero-length input for EOS. */
++	if (IS_IRIS1(inst->core)) return -EOPNOTSUPP;
+ 	ret = v4l2_m2m_ioctl_try_encoder_cmd(file, fh, cmd);
+ 	if (ret)
+ 		return ret;
+@@ -568,6 +624,46 @@
+ 	return ret;
+ }
+ 
++static int flame_enc_reqbufs(struct file *file, void *fh, struct v4l2_requestbuffers *r)
++{
++	struct venus_inst *inst = to_inst(file);
++	int ret;
++	if (IS_IRIS1(inst->core) && (r->memory != V4L2_MEMORY_MMAP ||
++	    (r->count && (r->count > 32 || READ_ONCE(inst->flame_tearing_down))))) return -EINVAL;
++	ret = v4l2_m2m_ioctl_reqbufs(file, fh, r);
++	if (!ret && IS_IRIS1(inst->core) && !r->count) ret = READ_ONCE(inst->flame_first_error);
++	return ret;
++}
++static int flame_enc_streamoff(struct file *file, void *fh, enum v4l2_buf_type type)
++{
++	struct venus_inst *inst = to_inst(file);
++	int ret = v4l2_m2m_ioctl_streamoff(file, fh, type);
++	if (!ret && IS_IRIS1(inst->core)) ret = READ_ONCE(inst->flame_first_error);
++	return ret;
++}
++static int flame_enc_qbuf(struct file *file, void *fh, struct v4l2_buffer *b)
++{
++	struct venus_inst *inst = to_inst(file);
++	if (IS_IRIS1(inst->core)) {
++		if (READ_ONCE(inst->flame_tearing_down) || READ_ONCE(inst->flame_first_error)) return -EPIPE;
++		if (b->memory != V4L2_MEMORY_MMAP || b->length != 1 || !b->m.planes) return -EINVAL;
++		if (V4L2_TYPE_IS_OUTPUT(b->type) &&
++		    (inst->enc_state == VENUS_ENC_STATE_DRAIN || inst->enc_state == VENUS_ENC_STATE_STOPPED ||
++		     b->m.planes[0].data_offset || (b->m.planes[0].bytesused && b->m.planes[0].bytesused != inst->input_buf_size) ||
++		     (!b->m.planes[0].bytesused && inst->enc_state != VENUS_ENC_STATE_ENCODING))) return -EINVAL;
++	}
++	return v4l2_m2m_ioctl_qbuf(file, fh, b);
++}
++static int flame_enc_create_bufs(struct file *file, void *fh, struct v4l2_create_buffers *b)
++{
++	if (IS_IRIS1(to_inst(file)->core)) return -EOPNOTSUPP;
++	return v4l2_m2m_ioctl_create_bufs(file, fh, b);
++}
++static int flame_enc_expbuf(struct file *file, void *fh, struct v4l2_exportbuffer *b)
++{
++	if (IS_IRIS1(to_inst(file)->core)) return -EOPNOTSUPP;
++	return v4l2_m2m_ioctl_expbuf(file, fh, b);
++}
+ static const struct v4l2_ioctl_ops venc_ioctl_ops = {
+ 	.vidioc_querycap = venc_querycap,
+ 	.vidioc_enum_fmt_vid_cap = venc_enum_fmt,
+@@ -580,15 +676,15 @@
+ 	.vidioc_try_fmt_vid_out_mplane = venc_try_fmt,
+ 	.vidioc_g_selection = venc_g_selection,
+ 	.vidioc_s_selection = venc_s_selection,
+-	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
++	.vidioc_reqbufs = flame_enc_reqbufs,
+ 	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
+-	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
++	.vidioc_create_bufs = flame_enc_create_bufs,
+ 	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
+-	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
+-	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
++	.vidioc_qbuf = flame_enc_qbuf,
++	.vidioc_expbuf = flame_enc_expbuf,
+ 	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
+ 	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
+-	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
++	.vidioc_streamoff = flame_enc_streamoff,
+ 	.vidioc_s_parm = venc_s_parm,
+ 	.vidioc_g_parm = venc_g_parm,
+ 	.vidioc_enum_framesizes = venc_enum_framesizes,
+@@ -1023,6 +1119,47 @@
+ 	return 0;
+ }
+ 
++static int flame_enc_properties(struct venus_inst *inst)
++{
++	struct venc_controls *c = &inst->controls.enc;
++	struct hfi_framerate fr = { .buffer_type = HFI_BUFFER_OUTPUT, .framerate = 30 << 16 };
++	struct hfi_idr_period idr = { .idr_period = 1 };
++	struct hfi_intra_period intra = { .pframes = 29, .bframes = 0 };
++	/* Coral 4.14 UAPI MSM_VIDC_ALL_LAYER_ID = 0xff. */
++	struct hfi_bitrate target = { .bitrate = c->bitrate, .layer_id = 0xff };
++		struct hfi_enable header = { .enable = 1 };
++	struct hfi_h264_entropy_control entropy = { .entropy_mode = HFI_H264_ENTROPY_CAVLC, .cabac_model = HFI_H264_CABAC_MODEL_0 };
++	u32 rc = HFI_RATE_CONTROL_CBR_CFR;
++	bool avc = inst->fmt_cap->pixfmt == V4L2_PIX_FMT_H264;
++	int ret;
++	if (!flame_enc_geometry(inst->width, inst->height) || inst->fps != 30 ||
++	    c->num_b_frames || c->num_p_frames != 29 || !c->rc_enable ||
++	    c->bitrate_mode != V4L2_MPEG_VIDEO_BITRATE_MODE_CBR || c->frame_skip_mode ||
++	    c->bitrate < 1000000 || c->bitrate > 4000000 ||
++	    c->layer_bitrate || c->ltr_count || c->intra_refresh_period ||
++	    c->header_mode != V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME)
++		return -EINVAL;
++	if (avc && (c->profile.h264 != V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE ||
++	    c->level.h264 != V4L2_MPEG_VIDEO_H264_LEVEL_3_1 ||
++	    c->h264_entropy_mode != V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CAVLC))
++		return -EINVAL;
++	if (!avc && (inst->fmt_cap->pixfmt != V4L2_PIX_FMT_HEVC ||
++	    c->profile.hevc != V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN ||
++	    c->level.hevc != V4L2_MPEG_VIDEO_HEVC_LEVEL_3_1))
++		return -EINVAL;
++	ret = venus_helper_set_work_mode(inst); if (ret) return ret;
++	ret = hfi_session_set_property(inst, HFI_PROPERTY_CONFIG_FRAME_RATE, &fr); if (ret) return ret;
++	ret = venus_helper_set_profile_level(inst, avc ? c->profile.h264 : c->profile.hevc,
++					     avc ? c->level.h264 : c->level.hevc); if (ret) return ret;
++	if (avc) { ret = hfi_session_set_property(inst, HFI_PROPERTY_PARAM_VENC_H264_ENTROPY_CONTROL, &entropy); if (ret) return ret; }
++	ret = hfi_session_set_property(inst, HFI_PROPERTY_CONFIG_VENC_IDR_PERIOD, &idr); if (ret) return ret;
++	ret = hfi_session_set_property(inst, HFI_PROPERTY_CONFIG_VENC_INTRA_PERIOD, &intra); if (ret) return ret;
++	ret = hfi_session_set_property(inst, HFI_PROPERTY_PARAM_VENC_RATE_CONTROL, &rc); if (ret) return ret;
++	ret = hfi_session_set_property(inst, HFI_PROPERTY_CONFIG_VENC_TARGET_BITRATE, &target); if (ret) return ret;
++	/* HFI4 explicitly rejects MAX_BITRATE. Only CBR target is qualified. */
++	return hfi_session_set_property(inst, HFI_PROPERTY_CONFIG_VENC_SYNC_FRAME_SEQUENCE_HEADER, &header);
++}
++
+ static int venc_init_session(struct venus_inst *inst)
+ {
+ 	int ret;
+@@ -1033,33 +1170,38 @@
+ 	else if (ret)
+ 		return ret;
+ 
+-	ret = venus_helper_set_stride(inst, inst->out_width,
+-				      inst->out_height);
++	if (IS_IRIS1(inst->core)) {
++		/* Coral packetization treats PLANE_ACTUAL_INFO as no-op.
++		 * The actual linear NV12 allocation derives from 128/32 stride/scan
++		 * and the firmware's BUFFER_REQUIREMENTS, not an extra property. */
++		ret = venus_helper_set_output_resolution(inst, inst->width, inst->height, HFI_BUFFER_OUTPUT);
++		if (ret) goto deinit;
++		ret = venus_helper_set_input_resolution(inst, inst->width, inst->height);
++		if (ret) goto deinit;
++	} else {
++		ret = venus_helper_set_stride(inst, inst->out_width, inst->out_height);
++		if (ret) goto deinit;
++		ret = venus_helper_set_input_resolution(inst, inst->width, inst->height);
++		if (ret) goto deinit;
++		ret = venus_helper_set_output_resolution(inst, inst->width, inst->height, HFI_BUFFER_OUTPUT);
++		if (ret) goto deinit;
++	}
++
++	ret = venus_helper_set_color_format(inst, inst->fmt_out->pixfmt);
+ 	if (ret)
+ 		goto deinit;
+ 
+-	ret = venus_helper_set_input_resolution(inst, inst->width,
+-						inst->height);
+-	if (ret)
+-		goto deinit;
+-
+-	ret = venus_helper_set_output_resolution(inst, inst->width,
+-						 inst->height,
+-						 HFI_BUFFER_OUTPUT);
+-	if (ret)
+-		goto deinit;
+-
+-	ret = venus_helper_set_color_format(inst, inst->fmt_out->pixfmt);
+-	if (ret)
+-		goto deinit;
+-
+-	ret = venc_set_properties(inst);
++	ret = IS_IRIS1(inst->core) ? flame_enc_properties(inst) : venc_set_properties(inst);
+ 	if (ret)
+ 		goto deinit;
+ 
+ 	return 0;
+ deinit:
+-	hfi_session_deinit(inst);
++	if (IS_IRIS1(inst->core)) {
++		venus_flame_record_error(inst, ret);
++		venus_helper_release_iris1_session(inst, true);
++	} else
++		hfi_session_deinit(inst);
+ 	return ret;
+ }
+ 
+@@ -1116,6 +1258,7 @@
+ 			return ret;
+ 	}
+ 
++	if (IS_IRIS1(core) && (READ_ONCE(inst->flame_tearing_down) || READ_ONCE(inst->flame_first_error) || *num_buffers > 32)) return -EINVAL;
+ 	ret = venc_pm_get(inst);
+ 	if (ret)
+ 		return ret;
+@@ -1124,9 +1267,40 @@
+ 	ret = venc_init_session(inst);
+ 	mutex_unlock(&inst->lock);
+ 
+-	if (ret)
++	if (ret) {
++		if (IS_IRIS1(core)) {
++			venus_flame_record_error(inst, ret);
++			mutex_lock(&inst->lock); venus_helper_release_iris1_session(inst, true); mutex_unlock(&inst->lock);
++		}
+ 		goto put_power;
+-
++	}
++
++	if (IS_IRIS1(core)) {
++		struct hfi_buffer_requirements br;
++		u32 bt = q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ? HFI_BUFFER_INPUT : HFI_BUFFER_OUTPUT;
++		ret = venus_helper_get_bufreq(inst, bt, &br);
++		if (ret || !br.size || br.size > SZ_8M || !br.count_actual || br.count_actual > 32 ||
++		    hfi_bufreq_get_count_min(&br, core->res->hfi_version) > 32 ||
++		    hfi_bufreq_get_count_min_host(&br, core->res->hfi_version) > 32 ||
++		    (br.alignment && (!is_power_of_2(br.alignment) || br.alignment > SZ_1M))) {
++			ret = ret ?: -EPROTO; venus_flame_record_error(inst, ret); goto put_power;
++		}
++		*num_planes = 1; *num_buffers = max3(*num_buffers, br.count_actual, hfi_bufreq_get_count_min(&br, core->res->hfi_version));
++		*num_buffers = max3(*num_buffers, 4u, hfi_bufreq_get_count_min_host(&br, core->res->hfi_version));
++		sizes[0] = ALIGN(max(br.size, venus_helper_get_framesz(bt == HFI_BUFFER_INPUT ? inst->fmt_out->pixfmt : inst->fmt_cap->pixfmt, inst->width, inst->height)), SZ_4K);
++		if (bt == HFI_BUFFER_INPUT) {
++			u32 min_raw = ALIGN(inst->width, 128) *
++				(ALIGN(inst->height, 32) + ALIGN(inst->height / 2, 16));
++			if (br.size < min_raw) { ret = -EPROTO; venus_flame_record_error(inst, ret); goto put_power; }
++			/* Exact firmware byte requirement remains QBUF payload; backing can be larger. */
++			inst->num_input_bufs = *num_buffers; inst->input_buf_size = br.size;
++			inst->flame_enc_input_alignment = br.alignment ?: 1;
++		} else {
++			inst->num_output_bufs = *num_buffers; inst->output_buf_size = sizes[0];
++			inst->flame_enc_output_alignment = br.alignment ?: 1;
++		}
++		return venc_pm_put(inst, false);
++	}
+ 	ret = venc_pm_put(inst, false);
+ 	if (ret)
+ 		return ret;
+@@ -1212,7 +1386,7 @@
+ 	mutex_unlock(&inst->lock);
+ 
+ 	inst->buf_count--;
+-	if (!inst->buf_count)
++	if (!inst->buf_count && !IS_IRIS1(inst->core))
+ 		venc_release_session(inst);
+ }
+ 
+@@ -1230,7 +1404,10 @@
+ 		return ret;
+ 
+ 	if (inst->num_output_bufs < bufreq.count_actual ||
+-	    inst->num_output_bufs < hfi_bufreq_get_count_min(&bufreq, ver))
++	    inst->num_output_bufs < hfi_bufreq_get_count_min(&bufreq, ver) ||
++	    (IS_IRIS1(inst->core) && inst->num_output_bufs < hfi_bufreq_get_count_min_host(&bufreq, ver)) ||
++	    (IS_IRIS1(inst->core) && (bufreq.size > inst->output_buf_size || !bufreq.size ||
++	    (bufreq.alignment ?: 1) != inst->flame_enc_output_alignment)))
+ 		return -EINVAL;
+ 
+ 	ret = venus_helper_get_bufreq(inst, HFI_BUFFER_INPUT, &bufreq);
+@@ -1238,10 +1415,49 @@
+ 		return ret;
+ 
+ 	if (inst->num_input_bufs < bufreq.count_actual ||
+-	    inst->num_input_bufs < hfi_bufreq_get_count_min(&bufreq, ver))
++	    inst->num_input_bufs < hfi_bufreq_get_count_min(&bufreq, ver) ||
++	    (IS_IRIS1(inst->core) && inst->num_input_bufs < hfi_bufreq_get_count_min_host(&bufreq, ver)) ||
++	    (IS_IRIS1(inst->core) && (bufreq.size != inst->input_buf_size || !bufreq.size ||
++	    (bufreq.alignment ?: 1) != inst->flame_enc_input_alignment)))
+ 		return -EINVAL;
+ 
+ 	return 0;
++}
++
++static void flame_enc_release(struct venus_inst *inst)
++{
++	int power, ret;
++	if (inst->state == INST_UNINIT && !READ_ONCE(inst->flame_session_live))
++		return;
++	if (READ_ONCE(inst->flame_release_outcome) != FLAME_SESSION_NONE) return;
++	power = venc_pm_get(inst);
++	venus_flame_record_error(inst, power);
++	mutex_lock(&inst->lock);
++	if (inst->state == INST_START && READ_ONCE(inst->flame_session_live) &&
++	    !READ_ONCE(inst->flame_first_error) && !READ_ONCE(inst->session_error)) {
++		WRITE_ONCE(inst->flame_tearing_down, true);
++		synchronize_irq(inst->core->irq);
++		ret = hfi_session_flush(inst, HFI_FLUSH_ALL, true);
++		venus_flame_record_error(inst, ret);
++	}
++	ret = venus_helper_release_iris1_session(inst, power < 0);
++	venus_flame_record_error(inst, ret);
++	inst->streamon_cap = inst->streamon_out = 0;
++	mutex_unlock(&inst->lock);
++	venus_flame_record_error(inst, venus_pm_release_core(inst));
++	if (power >= 0) venus_flame_record_error(inst, venc_pm_put(inst, false));
++}
++
++static void flame_enc_stop(struct vb2_queue *q)
++{
++	struct venus_inst *inst = vb2_get_drv_priv(q);
++	if (!IS_IRIS1(inst->core)) { venus_helper_vb2_stop_streaming(q); return; }
++	flame_enc_release(inst);
++	mutex_lock(&inst->lock);
++	venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, VB2_BUF_STATE_ERROR);
++	venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, VB2_BUF_STATE_ERROR);
++	inst->streamon_out = inst->streamon_cap = 0;
++	mutex_unlock(&inst->lock);
+ }
+ 
+ static int venc_start_streaming(struct vb2_queue *q, unsigned int count)
+@@ -1261,7 +1477,7 @@
+ 		return 0;
+ 	}
+ 
+-	venus_helper_init_instance(inst);
++	if (!IS_IRIS1(inst->core)) venus_helper_init_instance(inst);
+ 
+ 	inst->sequence_cap = 0;
+ 	inst->sequence_out = 0;
+@@ -1278,7 +1494,7 @@
+ 	if (ret)
+ 		goto error;
+ 
+-	ret = venc_set_properties(inst);
++	if (!IS_IRIS1(inst->core)) ret = venc_set_properties(inst);
+ 	if (ret)
+ 		goto error;
+ 
+@@ -1296,6 +1512,11 @@
+ 		goto error;
+ 
+ 	inst->enc_state = VENUS_ENC_STATE_ENCODING;
++	if (IS_IRIS1(inst->core)) {
++		ret = venus_helper_process_initial_cap_bufs(inst);
++		if (!ret) ret = venus_helper_process_initial_out_bufs(inst);
++		if (ret) goto error;
++	}
+ 
+ 	mutex_unlock(&inst->lock);
+ 
+@@ -1304,6 +1525,10 @@
+ put_power:
+ 	venc_pm_put(inst, false);
+ error:
++	if (IS_IRIS1(inst->core)) {
++		venus_flame_record_error(inst, ret);
++		mutex_unlock(&inst->lock); flame_enc_release(inst); mutex_lock(&inst->lock);
++	}
+ 	venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_QUEUED);
+ 	if (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
+ 		inst->streamon_out = 0;
+@@ -1318,9 +1543,25 @@
+ 	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
+ 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+ 
+-	venc_pm_get_put(inst);
++	if (IS_IRIS1(inst->core) && (READ_ONCE(inst->flame_tearing_down) ||
++	    READ_ONCE(inst->flame_first_error) || test_bit(0, &inst->core->sys_error))) {
++		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
++		return;
++	}
++	if (IS_IRIS1(inst->core)) {
++		int power = venc_pm_get_put(inst);
++		if (power < 0) {
++			venus_flame_record_error(inst, power);
++			v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
++			venus_helper_vb2_queue_error(inst);
++			return;
++		}
++	} else venc_pm_get_put(inst);
+ 
+ 	mutex_lock(&inst->lock);
++	if (IS_IRIS1(inst->core) && vb->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE &&
++	    inst->enc_state == VENUS_ENC_STATE_ENCODING && !vb2_get_plane_payload(vb, 0))
++		inst->enc_state = VENUS_ENC_STATE_DRAIN;
+ 
+ 	if (inst->enc_state == VENUS_ENC_STATE_STOPPED) {
+ 		vbuf->sequence = inst->sequence_cap++;
+@@ -1341,7 +1582,7 @@
+ 	.buf_cleanup = venc_buf_cleanup,
+ 	.buf_prepare = venus_helper_vb2_buf_prepare,
+ 	.start_streaming = venc_start_streaming,
+-	.stop_streaming = venus_helper_vb2_stop_streaming,
++	.stop_streaming = flame_enc_stop,
+ 	.buf_queue = venc_vb2_buf_queue,
+ };
+ 
+@@ -1354,6 +1595,10 @@
+ 	struct vb2_buffer *vb;
+ 	unsigned int type;
+ 
++	if (IS_IRIS1(inst->core) && (!READ_ONCE(inst->flame_session_live) || READ_ONCE(inst->flame_tearing_down))) return;
++	if (IS_IRIS1(inst->core) && buf_type != HFI_BUFFER_INPUT && buf_type != HFI_BUFFER_OUTPUT) {
++		venus_flame_record_error(inst, -EPROTO); venus_helper_vb2_queue_error(inst); return;
++	}
+ 	venc_pm_touch(inst);
+ 
+ 	if (buf_type == HFI_BUFFER_INPUT)
+@@ -1361,9 +1606,20 @@
+ 	else
+ 		type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+ 
+-	vbuf = venus_helper_find_buf(inst, type, tag);
+-	if (!vbuf)
++	vbuf = IS_IRIS1(inst->core) && V4L2_TYPE_IS_CAPTURE(type) ?
++		venus_helper_find_buf_by_addr(inst, type, packet_buffer) : venus_helper_find_buf(inst, type, tag);
++	if (!vbuf) {
++		if (IS_IRIS1(inst->core)) { venus_flame_record_error(inst, -EPROTO); venus_helper_vb2_queue_error(inst); }
+ 		return;
++	}
++	if (IS_IRIS1(inst->core) && (to_venus_buffer(vbuf)->dma_addr != packet_buffer ||
++	    data_offset > vb2_plane_size(&vbuf->vb2_buf, 0) || bytesused > vb2_plane_size(&vbuf->vb2_buf, 0) - data_offset ||
++	    timestamp_us > U64_MAX / NSEC_PER_USEC ||
++	    (hfi_flags & (HFI_BUFFERFLAG_DATACORRUPT | HFI_BUFFERFLAG_DROP_FRAME | HFI_BUFFERFLAG_READONLY)) ||
++	    (V4L2_TYPE_IS_CAPTURE(type) && !bytesused && !(flags & V4L2_BUF_FLAG_LAST)))) {
++		venus_flame_record_error(inst, -EPROTO); vb2_set_plane_payload(&vbuf->vb2_buf, 0, 0);
++		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR); venus_helper_vb2_queue_error(inst); return;
++	}
+ 
+ 	vbuf->flags = flags;
+ 
+@@ -1391,7 +1647,9 @@
+ 
+ 	venc_pm_touch(inst);
+ 
++	if (IS_IRIS1(inst->core) && (!READ_ONCE(inst->flame_session_live) || READ_ONCE(inst->flame_tearing_down))) return;
+ 	if (event == EVT_SESSION_ERROR) {
++		if (IS_IRIS1(inst->core)) venus_flame_record_error(inst, -EIO);
+ 		inst->session_error = true;
+ 		venus_helper_vb2_queue_error(inst);
+ 		dev_err(dev, "enc: event session error %x\n", inst->error);
+@@ -1403,11 +1661,152 @@
+ 	.event_notify = venc_event_notify,
+ };
+ 
++static void flame_enc_device_run(void *priv)
++{
++	struct venus_inst *inst = priv;
++	if (!IS_IRIS1(inst->core)) venus_helper_m2m_device_run(priv);
++}
+ static const struct v4l2_m2m_ops venc_m2m_ops = {
+-	.device_run = venus_helper_m2m_device_run,
++	.device_run = flame_enc_device_run,
+ 	.job_abort = venus_helper_m2m_job_abort,
+ };
+ 
++struct flame_mmap {
++	struct list_head list;
++	struct venus_inst *inst;
++	void *private;
++	size_t size;
++	bool put_requested;
++};
++
++static void flame_mmap_reap(struct venus_inst *inst)
++{
++	struct flame_mmap *m, *next;
++	LIST_HEAD(released);
++
++	mutex_lock(&inst->flame_dma_lock);
++	if (!READ_ONCE(inst->flame_session_live)) {
++		list_for_each_entry_safe(m, next, &inst->flame_mmaps, list) {
++			if (!m->put_requested)
++				continue;
++			list_move_tail(&m->list, &released);
++			inst->flame_dma_bytes -= m->size;
++			inst->flame_dma_count--;
++		}
++	}
++	mutex_unlock(&inst->flame_dma_lock);
++	list_for_each_entry_safe(m, next, &released, list) {
++		list_del(&m->list);
++		vb2_dma_contig_memops.put(m->private);
++		kfree(m);
++	}
++}
++
++static void *flame_mmap_alloc(struct vb2_buffer *vb, struct device *dev,
++			      unsigned long size)
++{
++	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
++	struct flame_mmap *m;
++	dma_addr_t *addr;
++	u32 align = vb->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ? inst->flame_enc_input_alignment : inst->flame_enc_output_alignment;
++
++	if (!align || !size || size > SZ_128M)
++		return ERR_PTR(-EINVAL);
++	m = kzalloc(sizeof(*m), GFP_KERNEL);
++	if (!m)
++		return ERR_PTR(-ENOMEM);
++	mutex_lock(&inst->flame_dma_lock);
++	if (inst->flame_dma_count >= 128 ||
++	    size > SZ_256M - inst->flame_dma_bytes ||
++	    test_bit(0, &inst->core->sys_error)) {
++		mutex_unlock(&inst->flame_dma_lock);
++		kfree(m);
++		return ERR_PTR(-ENOMEM);
++	}
++	m->private = vb2_dma_contig_memops.alloc(vb, dev, size);
++	if (IS_ERR(m->private)) {
++		void *err = m->private;
++		mutex_unlock(&inst->flame_dma_lock);
++		kfree(m);
++		return err;
++	}
++	addr = vb2_dma_contig_memops.cookie(vb, m->private);
++	if (!addr || *addr < 0x25800000ULL || *addr >= 0xe0000000ULL ||
++	    size > 0xe0000000ULL - *addr || !IS_ALIGNED(*addr, align)) {
++		vb2_dma_contig_memops.put(m->private);
++		mutex_unlock(&inst->flame_dma_lock);
++		kfree(m);
++		return ERR_PTR(-ERANGE);
++	}
++	m->inst = inst;
++	m->size = size;
++	list_add_tail(&m->list, &inst->flame_mmaps);
++	inst->flame_dma_count++;
++	inst->flame_dma_bytes += size;
++	mutex_unlock(&inst->flame_dma_lock);
++	return m;
++}
++
++static void flame_mmap_put(void *priv)
++{
++	struct flame_mmap *m = priv;
++	struct venus_inst *inst = m->inst;
++
++	if (!inst)
++		return;
++	mutex_lock(&inst->flame_dma_lock);
++	m->put_requested = true;
++	mutex_unlock(&inst->flame_dma_lock);
++	flame_mmap_reap(inst);
++}
++
++static void *flame_mmap_cookie(struct vb2_buffer *vb, void *priv)
++{
++	struct flame_mmap *m = priv;
++	return vb2_dma_contig_memops.cookie(vb, m->private);
++}
++
++static void *flame_mmap_vaddr(struct vb2_buffer *vb, void *priv)
++{
++	struct flame_mmap *m = priv;
++	return vb2_dma_contig_memops.vaddr(vb, m->private);
++}
++
++static int flame_mmap_map(void *priv, struct vm_area_struct *vma)
++{
++	struct flame_mmap *m = priv;
++	return vb2_dma_contig_memops.mmap(m->private, vma);
++}
++
++static unsigned int flame_mmap_num_users(void *priv)
++{
++	struct flame_mmap *m = priv;
++	return vb2_dma_contig_memops.num_users(m->private);
++}
++
++static void flame_mmap_prepare(void *priv)
++{
++	struct flame_mmap *m = priv;
++	vb2_dma_contig_memops.prepare(m->private);
++}
++
++static void flame_mmap_finish(void *priv)
++{
++	struct flame_mmap *m = priv;
++	vb2_dma_contig_memops.finish(m->private);
++}
++
++static const struct vb2_mem_ops flame_mmap_ops = {
++	.alloc = flame_mmap_alloc,
++	.put = flame_mmap_put,
++	.cookie = flame_mmap_cookie,
++	.vaddr = flame_mmap_vaddr,
++	.mmap = flame_mmap_map,
++	.num_users = flame_mmap_num_users,
++	.prepare = flame_mmap_prepare,
++	.finish = flame_mmap_finish,
++};
++
+ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
+ 			  struct vb2_queue *dst_vq)
+ {
+@@ -1415,14 +1814,14 @@
+ 	int ret;
+ 
+ 	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+-	src_vq->io_modes = VB2_MMAP | VB2_USERPTR | VB2_DMABUF;
++	src_vq->io_modes = IS_IRIS1(inst->core) ? VB2_MMAP : VB2_MMAP | VB2_USERPTR | VB2_DMABUF;
+ 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+ 	src_vq->ops = &venc_vb2_ops;
+-	src_vq->mem_ops = &vb2_dma_contig_memops;
++	src_vq->mem_ops = IS_IRIS1(inst->core) ? &flame_mmap_ops : &vb2_dma_contig_memops;
+ 	src_vq->drv_priv = inst;
+ 	src_vq->buf_struct_size = sizeof(struct venus_buffer);
+ 	src_vq->allow_zero_bytesused = 1;
+-	src_vq->min_queued_buffers = 1;
++	src_vq->min_queued_buffers = IS_IRIS1(inst->core) ? 0 : 1;
+ 	src_vq->dev = inst->core->dev;
+ 	src_vq->lock = &inst->ctx_q_lock;
+ 	if (inst->core->res->hfi_version == HFI_VERSION_1XX)
+@@ -1432,14 +1831,14 @@
+ 		return ret;
+ 
+ 	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+-	dst_vq->io_modes = VB2_MMAP | VB2_USERPTR | VB2_DMABUF;
++	dst_vq->io_modes = IS_IRIS1(inst->core) ? VB2_MMAP : VB2_MMAP | VB2_USERPTR | VB2_DMABUF;
+ 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+ 	dst_vq->ops = &venc_vb2_ops;
+-	dst_vq->mem_ops = &vb2_dma_contig_memops;
++	dst_vq->mem_ops = IS_IRIS1(inst->core) ? &flame_mmap_ops : &vb2_dma_contig_memops;
+ 	dst_vq->drv_priv = inst;
+ 	dst_vq->buf_struct_size = sizeof(struct venus_buffer);
+ 	dst_vq->allow_zero_bytesused = 1;
+-	dst_vq->min_queued_buffers = 1;
++	dst_vq->min_queued_buffers = IS_IRIS1(inst->core) ? 0 : 1;
+ 	dst_vq->dev = inst->core->dev;
+ 	dst_vq->lock = &inst->ctx_q_lock;
+ 	return vb2_queue_init(dst_vq);
+@@ -1457,6 +1856,13 @@
+ 	inst->timeperframe.numerator = 1;
+ 	inst->timeperframe.denominator = 15;
+ 	inst->hfi_codec = HFI_VIDEO_CODEC_H264;
++	if (IS_IRIS1(inst->core)) {
++		inst->width = inst->out_width = 640; inst->height = inst->out_height = 480;
++		inst->fps = 30; inst->timeperframe.denominator = 30;
++		if (!(inst->core->enc_codecs & HFI_VIDEO_CODEC_H264)) {
++			inst->fmt_cap = &venc_formats[VENUS_FMT_HEVC]; inst->hfi_codec = HFI_VIDEO_CODEC_HEVC;
++		}
++	}
+ }
+ 
+ static int venc_open(struct file *file)
+@@ -1465,10 +1871,13 @@
+ 	struct venus_inst *inst;
+ 	int ret;
+ 
++	if (IS_IRIS1(core) && (!capable(CAP_SYS_ADMIN) || !READ_ONCE(core->flame_ready) ||
++	    !core->flame_encode_optin || !core->enc_codecs || test_bit(0, &core->sys_error))) return -EPERM;
+ 	inst = kzalloc(sizeof(*inst), GFP_KERNEL);
+ 	if (!inst)
+ 		return -ENOMEM;
+ 
++	INIT_LIST_HEAD(&inst->flame_mmaps); mutex_init(&inst->flame_dma_lock); ida_init(&inst->dpb_ids);
+ 	INIT_LIST_HEAD(&inst->dpbbufs);
+ 	INIT_LIST_HEAD(&inst->registeredbufs);
+ 	INIT_LIST_HEAD(&inst->internalbufs);
+@@ -1536,6 +1945,19 @@
+ {
+ 	struct venus_inst *inst = to_inst(file);
+ 
++	if (IS_IRIS1(inst->core)) {
++		int ret;
++		flame_enc_release(inst);
++		venus_close_common(inst, file);
++		flame_mmap_reap(inst);
++		if (!list_empty(&inst->flame_mmaps)) {
++			struct flame_mmap *m;
++			list_for_each_entry(m, &inst->flame_mmaps, list) m->inst = NULL;
++			list_splice_tail_init(&inst->flame_mmaps, &inst->core->flame_retained_mmaps);
++		}
++		mutex_destroy(&inst->flame_dma_lock); ida_destroy(&inst->dpb_ids);
++		ret = READ_ONCE(inst->flame_first_error); kfree(inst); return ret;
++	}
+ 	venc_pm_get(inst);
+ 	venus_close_common(inst, file);
+ 	inst->enc_state = VENUS_ENC_STATE_DEINIT;
+@@ -1554,7 +1976,10 @@
+ 	.mmap = v4l2_m2m_fop_mmap,
+ };
+ 
+-static int venc_probe(struct platform_device *pdev)
++static bool flame_native_encode;
++module_param(flame_native_encode, bool, 0444);
++MODULE_PARM_DESC(flame_native_encode, "Root-only guarded encode qualification; never automatic public Codec2");
++static int venc_probe_body(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct video_device *vdev;
+@@ -1568,6 +1993,8 @@
+ 	if (!core)
+ 		return -EPROBE_DEFER;
+ 
++	if (IS_IRIS1(core) && (!flame_native_encode || !core->flame_enc_mask_valid ||
++	    !core->flame_encode_optin || !core->enc_codecs || !READ_ONCE(core->flame_ready))) return -EPERM;
+ 	platform_set_drvdata(pdev, core);
+ 
+ 	if (core->pm_ops->venc_get) {
+@@ -1599,12 +2026,22 @@
+ 	pm_runtime_set_autosuspend_delay(dev, 2000);
+ 	pm_runtime_use_autosuspend(dev);
+ 	pm_runtime_enable(dev);
++	if (IS_IRIS1(core)) __module_get(THIS_MODULE); /* no experimental hot unload */
+ 
+ 	return 0;
+ 
+ err_vdev_release:
+ 	video_device_release(vdev);
+ 	return ret;
++}
++
++static int venc_probe(struct platform_device *pdev)
++{
++	struct venus_core *core = pdev->dev.parent ? dev_get_drvdata(pdev->dev.parent) : NULL;
++	int token, ret;
++	if (!core || !IS_IRIS1(core)) return venc_probe_body(pdev);
++	token = flame_abc_venus_operation_begin(); if (token < 0) return token;
++	ret = venc_probe_body(pdev); flame_abc_venus_operation_end(token); return ret;
+ }
+ 
+ static void venc_remove(struct platform_device *pdev)
+--- a/drivers/media/platform/qcom/venus/venc_ctrls.c
++++ b/drivers/media/platform/qcom/venus/venc_ctrls.c
+@@ -95,6 +95,9 @@
+ 	u32 ptype;
+ 	int ret;
+ 
++	/* The guarded native session has no live reconfiguration ABI. */
++	if (IS_IRIS1(inst->core) && READ_ONCE(inst->flame_session_live))
++		return -EBUSY;
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_MPEG_VIDEO_BITRATE_MODE:
+ 		ctr->bitrate_mode = ctrl->val;
