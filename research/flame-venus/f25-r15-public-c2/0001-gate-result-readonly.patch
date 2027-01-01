@@ -1,0 +1,41 @@
+--- a/module/flame_venus_gate.c
++++ b/module/flame_venus_gate.c
+@@ -35,6 +35,22 @@
+ 
+ static bool enumerate;
+ module_param(enumerate, bool, 0400);
++/* Future public boot supervisor needs proof of the actual final branch.
++ * No set callback: result cannot be supplied at insmod or written later. */
++enum flame_gate_result { FLAME_GATE_INITIAL, FLAME_GATE_READY, FLAME_GATE_FAILED };
++static enum flame_gate_result gate_result;
++static int gate_result_get(char *buf, const struct kernel_param *kp)
++{
++	(void)kp;
++	switch (smp_load_acquire(&gate_result)) {
++	case FLAME_GATE_READY: return scnprintf(buf, PAGE_SIZE, "GREADY\n");
++	case FLAME_GATE_FAILED: return scnprintf(buf, PAGE_SIZE, "GFAIL_STOP\n");
++	default: return scnprintf(buf, PAGE_SIZE, "INITIAL\n");
++	}
++}
++static const struct kernel_param_ops gate_result_ops = { .get = gate_result_get };
++module_param_cb(result, &gate_result_ops, NULL, 0444);
++
+ MODULE_PARM_DESC(enumerate, "Single explicitly requested Flame Venus enumeration (no firmware)");
+ 
+ static bool text_eq(struct device_node *np, const char *prop, const char *want)
+@@ -368,10 +384,13 @@
+ 	if (ret || !pdev || pdev->dev.parent != &parent->dev ||
+ 	    strcmp(dev_name(&pdev->dev), DEVNAME) || pdev->dev.driver ||
+ 	    driver_find("qcom-venus", &platform_bus_type) ||
+-	    !domain_ok(pdev))
++	    !domain_ok(pdev)) {
++		smp_store_release(&gate_result, FLAME_GATE_FAILED);
+ 		pr_err("GFAIL_STOP: do not load Venus modules; RAM reboot required\n");
+-	else
++	} else {
++		smp_store_release(&gate_result, FLAME_GATE_READY);
+ 		pr_info("GREADY: unbound NS device, exact reserved IOVA ranges, strict DMA group\n");
++	}
+ 	if (created_ref)
+ 		platform_device_put(pdev);
+ 	ret = 0;

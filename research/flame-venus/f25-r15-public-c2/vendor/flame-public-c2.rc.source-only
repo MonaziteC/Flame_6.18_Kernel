@@ -1,0 +1,12 @@
+# Passive first public qualification only, existing mediacodec label.
+# No new policy/CIL, no host gate bypass, no automatic module load.
+# The reviewed host stages the hardware exactly once with fresh SSC/epoch guard.
+on post-fs
+    setprop vendor.flame.venus.public.enable 0
+    setprop vendor.flame.venus.public.decision pending
+
+service vendor.flame_venus_c2 /vendor/bin/hw/android.hardware.media.c2-default-service
+    class hal
+    user mediacodec
+    group mediadrm camera drmrpc system
+    interface android.hardware.media.c2@1.0::IComponentStore flame_venus

@@ -1,0 +1,1038 @@
+--- a/drivers/base/bus.c
++++ b/drivers/base/bus.c
+@@ -20,6 +20,7 @@
+ #include <linux/mutex.h>
+ #include <linux/sysfs.h>
+ #include "base.h"
++#include <linux/flame-abc-lease.h>
+ #include "power/power.h"
+ 
+ /* /sys/devices/system */
+@@ -241,8 +242,14 @@
+ 
+ 	dev = bus_find_device_by_name(bus, NULL, buf);
+ 	if (dev && dev->driver == drv) {
+-		device_driver_detach(dev);
+-		err = count;
++		int token = flame_abc_unbind_enter(dev);
++		if (token < 0)
++			err = token;
++		else {
++			device_driver_detach(dev);
++			flame_abc_unbind_exit(token);
++			err = count;
++		}
+ 	}
+ 	put_device(dev);
+ 	bus_put(bus);
+@@ -1450,3 +1457,40 @@
+ 
+ 	return 0;
+ }
++
++#ifdef CONFIG_FLAME_ABC_COLD_ID
++/* Verify **actual** managed link closure, not merely the static DT estimate.
++ * The caller holds the exact-device unbind lease. A non-static supplier,
++ * unknown path, or graph too large to audit on the stack fails closed.
++ */
++#define ABC_MAX_GRAPH 128
++static bool abc_graph_visit(struct device *d,struct device **seen,unsigned int *used,unsigned int depth)
++{
++	struct device_link *l;
++	unsigned int i;
++	if (!d) return true;
++	for(i=0;i<*used;i++) if(seen[i]==d) return true;
++	if (*used>=ABC_MAX_GRAPH || depth>=16) return false;
++	seen[(*used)++]=d;
++	if (d->of_node && !flame_abc_of_frozen(d->of_node)) return false;
++	if (d->driver && (!d->of_node ||
++	    (d->driver->owner && strcmp(d->driver->name,"geni_i2c")))) return false;
++	if (!abc_graph_visit(d->parent,seen,used,depth+1)) return false;
++	dev_for_each_link_to_supplier(l,d) {
++		if (!(l->flags&DL_FLAG_MANAGED) || (l->flags&DL_FLAG_SYNC_STATE_ONLY))
++			continue;
++		if (READ_ONCE(l->status)!=DL_STATE_ACTIVE ||
++		    !abc_graph_visit(l->supplier,seen,used,depth+1)) return false;
++	}
++	return true;
++}
++int flame_abc_supplier_graph_check(struct device **devices,unsigned int n)
++{
++	struct device *seen[ABC_MAX_GRAPH];
++	unsigned int used=0,i;
++	int idx=device_links_read_lock(), ret=0;
++	for(i=0;i<n;i++) if(!abc_graph_visit(devices[i],seen,&used,0)){ret=-EXDEV;break;}
++	device_links_read_unlock(idx);
++	return ret;
++}
++#endif
+--- a/drivers/i2c/Kconfig
++++ b/drivers/i2c/Kconfig
+@@ -163,3 +163,15 @@
+ endif # I2C
+ 
+ endmenu
++
++config FLAME_ABC_COLD_ID
++    bool "Floral manually-triggered cold PMIC ID experiment"
++    depends on ARM64 && I2C=y && OF && !OF_OVERLAY && PM_SLEEP
++    depends on GPIOLIB && PINCTRL_SM8150=y && PINCTRL_QCOM_SPMI_PMIC=y
++    depends on SPMI_MSM_PMIC_ARB=y && MFD_SPMI_PMIC=y && QCOM_GENI_SE=y
++    depends on !MODULE_FORCE_UNLOAD && !I2C_CHARDEV && !I2C_SLAVE && !GPIO_SYSFS
++    depends on SM_GCC_8150=y && QCOM_GPI_DMA=y && QCOM_CLK_RPMH=y && ARM_SMMU=y
++    default n
++    help
++      Experimental manual diagnostic only. Requires exact separate DT and
++      lifetime/physical qualification. Never enable in normal production.
+--- a/drivers/i2c/Makefile
++++ b/drivers/i2c/Makefile
+@@ -21,3 +21,5 @@
+ obj-$(CONFIG_I2C_SLAVE_TESTUNIT)	+= i2c-slave-testunit.o
+ 
+ ccflags-$(CONFIG_I2C_DEBUG_CORE) := -DDEBUG
++
++obj-$(CONFIG_FLAME_ABC_COLD_ID) += flame-cold-id/
+--- a/drivers/i2c/busses/i2c-qcom-geni.c
++++ b/drivers/i2c/busses/i2c-qcom-geni.c
+@@ -871,6 +871,10 @@
+ 	}
+ 	proto = geni_se_read_proto(&gi2c->se);
+ 	if (proto == GENI_SE_INVALID_PROTO) {
++		if (of_property_read_bool(dev->of_node,"google,flame-abc-pio-only")) {
++			ret=-ENODEV;
++			goto err_resources;
++		}
+ 		ret = geni_load_se_firmware(&gi2c->se, GENI_SE_I2C);
+ 		if (ret) {
+ 			dev_err_probe(dev, ret, "i2c firmware load failed ret: %d\n", ret);
+@@ -888,6 +892,21 @@
+ 		fifo_disable = readl_relaxed(gi2c->se.base + GENI_IF_DISABLE_RO) & FIFO_IF_DISABLE;
+ 	}
+ 
++	/* Only the exact Airbrush SE18 experiment is PIO-only. Existing
++	 * GENI controllers and clients are unchanged. Old external GENI
++	 * modules lack the strict adapter-name token and cannot be used. */
++	if (of_property_read_bool(dev->of_node,"google,flame-abc-pio-only")) {
++		struct device_node *n = of_find_node_by_path("/soc@0/geniqup@cc0000/i2c@c84000");
++		bool ok = n && n==dev->of_node &&
++			of_machine_is_compatible("google,floral-sm8150");
++		of_node_put(n);
++		if (!ok || fifo_disable) {
++			ret=-EOPNOTSUPP;
++			goto err_resources;
++		}
++		gi2c->no_dma=true;
++		strscpy(gi2c->adap.name,"Geni-I2C Flame cold PIO",sizeof(gi2c->adap.name));
++	}
+ 	if (fifo_disable) {
+ 		/* FIFO is disabled, so we can only use GPI DMA */
+ 		gi2c->gpi_mode = true;
+--- /dev/null
++++ b/drivers/i2c/flame-cold-id/Kbuild
+@@ -0,0 +1 @@
++obj-y := cold-id.o lease.o
+--- /dev/null
++++ b/drivers/i2c/flame-cold-id/cold-id.c
+@@ -0,0 +1,402 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Disabled-by-default research variant. The only hardware action is the
++ * stock S2MPG01 PON handshake and two fixed byte-data reads on exact owner
++ * I2C addr 0x66. No PCI enable, regulator programming, FW, DDR or DMA.
++ */
++#include <linux/atomic.h>
++#include <linux/capability.h>
++#include <linux/cred.h>
++#include <linux/device.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/gpio/driver.h>
++#include <linux/i2c.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++#include <linux/pm_runtime.h>
++#include <linux/flame-abc-lease.h>
++#include "cold-seq.h"
++
++#ifdef MODULE
++#error "Only built-in cold-ID owner"
++#endif
++#define QUP "/soc@0/geniqup@cc0000"
++#define SE QUP "/i2c@c84000"
++#define ID SE "/s2mpg01-id@66"
++#define SPMI "/soc@0/spmi@c440000"
++#define PM SPMI "/pmic@4"
++#define READY PM "/gpio@c000"
++#define TLMM "/soc@0/pinctrl@3100000"
++#define PCIE "/soc@0/pcie@1c08000"
++#define PCIEPHY "/soc@0/phy@1c0e000"
++#define PROFILE "/airbrush-profile"
++static atomic_t spent=ATOMIC_INIT(0);
++static DEFINE_MUTEX(result_lock);
++static int result=-ENODATA;
++static bool fault; /* irrecoverable until reboot; no retry */
++static const char *stage="not-attempted";
++struct cold {
++	struct i2c_client *c;
++	struct device *t, *r;
++	struct regmap *map;
++	struct gpio_desc *pon, *ready, *perst;
++	/* supplier module ref only on uncertain rollback, no adapter ref */
++	struct module *geni_owner;
++};
++static bool same(const struct device *d,const char *p)
++{
++	struct device_node *n=of_find_node_by_path(p);
++	bool ok=n && d && d->of_node==n;
++	of_node_put(n); return ok;
++}
++static bool named(const struct device *d,const char *s)
++{
++	return d && d->driver && !strcmp(d->driver->name,s);
++}
++static struct device *get_platform(const char *path)
++{
++	struct device_node *n=of_find_node_by_path(path);
++	struct platform_device *p=n ? of_find_device_by_node(n) : NULL;
++	of_node_put(n);
++	return p ? &p->dev : NULL; /* caller put_device */
++}
++static bool desc_is(struct gpio_desc *p,struct device *d,unsigned int off,bool active_low)
++{
++	struct gpio_device *g;
++	struct device *dev;
++	if (IS_ERR_OR_NULL(p)) return false;
++	g=gpiod_to_gpio_device(p);
++	if (IS_ERR_OR_NULL(g)) return false;
++	dev=gpio_device_to_device(g);
++	return dev && dev->parent==d && gpio_device_get_desc(g,off)==p &&
++		gpiod_is_active_low(p)==active_low;
++}
++static bool disabled(const char *path,bool legacy)
++{
++	struct device_node *n=of_find_node_by_path(path);
++	bool ok=n && !of_device_is_available(n) &&
++		(!legacy || !of_property_read_bool(n,"google,abc-manual-id"));
++	of_node_put(n); return ok;
++}
++/* Only exact, non-read-clear status/config locations from ACK
++ * pinctrl-spmi-gpio. No raw arbitrary register API, no write. */
++static int field(struct cold *x,u16 base,u8 off,u8 mask,u8 expected)
++{
++	unsigned int v;
++	int ret=regmap_read_bypassed(x->map,base+off,&v);
++	return ret ? ret : (v&mask)==expected ? 0 : -EPROTO;
++}
++static int live_gpio(struct cold *x,u16 base,bool output)
++{
++	unsigned int kind;
++	int ret=field(x,base,4,0xff,0x10);
++	if (ret) return ret;
++	ret=regmap_read_bypassed(x->map,base+5,&kind);
++	if(ret) return ret;
++	/* Support only stock LV/MV families with known fields. GPIO11 VIN1
++	 * deliberately refuses LV without VIN1. PERST GPIO2: latch low in
++	 * normal output. Not advertised as a physical voltage measurement. */
++	if (kind<0x10 || kind>0x13 || (!output && kind==0x10)) return -EOPNOTSUPP;
++	if ((ret=field(x,base,0x40,3,output?1:0)) ||
++	    (ret=field(x,base,0x44,0x8f,0)) || /* normal, non-inverted output */
++	    (ret=field(x,base,0x46,0x80,0x80)) ||
++	    (ret=field(x,base,0x43,0x87,0))) return ret;
++	if (!output && ((ret=field(x,base,0x41,7,1)) ||
++			(ret=field(x,base,0x42,7,5)))) return ret;
++	if (output) {
++		unsigned int vin, drive;
++		unsigned int sources=kind==0x10?1:kind==0x13?3:2;
++		/* OEM reset pin selects bias pull-down, but specifies no VIN
++		 * or drive. Require a supported source, actual CMOS output,
++		 * nonzero strength and OEM pull-down; still a latch, not a
++		 * qualification of physical reset voltage. */
++		ret=regmap_read_bypassed(x->map,base+0x41,&vin); if(ret) return ret;
++		ret=regmap_read_bypassed(x->map,base+0x45,&drive); if(ret) return ret;
++		if((vin&7)>=sources || (drive&0x30) || !(drive&3)) return -EPROTO;
++		ret=field(x,base,0x42,7,4); if(ret) return ret;
++		ret=field(x,base,0x10,1,0); if(ret) return ret;
++	}
++	return 0;
++}
++static int ready_sample(struct cold *x)
++{
++	unsigned int v;
++	int ret=live_gpio(x,0xc100,true);
++	if (ret) return ret;
++	ret=live_gpio(x,0xca00,false);
++	if (ret) return ret;
++	ret=regmap_read_bypassed(x->map,0xca10,&v);
++	return ret ? ret : !!(v&1);
++}
++static int before(void *ctx)
++{
++	struct cold *x=ctx;
++	int ret=flame_abc_pon_is(x->t,0);
++	if (ret) return ret;
++	ret=ready_sample(x);
++	return ret<0?ret:ret?-EBUSY:0;
++}
++static int setpon(void *ctx,bool on)
++{
++	struct cold *x=ctx;
++	int ret=gpiod_direction_output(x->pon,on);
++	if (ret) return ret;
++	return flame_abc_pon_is(x->t,on);
++}
++static int ready_line(struct cold *x)
++{
++	unsigned int v;
++	int ret=regmap_read_bypassed(x->map,0xca10,&v);
++	return ret?ret:!!(v&1);
++}
++static int waitready(void *ctx,bool on)
++{
++	struct cold *x=ctx;
++	int v,ret;
++	if(on) msleep(2);
++	ret=read_poll_timeout(ready_line,v,v<0 || v==on,100,
++				 on ? 15000 : 1000000,false,x);
++	if(ret) return ret;
++	if(v<0) return v;
++	v=ready_sample(x);
++	if(v<0) return v;
++	if(v!=on) return -EIO;
++	return flame_abc_pon_is(x->t,on);
++}
++static int chipid(void *ctx)
++{
++	struct cold *x=ctx;
++	union i2c_smbus_data d={};
++	int ret=__i2c_smbus_xfer(x->c->adapter,x->c->addr,0,I2C_SMBUS_READ,
++			0x00,I2C_SMBUS_BYTE_DATA,&d);
++	return ret<0?ret:ret?-EIO:d.byte;
++}
++static void gap(void *ctx){ usleep_range(200,300); }
++static const struct cold_ops ops={before,setpon,waitready,chipid,gap};
++
++static int perform(struct i2c_client *c,bool passive)
++{
++	struct cold x={.c=c};
++	struct device *ctrl=c->adapter->dev.parent,*wrapper=ctrl?ctrl->parent:NULL;
++	struct device *bank=NULL,*arb=NULL,*locks[7];
++	int n=0,ret=-ENODEV;
++	u32 base;
++	bool powered=false,pm=false,bus=false,module=false;
++	u8 val;
++	stage="exact-owner";
++	if (!same(&c->dev,ID) || !same(&c->adapter->dev,SE) ||
++	    !same(ctrl,SE) || !same(wrapper,QUP) || c->addr!=0x66 ||
++	    c->flags || !disabled(PCIE,true) || !disabled(PCIEPHY,false) ||
++	    !disabled(PROFILE,false) || !disabled("/soc@0/video-codec@aa00000",false)) return -ENODEV;
++	stage="pio-transport";
++	if (!of_property_read_bool(ctrl->of_node,"google,flame-abc-pio-only"))
++		return -EOPNOTSUPP;
++	stage="gpio-suppliers";
++	x.t=get_platform(TLMM); x.r=get_platform(READY);
++	if (!x.t || !x.r) goto out;
++	bank=get_device(x.r->parent);
++	/* SPMI core may insert controller device level; identify actual
++	 * platform arbiter via named OF lookup and verify real ancestry. */
++	arb=get_platform(SPMI);
++	if (!bank || !arb || !same(bank,PM)) goto out;
++	{
++		struct device *d=bank;
++		while (d && d!=arb) d=d->parent;
++		if (!d) goto out;
++	}
++	stage="provider-serialization";
++	locks[0]=wrapper; locks[1]=ctrl; locks[2]=arb; locks[3]=bank;
++	locks[4]=x.r; locks[5]=x.t; locks[6]=&c->dev;
++	for (; n<ARRAY_SIZE(locks);n++)
++		if (!device_trylock(locks[n])) {ret=-EBUSY; goto out;}
++	stage="supplier-identity";
++	if (!named(wrapper,"geni_se_qup") || !named(ctrl,"geni_i2c") ||
++	    strcmp(c->adapter->name,"Geni-I2C Flame cold PIO") ||
++	    !named(arb,"spmi_pmic_arb") || !named(bank,"pmic-spmi") ||
++	    !named(x.r,"qcom-spmi-gpio") || !named(x.t,"sm8150-pinctrl") ||
++	    !named(&c->dev,"flame_abc_cold_id") ||
++	    wrapper->driver->owner || arb->driver->owner || bank->driver->owner ||
++	    x.r->driver->owner || x.t->driver->owner ||
++	    of_property_read_u32(x.r->of_node,"reg",&base) || base!=0xc000)
++		goto out;
++	stage="supplier-graph";
++	ret=flame_abc_supplier_graph_check(locks,n);
++	if (ret) goto out;
++	/* Only the GENI external module may be unloadable; hold its reference
++	 * through transaction and, on fault, until reboot. No adapter reference
++	 * retained if rollback becomes uncertain. */
++	stage="supplier-reference";
++	ret=-ENODEV;
++	x.geni_owner=ctrl->driver->owner;
++	if (!try_module_get(x.geni_owner)) goto out;
++	module=true;
++	x.map=dev_get_regmap(bank,NULL);
++	if (!x.map || regmap_get_device(x.map)!=bank) goto out;
++	/* Read actual stock config PRIOR to any GPIO request (ASIS can
++	 * still request pinmux). Do not repair unknown electrical settings. */
++	stage="pon-cold-config";
++	ret=flame_abc_pon_is(x.t,0); if (ret) goto out;
++	stage="perst-low-latch";
++	ret=live_gpio(&x,0xc100,true); if (ret) goto out;
++	stage="ready-stock-config";
++	ret=live_gpio(&x,0xca00,false); if (ret) goto out;
++	stage="ready-cold-line";
++	ret=ready_sample(&x); if (ret) {ret=ret<0?ret:-EBUSY;goto out;}
++	stage="cold-electrical-precheck";
++	if(passive) goto out;
++	stage="exclusive-gpio-claim";
++	x.pon=gpiod_get(&c->dev,"pon",GPIOD_ASIS);
++	/* TLMM mux request can synchronize an output latch from pad state
++	 * even for GPIOD_ASIS. Recheck immediately. Never drive a wrong
++	 * descriptor and never release a proven-owned potentially active PON. */
++	if (!desc_is(x.pon,x.t,29,false)) {
++		if (!IS_ERR_OR_NULL(x.pon)) gpiod_put(x.pon);
++		x.pon=NULL;
++		powered=before(&x)!=0;
++		ret=-EBUSY; goto out;
++	}
++	ret=flame_abc_pon_is(x.t,0);
++	if (ret) {powered=true; goto out;}
++	x.ready=gpiod_get(&c->dev,"ready",GPIOD_ASIS);
++	x.perst=gpiod_get(&c->dev,"perst",GPIOD_ASIS);
++	if (!desc_is(x.ready,x.r,10,false) || !desc_is(x.perst,x.r,1,true)) {
++		if (!IS_ERR_OR_NULL(x.ready) && !desc_is(x.ready,x.r,10,false)) {
++			gpiod_put(x.ready);x.ready=NULL;
++		}
++		if (!IS_ERR_OR_NULL(x.perst) && !desc_is(x.perst,x.r,1,true)) {
++			gpiod_put(x.perst);x.perst=NULL;
++		}
++		powered=before(&x)!=0;
++		ret=-EBUSY; goto out;
++	}
++	stage="cold-after-claim";
++	ret=before(&x); if (ret) {powered=true; goto out;}
++	stage="exclusive-adapter";
++	if (c->adapter->retries ||
++	    !i2c_check_functionality(c->adapter,I2C_FUNC_SMBUS_READ_BYTE_DATA) ||
++	    !i2c_trylock_bus(c->adapter,I2C_LOCK_SEGMENT)) {ret=-EBUSY; goto out;}
++	bus=true;
++	/* Controller is allowed to resume its own clock resources, before
++	 * PON. ACTIVE verified by FIFO-only GENI patch before any transfer. */
++	stage="controller-resume";
++	ret=pm_runtime_resume_and_get(ctrl);
++	if (ret<0) goto out;
++	pm=true;
++	stage="pon-read-rollback";
++	ret=cold_once(&ops,&x,&powered,&val);
++	if (!ret) {stage="cold-restored";ret=val;}
++out:
++	/* Last cold assertion after any GPIO-owning operation, including
++	 * pre-read failure or failed adapter contention. If drift occurs,
++	 * quarantine rather than free a possibly powered resource. */
++	if (!powered && !IS_ERR_OR_NULL(x.pon) && before(&x)) {
++		powered=true;
++		stage="cold-proof-lost";
++		ret=-EIO;
++	}
++	if (pm) pm_runtime_put_autosuspend(ctrl);
++	if (bus) i2c_unlock_bus(c->adapter,I2C_LOCK_SEGMENT);
++	if (!powered) {
++		if(!IS_ERR_OR_NULL(x.perst)) gpiod_put(x.perst);
++		if(!IS_ERR_OR_NULL(x.ready)) gpiod_put(x.ready);
++		if(!IS_ERR_OR_NULL(x.pon)) gpiod_put(x.pon);
++		if(module) module_put(x.geni_owner);
++	}
++	/* On uncertain power-off retain claimed GPIO+module; no client or
++	 * adapter ref held. Exact static provider guard blocks detach and
++	 * suspend, not permanent device mutexes or I2C core refs. */
++	fault=powered;
++	while(n) device_unlock(locks[--n]);
++	put_device(arb);put_device(bank);put_device(x.r);put_device(x.t);
++	return ret;
++}
++static ssize_t identify_store(struct device *dev,struct device_attribute *attr,
++			      const char *buf,size_t count)
++{
++	int ret;
++	if (!uid_eq(current_euid(),GLOBAL_ROOT_UID) || !capable(CAP_SYS_ADMIN)) return -EPERM;
++	if (!sysfs_streq(buf,"identify-cold-once")) return -EINVAL;
++	if (!mutex_trylock(&result_lock)) return -EBUSY;
++	ret=flame_abc_lease_enter(); if (ret) goto out;
++	if(atomic_cmpxchg(&spent,0,1)) ret=-EALREADY;
++	else { result=perform(to_i2c_client(dev),false); ret=result; }
++	flame_abc_lease_exit(fault);
++out:
++	mutex_unlock(&result_lock);
++	return ret<0?ret:count;
++}
++static ssize_t result_show(struct device *dev,struct device_attribute *a,char *buf)
++{
++	ssize_t n;
++	mutex_lock(&result_lock);
++	if(fault) n=sysfs_emit(buf,"quarantined %d stage=%s\n",result,stage);
++	else if(result<0) n=sysfs_emit(buf,"unverified %d stage=%s\n",result,stage);
++	else n=sysfs_emit(buf,"pmic-revision-observed 0x%02x and cold-restored\n",result);
++	mutex_unlock(&result_lock); return n;
++}
++/* Only live GPIO/config reads and controller metadata. No PON or GPIO get.
++ * Separate preflight enables physical eligibility without spending one-shot. */
++static ssize_t preflight_show(struct device *dev,struct device_attribute *a,char *buf)
++{
++	int ret;
++	const char *saved,*obs;
++	if (!uid_eq(current_euid(),GLOBAL_ROOT_UID) || !capable(CAP_SYS_ADMIN)) return -EPERM;
++	if (!mutex_trylock(&result_lock)) return -EBUSY;
++	ret=flame_abc_lease_enter();
++	if (ret) {mutex_unlock(&result_lock);return ret;}
++	if (atomic_read(&spent)) {flame_abc_lease_exit(fault);mutex_unlock(&result_lock);return -EALREADY;}
++	saved=stage;
++	ret=perform(to_i2c_client(dev),true);
++	obs=stage;
++	stage=saved;
++	flame_abc_lease_exit(fault);
++	mutex_unlock(&result_lock);
++	return sysfs_emit(buf,"preflight %d stage=%s\n",ret,obs);
++}
++static DEVICE_ATTR_ADMIN_RO(preflight);
++static DEVICE_ATTR_WO(identify);
++static DEVICE_ATTR_RO(result);
++static struct attribute *cold_attrs[]={&dev_attr_preflight.attr,&dev_attr_identify.attr,&dev_attr_result.attr,NULL};
++ATTRIBUTE_GROUPS(cold);
++static int add_gpio_link(struct device *c,const char *path)
++{
++	struct device *s=get_platform(path);
++	struct device_link *link;
++	if (!s) return -EPROBE_DEFER;
++	if (!device_is_bound(s)) {put_device(s);return -EPROBE_DEFER;}
++	link=device_link_add(c,s,DL_FLAG_AUTOREMOVE_CONSUMER);
++	put_device(s);
++	return link?0:-EPROBE_DEFER;
++}
++static int cold_probe(struct i2c_client *c)
++{
++	int ret;
++	/* DT opt-in only, no GPIO/PMIC/PON activity. No different product,
++	 * no old global identify interface. Exact OF mutation guard is required. */
++	if (IS_ENABLED(CONFIG_OF_OVERLAY) ||
++	    IS_ENABLED(CONFIG_MODULE_FORCE_UNLOAD) ||
++	    !of_machine_is_compatible("google,floral-sm8150") ||
++	    !same(&c->dev,ID) || c->addr!=0x66)
++		return -EOPNOTSUPP;
++	if (strcmp(c->adapter->name,"Geni-I2C Flame cold PIO"))
++		return -EOPNOTSUPP;
++	ret=add_gpio_link(&c->dev,READY);
++	if (ret) return ret;
++	ret=add_gpio_link(&c->dev,TLMM);
++	if (ret) return ret;
++	return add_gpio_link(&c->dev,SPMI);
++}
++static const struct of_device_id of_ids[]={
++	{.compatible="google,flame-s2mpg01-cold-id"},{}
++};
++static struct i2c_driver flame_cold_driver={
++	.probe=cold_probe,
++	.driver={.name="flame_abc_cold_id",.of_match_table=of_ids,.dev_groups=cold_groups}
++};
++builtin_i2c_driver(flame_cold_driver);
+--- /dev/null
++++ b/drivers/i2c/flame-cold-id/cold-seq.h
+@@ -0,0 +1,37 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef FLAME_ABC_COLD_SEQ_H
++#define FLAME_ABC_COLD_SEQ_H
++struct cold_ops {
++	int (*pre)(void *ctx);     /* electrical state unchanged, cold */
++	int (*pon)(void *ctx, bool on); /* one reviewed GPIO line */
++	int (*ready)(void *ctx, bool on); /* wait exact phase (bounded) */
++	int (*id)(void *ctx);      /* byte, or errno */
++	void (*delay)(void *ctx);
++};
++/* Owned is set before first changing op, also on ambiguous/errored output.
++ * Failed/unknown rollback keeps the PON/READY and provider protections.
++ * Never publish a byte unless release was proved, even when reads agree. */
++static inline int cold_once(const struct cold_ops *o, void *ctx, bool *owned, u8 *out)
++{
++	int ret, a=-1, b, down;
++	*owned=false;
++	ret=o->pre(ctx); if (ret) return ret;
++	*owned=true;
++	ret=o->pon(ctx,true); if (ret) goto off;
++	ret=o->ready(ctx,true); if (ret) goto off;
++	a=o->id(ctx);
++	if (a<0 || a>255) {ret=a<0?a:-EIO; goto off;}
++	o->delay(ctx);
++	ret=o->ready(ctx,true); if (ret) goto off;
++	b=o->id(ctx);
++	if (b<0 || b!=a) { ret=b<0?b:-EIO; goto off; }
++	ret=o->ready(ctx,true);
++off:
++	down=o->pon(ctx,false);
++	if (!down) down=o->ready(ctx,false);
++	if (down) return down;
++	*owned=false;
++	if (!ret) *out=a;
++	return ret;
++}
++#endif
+--- /dev/null
++++ b/drivers/i2c/flame-cold-id/lease.c
+@@ -0,0 +1,211 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Exact-device manual-unbind guard, compiled only for cold-ID build. */
++#include <linux/device.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/suspend.h>
++#include <linux/init.h>
++#include <linux/errno.h>
++#include <linux/reboot.h>
++#include <linux/kobject.h>
++#include <linux/kernel.h>
++#include <linux/export.h>
++#include <linux/flame-abc-lease.h>
++
++#define QUP "/soc@0/geniqup@cc0000"
++#define SE QUP "/i2c@c84000"
++#define ID SE "/s2mpg01-id@66"
++#define SPMI "/soc@0/spmi@c440000"
++#define PM SPMI "/pmic@4"
++#define GPIO PM "/gpio@c000"
++#define TLMM "/soc@0/pinctrl@3100000"
++static DEFINE_MUTEX(guard);
++static bool quarantined;
++static bool notifier_ok;
++static bool stopping;
++static bool venus_claimed;
++#define VENUS "/soc@0/video-codec@aa00000"
++
++static bool variant(void)
++{
++	struct device_node *n=of_find_node_by_path(ID);
++	bool ok=n && of_device_is_available(n) &&
++		of_device_is_compatible(n,"google,flame-s2mpg01-cold-id");
++	of_node_put(n);
++	return ok && of_machine_is_compatible("google,floral-sm8150");
++}
++/* Pure OF mutation veto for only fixed Airbrush DT nodes, **throughout**
++ * the explicit experiment boot. Called before any actual mutation; OF
++ * mutex serializes property/node changes, not the active transaction.
++ * Exact ancestors only; separately list subtrees of involved providers.
++ * Ordinary dynamic Venus children of /soc@0 remain mutable. */
++static bool frozen_match(struct device_node *n,const char *path,bool subtree)
++{
++	struct device_node *target=of_find_node_by_path(path);
++	bool hit=false;
++	struct device_node *p=n;
++	if (!target) return false;
++	for (;;) {
++		if (!p) break;
++		if (p==target ||
++		    (p->parent && p->parent==target->parent &&
++		     p->full_name && target->full_name &&
++		     !strcmp(kbasename(p->full_name),kbasename(target->full_name)))) {
++			hit=true;break;
++		}
++		if (!subtree) break;
++		p=p->parent;
++	}
++	of_node_put(target);
++	return hit;
++}
++bool flame_abc_of_frozen(struct device_node *np)
++{
++	static const char *const exact[]={"/","/soc@0",QUP,SPMI,PM,
++		"/soc@0/clock-controller@100000","/soc@0/dma-controller@c00000",
++		"/soc@0/iommu@15000000","/soc@0/rsc@18200000",
++		"/soc@0/rsc@18200000/clock-controller",
++		"/soc@0/interrupt-controller@17a00000","/soc@0/interrupt-controller@b220000",
++		"/clocks","/clocks/sleep-clk","/clocks/xo-board",
++		"/psci","/psci/power-domain-cpu-cluster0"};
++	static const char *const trees[]={SE,GPIO,TLMM,QUP "/spi@c84000",QUP "/spi@c94000",
++		"/soc@0/pcie@1c08000","/soc@0/phy@1c0e000","/airbrush-profile"};
++	int i;
++	if (!variant()) return false;
++	/* Only the reviewed new late gate can claim first. An old gate's
++	 * of_changeset enabling the disabled Venus node is refused before
++	 * mutation, including when Airbrush is active/quarantined. */
++	if (!READ_ONCE(venus_claimed) && frozen_match(np,VENUS,true)) return true;
++	for(i=0;i<ARRAY_SIZE(exact);i++)
++		if(frozen_match(np,exact[i],false)) return true;
++	for(i=0;i<ARRAY_SIZE(trees);i++)
++		if(frozen_match(np,trees[i],true)) return true;
++	return false;
++}
++/* Only manual sysfs unbind for the explicit OF dependency allowlist is serialized. A
++ * sysfs detach can hold its token across device_remove; the active client
++ * therefore uses trylock, never waits on a detach holding this guard. */
++int flame_abc_unbind_enter(struct device *dev)
++{
++	if (!dev || !dev->of_node || !flame_abc_of_frozen(dev->of_node)) return 0;
++	if (!mutex_trylock(&guard)) return -EBUSY;
++	if (quarantined) {
++		mutex_unlock(&guard);
++		return -EBUSY;
++	}
++	return 1;
++}
++void flame_abc_unbind_exit(int token)
++{
++	if (token==1) mutex_unlock(&guard);
++}
++int flame_abc_lease_enter(void)
++{
++	if (!notifier_ok || !variant() || system_state!=SYSTEM_RUNNING ||
++	    IS_ENABLED(CONFIG_OF_OVERLAY) || IS_ENABLED(CONFIG_MODULE_FORCE_UNLOAD))
++		return -EOPNOTSUPP;
++	if (!mutex_trylock(&system_transition_mutex)) return -EBUSY;
++	if (!mutex_trylock(&guard)) {
++		mutex_unlock(&system_transition_mutex);
++		return -EBUSY;
++	}
++	if (quarantined || venus_claimed || stopping || system_state!=SYSTEM_RUNNING) {
++		mutex_unlock(&guard);
++		mutex_unlock(&system_transition_mutex);
++		return -EBUSY;
++	}
++	return 0;
++}
++/* Permanent same-boot admission. Called by the exact matched late Venus
++ * gate immediately before OF enumeration. No PON is possible afterwards.
++ * Do not hold this mutex through Venus hardware probe; the state is final.
++ * If the gate subsequently fails, claim remains spent until real reboot. */
++int flame_abc_venus_claim_once(void)
++{
++	int ret=0;
++	if (!variant()) return 0;
++	if (!notifier_ok || system_state!=SYSTEM_RUNNING) return -EOPNOTSUPP;
++	if (!mutex_trylock(&system_transition_mutex)) return -EBUSY;
++	if (!mutex_trylock(&guard)) {
++		mutex_unlock(&system_transition_mutex);
++		return -EBUSY;
++	}
++	if (quarantined || stopping || system_state!=SYSTEM_RUNNING)
++		ret=-EBUSY;
++	else if (venus_claimed)
++		ret=-EALREADY;
++	else
++		WRITE_ONCE(venus_claimed,true);
++	mutex_unlock(&guard);
++	mutex_unlock(&system_transition_mutex);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(flame_abc_venus_claim_once);
++/* Bounded by existing gate/driver operation. Refuse rather than wait if
++ * a system PM transition already owns its mutex; hold while operation
++ * executes so autosleep cannot enter the transition mid-probe. The guard
++ * also serializes normal internal kernel reboot notifier. */
++int flame_abc_venus_operation_begin(void)
++{
++	if (!variant()) return 0;
++	if (!notifier_ok || system_state!=SYSTEM_RUNNING)
++		return -EOPNOTSUPP;
++	if (!mutex_trylock(&system_transition_mutex)) return -EBUSY;
++	if (!mutex_trylock(&guard)) {
++		mutex_unlock(&system_transition_mutex);
++		return -EBUSY;
++	}
++	if (!venus_claimed || stopping || quarantined || system_state!=SYSTEM_RUNNING) {
++		mutex_unlock(&guard);
++		mutex_unlock(&system_transition_mutex);
++		return -EBUSY;
++	}
++	return 1;
++}
++EXPORT_SYMBOL_GPL(flame_abc_venus_operation_begin);
++void flame_abc_venus_operation_end(int token)
++{
++	if (token==1) {
++		mutex_unlock(&guard);
++		mutex_unlock(&system_transition_mutex);
++	}
++}
++EXPORT_SYMBOL_GPL(flame_abc_venus_operation_end);
++void flame_abc_lease_exit(bool quarantine)
++{
++	if (quarantine) WRITE_ONCE(quarantined,true);
++	mutex_unlock(&guard);
++	mutex_unlock(&system_transition_mutex);
++}
++static int flame_pm(struct notifier_block *nb,unsigned long action,void *p)
++{
++	if (READ_ONCE(quarantined) &&
++	    (action==PM_SUSPEND_PREPARE || action==PM_HIBERNATION_PREPARE ||
++	     action==PM_RESTORE_PREPARE))
++		return NOTIFY_BAD;
++	return NOTIFY_DONE;
++}
++static struct notifier_block pm_nb={.notifier_call=flame_pm};
++static int stop(struct notifier_block *nb,unsigned long action,void *p)
++{
++	/* Internal kernel_restart() need not hold system_transition_mutex;
++	 * orderly device_shutdown must wait for our finite active owner,
++	 * and no new operation may start afterwards. Panic/emergency reset
++	 * bypass notifiers and remain unqualified. */
++	mutex_lock(&guard);
++	stopping=true;
++	mutex_unlock(&guard);
++	return NOTIFY_DONE;
++}
++static struct notifier_block reboot_nb={.notifier_call=stop,.priority=INT_MAX};
++static int __init guard_init(void)
++{
++	if (!variant() || register_pm_notifier(&pm_nb)) return 0;
++	if (register_reboot_notifier(&reboot_nb)) {
++		unregister_pm_notifier(&pm_nb);
++		return 0;
++	}
++	notifier_ok=true;
++	return 0;
++}
++subsys_initcall(guard_init);
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -15,6 +15,7 @@
+ #include <linux/devcoredump.h>
+ #include <linux/list.h>
+ #include <linux/module.h>
++#include <linux/flame-abc-lease.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+@@ -405,10 +406,10 @@
+ 
+ /* Experimental decoder only. Explicit opt-in, never automatic at boot. */
+ static bool flame_sm8150_decode;
+-module_param(flame_sm8150_decode, bool, 0400);
++module_param(flame_sm8150_decode, bool, 0444);
+ MODULE_PARM_DESC(flame_sm8150_decode, "Opt-in Flame SM8150 nonsecure decode only");
+ static unsigned int flame_sm8150_qtbl;
+-module_param(flame_sm8150_qtbl, uint, 0400);
++module_param(flame_sm8150_qtbl, uint, 0444);
+ MODULE_PARM_DESC(flame_sm8150_qtbl,
+ 	"Explicit 192=Raphael, 456=Coral header without CVP; no default");
+ 
+@@ -1534,8 +1535,17 @@
+ };
+ MODULE_DEVICE_TABLE(of, venus_dt_match);
+ 
++static int venus_probe_awake(struct platform_device *pdev)
++{
++	int token=flame_abc_venus_operation_begin(),ret;
++	if(token<0) return token;
++	ret=venus_probe(pdev);
++	flame_abc_venus_operation_end(token);
++	return ret;
++}
++
+ static struct platform_driver qcom_venus_driver = {
+-	.probe = venus_probe,
++	.probe = venus_probe_awake,
+ 	.remove = venus_remove,
+ 	.driver = {
+ 		.name = "qcom-venus",
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -6,6 +6,7 @@
+ #include <linux/clk.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
++#include <linux/flame-abc-lease.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+@@ -2387,7 +2388,7 @@
+  * identity and supplementary camera group, matching stock HAL launch.
+  */
+ static bool flame_android_c2;
+-module_param(flame_android_c2, bool, 0400);
++module_param(flame_android_c2, bool, 0444);
+ MODULE_PARM_DESC(flame_android_c2, "Opt-in tested Flame mediacodec MMAP decoder access");
+ 
+ static bool flame_c2_open_allowed(void)
+@@ -2648,8 +2649,17 @@
+ };
+ MODULE_DEVICE_TABLE(of, vdec_dt_match);
+ 
++static int vdec_probe_awake(struct platform_device *pdev)
++{
++	int token=flame_abc_venus_operation_begin(),ret;
++	if(token<0) return token;
++	ret=vdec_probe(pdev);
++	flame_abc_venus_operation_end(token);
++	return ret;
++}
++
+ static struct platform_driver qcom_venus_dec_driver = {
+-	.probe = vdec_probe,
++	.probe = vdec_probe_awake,
+ 	.remove = vdec_remove,
+ 	.driver = {
+ 		.name = "qcom-venus-decoder",
+--- a/drivers/of/base.c
++++ b/drivers/of/base.c
+@@ -17,6 +17,7 @@
+ #define pr_fmt(fmt)	"OF: " fmt
+ 
+ #include <linux/cleanup.h>
++#include <linux/flame-abc-lease.h>
+ #include <linux/console.h>
+ #include <linux/ctype.h>
+ #include <linux/cpu.h>
+@@ -1753,7 +1754,8 @@
+ 	int rc;
+ 
+ 	mutex_lock(&of_mutex);
+-	rc = __of_add_property(np, prop);
++	if (flame_abc_of_frozen(np)) rc=-EBUSY;
++	else rc = __of_add_property(np, prop);
+ 	mutex_unlock(&of_mutex);
+ 
+ 	if (!rc)
+@@ -1803,7 +1805,8 @@
+ 		return -ENODEV;
+ 
+ 	mutex_lock(&of_mutex);
+-	rc = __of_remove_property(np, prop);
++	if (flame_abc_of_frozen(np)) rc=-EBUSY;
++	else rc = __of_remove_property(np, prop);
+ 	mutex_unlock(&of_mutex);
+ 
+ 	if (!rc)
+@@ -1866,7 +1869,8 @@
+ 		return -EINVAL;
+ 
+ 	mutex_lock(&of_mutex);
+-	rc = __of_update_property(np, newprop, &oldprop);
++	if (flame_abc_of_frozen(np)) rc=-EBUSY;
++	else rc = __of_update_property(np, newprop, &oldprop);
+ 	mutex_unlock(&of_mutex);
+ 
+ 	if (!rc)
+--- a/drivers/of/dynamic.c
++++ b/drivers/of/dynamic.c
+@@ -10,6 +10,7 @@
+ #define pr_fmt(fmt)	"OF: " fmt
+ 
+ #include <linux/cleanup.h>
++#include <linux/flame-abc-lease.h>
+ #include <linux/device.h>
+ #include <linux/of.h>
+ #include <linux/spinlock.h>
+@@ -244,6 +245,10 @@
+ 	rd.dn = np;
+ 
+ 	mutex_lock(&of_mutex);
++	if (flame_abc_of_frozen(np)) {
++		mutex_unlock(&of_mutex);
++		return -EBUSY;
++	}
+ 	__of_attach_node(np);
+ 	mutex_unlock(&of_mutex);
+ 
+@@ -298,6 +303,10 @@
+ 	rd.dn = np;
+ 
+ 	mutex_lock(&of_mutex);
++	if (flame_abc_of_frozen(np)) {
++		mutex_unlock(&of_mutex);
++		return -EBUSY;
++	}
+ 	__of_detach_node(np);
+ 	mutex_unlock(&of_mutex);
+ 
+@@ -701,6 +710,9 @@
+ 	struct of_changeset_entry *ce;
+ 	int ret, ret_tmp;
+ 
++	/* Preflight all entries before any side effect, including rollback. */
++	list_for_each_entry(ce, &ocs->entries, node)
++		if (flame_abc_of_frozen(ce->np)) return -EBUSY;
+ 	pr_debug("changeset: applying...\n");
+ 	list_for_each_entry(ce, &ocs->entries, node) {
+ 		ret = __of_changeset_entry_apply(ce);
+@@ -805,6 +817,9 @@
+ 	struct of_changeset_entry *ce;
+ 	int ret, ret_tmp;
+ 
++	/* Preflight all entries before any side effect, including rollback. */
++	list_for_each_entry(ce, &ocs->entries, node)
++		if (flame_abc_of_frozen(ce->np)) return -EBUSY;
+ 	pr_debug("changeset: reverting...\n");
+ 	list_for_each_entry_reverse(ce, &ocs->entries, node) {
+ 		ret = __of_changeset_entry_revert(ce);
+--- a/drivers/pinctrl/qcom/pinctrl-msm.c
++++ b/drivers/pinctrl/qcom/pinctrl-msm.c
+@@ -34,6 +34,7 @@
+ #include "../pinmux.h"
+ 
+ #include "pinctrl-msm.h"
++#include <linux/flame-abc-lease.h>
+ 
+ #define MAX_NR_GPIO 300
+ #define MAX_NR_TILES 4
+@@ -1605,3 +1606,34 @@
+ 
+ MODULE_DESCRIPTION("Qualcomm Technologies, Inc. TLMM driver");
+ MODULE_LICENSE("GPL v2");
++
++/* Exact stock GPIO29 state, native provider register and lock access only.
++ * Caller holds provider's device lock and validated manual lifetime lease. */
++#ifdef CONFIG_FLAME_ABC_COLD_ID
++int flame_abc_pon_is(struct device *provider, unsigned int active)
++{
++	struct msm_pinctrl *pctrl;
++	const struct msm_pingroup *g;
++	unsigned long irqflags;
++	u32 ctl, io, mux;
++	if (!provider || !provider->driver || active>1 ||
++	    !of_device_is_compatible(provider->of_node,"qcom,sm8150-pinctrl"))
++		return -ENODEV;
++	pctrl=dev_get_drvdata(provider);
++	if (!pctrl || pctrl->dev!=provider || pctrl->soc->ngroups<=29 ||
++	    !gpiochip_line_is_valid(&pctrl->chip,29)) return -ENODEV;
++	g=&pctrl->soc->groups[29];
++	if (!g->nfuncs || !g->grp.name || strcmp(g->grp.name,"gpio29")) return -ENODEV;
++	raw_spin_lock_irqsave(&pctrl->lock,irqflags);
++	ctl=msm_readl_ctl(pctrl,g);
++	io=msm_readl_io(pctrl,g);
++	raw_spin_unlock_irqrestore(&pctrl->lock,irqflags);
++	mux=(ctl>>g->mux_bit)&(BIT(order_base_2(g->nfuncs))-1);
++	if (mux!=pctrl->soc->gpio_func ||
++	    !(ctl&BIT(g->oe_bit)) || ((ctl>>g->pull_bit)&3)!=MSM_NO_PULL ||
++	    ((ctl>>g->drv_bit)&7)!=0 ||
++	    !!(io&BIT(g->out_bit))!=active || !!(io&BIT(g->in_bit))!=active)
++		return -EPROTO;
++	return 0;
++}
++#endif
+--- /dev/null
++++ b/include/linux/flame-abc-lease.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef FLAME_ABC_LEASE_H
++#define FLAME_ABC_LEASE_H
++#include <linux/device.h>
++#include <linux/kconfig.h>
++struct device_node;
++#if IS_ENABLED(CONFIG_FLAME_ABC_COLD_ID)
++int flame_abc_unbind_enter(struct device *dev);
++bool flame_abc_of_frozen(struct device_node *np);
++void flame_abc_unbind_exit(int token);
++int flame_abc_lease_enter(void);
++int flame_abc_venus_claim_once(void);
++int flame_abc_venus_operation_begin(void);
++void flame_abc_venus_operation_end(int token);
++int flame_abc_supplier_graph_check(struct device **devices,unsigned int n);
++void flame_abc_lease_exit(bool quarantine);
++int flame_abc_pon_is(struct device *provider, unsigned int active);
++#else
++static inline int flame_abc_venus_claim_once(void) { return 0; }
++static inline int flame_abc_venus_operation_begin(void) { return 0; }
++static inline void flame_abc_venus_operation_end(int token) { }
++static inline bool flame_abc_of_frozen(struct device_node *np) { return false; }
++static inline int flame_abc_unbind_enter(struct device *dev) { return 0; }
++static inline void flame_abc_unbind_exit(int token) { }
++#endif
++#endif

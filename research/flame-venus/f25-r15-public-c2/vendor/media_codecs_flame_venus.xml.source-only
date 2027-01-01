@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Explicit low-priority qualification decoder only. Not a production claim. -->
+<MediaCodecs>
+    <Decoders>
+        <MediaCodec name="c2.flame.venus.avc.decoder" type="video/avc" rank="65536">
+            <Limit name="size" min="320x192" max="320x192" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="block-count" range="240-240" />
+            <Limit name="blocks-per-second" range="1920-1920" />
+            <Limit name="frame-rate" range="8-8" />
+            <Limit name="concurrent-instances" max="1" />
+            <!-- 16,389 B/3 s = 43,704 bit/s for observed fixture; diagnostic scheduling ceiling, not a throughput claim. -->
+            <Limit name="bitrate" range="1-43704" />
+        </MediaCodec>
+    </Decoders>
+</MediaCodecs>

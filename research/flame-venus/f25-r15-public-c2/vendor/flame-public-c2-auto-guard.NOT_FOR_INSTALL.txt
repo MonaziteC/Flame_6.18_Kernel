@@ -1,0 +1,56 @@
+# Historical proposed automatic guard. NOT FOR INSTALL, pending lawful policy and actual live SSC/epoch qualification.
+# Explicit qualification candidate only. Keep stock QTI and framework intact.
+# Do not install this rc/VINTF/XML into the default baseline before cold service link/AV review.
+on post-fs
+    setprop vendor.flame.venus.public.enable 0
+    setprop vendor.flame.venus.public.decision pending
+    setprop vendor.flame.venus.public.stage idle
+    setprop vendor.flame.venus.public.consumer_closed 0
+
+on property:sys.boot_completed=1 && property:vendor.flame.venus.public.enable=1 && property:vendor.flame.venus.public.decision=pending && property:vendor.flame.venus.public.consumer_closed=0
+    start vendor.flame_vguard
+service vendor.flame_vguard /vendor/bin/flame_venus_boot_guard
+    class late_start
+    user system
+    group system
+    disabled
+    oneshot
+    timeout_period 30
+
+on property:vendor.flame.venus.public.stage=gate && property:vendor.flame.venus.public.enable=1 && property:vendor.flame.venus.public.decision=pending && property:vendor.flame.venus.public.consumer_closed=0
+    start vendor.flame_vgate
+service vendor.flame_vgate /vendor/bin/modprobe -d /vendor/lib/modules/flame-public flame_venus_gate enumerate=1
+    class late_start
+    user root
+    group root
+    seclabel u:r:vendor_modprobe:s0
+    disabled
+    oneshot
+
+on property:vendor.flame.venus.public.stage=core && property:vendor.flame.venus.public.enable=1 && property:vendor.flame.venus.public.decision=pending && property:vendor.flame.venus.public.consumer_closed=0
+    start vendor.flame_vcore
+service vendor.flame_vcore /vendor/bin/modprobe -d /vendor/lib/modules/flame-public venus-core flame_sm8150_decode=1 flame_sm8150_qtbl=456
+    class late_start
+    user root
+    group root
+    seclabel u:r:vendor_modprobe:s0
+    disabled
+    oneshot
+
+on property:vendor.flame.venus.public.stage=decoder && property:vendor.flame.venus.public.enable=1 && property:vendor.flame.venus.public.decision=pending && property:vendor.flame.venus.public.consumer_closed=0
+    start vendor.flame_vdec
+service vendor.flame_vdec /vendor/bin/modprobe -d /vendor/lib/modules/flame-public venus-dec flame_android_c2=1
+    class late_start
+    user root
+    group root
+    seclabel u:r:vendor_modprobe:s0
+    disabled
+    oneshot
+
+# A declared instance MUST register; normal class hal only in separately approved candidate.
+# Its metadata is immutable and low priority; create fails until late real readiness.
+service vendor.flame_venus_c2 /vendor/bin/hw/android.hardware.media.c2-default-service
+    class hal
+    user mediacodec
+    group mediadrm camera drmrpc system
+    interface android.hardware.media.c2@1.0::IComponentStore flame_venus

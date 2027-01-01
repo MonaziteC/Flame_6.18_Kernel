@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# Additional ordinary C2/HIDL, Bionic and libchrome runtime aliases.
+# No network sockets except AF_UNIX for liblog and local Looper transport.
+# No property writer, module operation, broad ioctl addition, or privilege change.
+uname: 1
+clock_nanosleep: arg0 == 0 || arg0 == 1 || arg0 == 7
+# Bionic maps poll/select, epoll_wait, eventfd and fcntl onto these arm64 syscalls.
+pselect6: 1
+epoll_create1: 1
+epoll_ctl: 1
+epoll_pwait: 1
+eventfd2: 1
+fcntl: 1
+# Local AF_UNIX only. Socket descriptor/peer still constrained by SELinux.
+socket: arg0 == 1
+socketpair: arg0 == 1
+connect: 1
+sendto: 1
+sendmsg: 1
+recvfrom: 1
+# pthread_setschedparam, thread teardown.
+sched_setscheduler: 1
+sched_getscheduler: 1
+sched_getparam: 1
+set_robust_list: 1
+# libchrome's direct syscall bridges may request close-on-exec dup.
+dup3: 1

@@ -1,0 +1,94 @@
+--- a/src/libcamera/software_isp/flame_bgr_nv12.cpp
++++ b/src/libcamera/software_isp/flame_bgr_nv12.cpp
+@@ -2,6 +2,9 @@
+ #include "flame_bgr_nv12.h"
+ #include <algorithm>
+ #include <limits>
++#if defined(__aarch64__) && defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ 
+ namespace flame_camera {
+ namespace {
+@@ -37,6 +40,65 @@
+ {
+     return clip((c.yR*p[2] + c.yG*p[1] + c.yB*p[0] + 128 + c.yOffset*256) / 256);
+ }
++#if defined(__aarch64__) && defined(__ARM_NEON)
++namespace neon {
++inline uint8x8_t y8(uint8x8_t b, uint8x8_t g, uint8x8_t r, const Coeff &c)
++{
++    // Largest biased luma numerator is 255*256+128 < 65536.
++    uint16x8_t n = vmull_u8(r, vdup_n_u8(c.yR));
++    n = vmlal_u8(n, g, vdup_n_u8(c.yG));
++    n = vmlal_u8(n, b, vdup_n_u8(c.yB));
++    n = vaddq_u16(n, vdupq_n_u16(128 + c.yOffset * 256));
++    return vshrn_n_u16(n, 8);
++}
++inline uint8x16_t y16(const uint8x16x3_t &rgb, const Coeff &c)
++{
++    return vcombine_u8(y8(vget_low_u8(rgb.val[0]), vget_low_u8(rgb.val[1]),
++                       vget_low_u8(rgb.val[2]), c),
++                       y8(vget_high_u8(rgb.val[0]), vget_high_u8(rgb.val[1]),
++                       vget_high_u8(rgb.val[2]), c));
++}
++inline int16x8_t sum2x2(uint8x16_t a, uint8x16_t b)
++{
++    return vreinterpretq_s16_u16(vaddq_u16(vpaddlq_u8(a), vpaddlq_u8(b)));
++}
++inline uint16x4_t uv4(int16x4_t r, int16x4_t g, int16x4_t b,
++                      int rCoeff, int gCoeff, int bCoeff)
++{
++    // Pair sums are <= 1020. Biased numerator is nonnegative,
++    // bounded by 262144+512. Signed 32-bit math is necessary.
++    int32x4_t n = vmull_n_s16(r, rCoeff);
++    n = vmlal_n_s16(n, g, gCoeff);
++    n = vmlal_n_s16(n, b, bCoeff);
++    n = vaddq_s32(n, vdupq_n_s32(128 * 1024 + 512));
++    return vqshrun_n_s32(n, 10);
++}
++inline uint8x8_t uv8(int16x8_t r, int16x8_t g, int16x8_t b,
++                     int rCoeff, int gCoeff, int bCoeff)
++{
++    return vqmovn_u16(vcombine_u16(uv4(vget_low_s16(r), vget_low_s16(g),
++                                    vget_low_s16(b), rCoeff, gCoeff, bCoeff),
++                                    uv4(vget_high_s16(r), vget_high_s16(g),
++                                    vget_high_s16(b), rCoeff, gCoeff, bCoeff)));
++}
++inline void convert16(const uint8_t *a, const uint8_t *b, uint8_t *y0,
++                       uint8_t *y1, uint8_t *uv, const Coeff &c)
++{
++    // vld3q_u8 reads exactly 48 B (16 BGR pixels), no speculative
++    // access across a row. vld/vst permit unaligned valid byte spans.
++    const uint8x16x3_t row0 = vld3q_u8(a);
++    const uint8x16x3_t row1 = vld3q_u8(b);
++    vst1q_u8(y0, y16(row0, c));
++    vst1q_u8(y1, y16(row1, c));
++    const int16x8_t B = sum2x2(row0.val[0], row1.val[0]);
++    const int16x8_t G = sum2x2(row0.val[1], row1.val[1]);
++    const int16x8_t R = sum2x2(row0.val[2], row1.val[2]);
++    const uint8x8x2_t out = {{uv8(R, G, B, c.uR, c.uG, c.uB),
++                              uv8(R, G, B, c.vR, c.vG, c.vB)}};
++    vst2_u8(uv, out);
++}
++} // namespace neon
++#endif
+ }
+ 
+ bool bgr24ToNv12(const uint8_t *src, size_t srcBytes, size_t srcStride,
+@@ -62,7 +124,14 @@
+         uint8_t *y0 = y + row * yStride;
+         uint8_t *y1 = y0 + yStride;
+         uint8_t *outUV = uv + (row / 2) * uvStride;
+-        for (size_t col = 0; col < width; col += 2) {
++        size_t col = 0;
++#if defined(__aarch64__) && defined(__ARM_NEON)
++        for (; width - col >= 16; col += 16)
++            neon::convert16(s0 + col * 3, s1 + col * 3, y0 + col,
++                            y1 + col, outUV + col, c);
++#endif
++        // Preserve exact scalar behavior for all tails and non-ARM hosts.
++        for (; col < width; col += 2) {
+             const auto *a = s0 + col * 3;
+             const auto *b = a + 3;
+             const auto *d = s1 + col * 3;
