@@ -1,0 +1,1 @@
+Reference DTB is not committed. Copy the exact R13 direct.candidate.dtb (SHA-256 1a199c2b36a3fea4af358d6ab7a462d26e3fd1b2e87a8141ff32f607899cff66) locally as r13-reference.dtb; never substitute a phone's private raw FDT. The script only performs read-only evidence collection; physical PMIC response is not established.
