@@ -1,0 +1,206 @@
+--- a/research/flame-airbrush/f25-recovery/identify.inc
++++ b/research/flame-airbrush/f25-recovery/identify.inc
+@@ -8,8 +8,18 @@
+ static int ab_last_id = -ENODATA;
+ static bool ab_attempted;
+ 
++/* A failed rollback can leave the PMIC energized. Keep exclusive GPIO and
++ * dummy I2C claims in that case; no retry, unbind, module reload or implicit
++ * second power-down. They are deliberately never dereferenced after a failed
++ * attempt and remain quarantined until reboot. */
++struct ab_id_quarantine {
++	struct i2c_client *client;
++	struct gpio_desc *pon, *ready;
++};
++static struct ab_id_quarantine ab_id_quarantined;
++
+ static int ab_measure_id(struct i2c_client *c, struct gpio_desc *pon,
+-			 struct gpio_desc *ready)
++			 struct gpio_desc *ready, bool *retain)
+ {
+ 	bool owned = false;
+ 	int ret, first, second, off;
+@@ -29,6 +39,7 @@
+ 		ret = -EIO;
+ down:
+ 	off = abc_pon_stop(pon, ready, &owned);
++	*retain = owned;
+ 	return off ? off : ret;
+ }
+ 
+@@ -38,8 +49,12 @@
+ 	struct i2c_adapter *adap;
+ 	struct i2c_client *c;
+ 	struct gpio_desc *ready, *pon;
++	bool retain = false;
+ 	int ret;
+ 
++	if (ab_id_quarantined.client)
++		return -EALREADY;
++
+ 	bus = of_find_node_by_path("/soc@0/geniqup@cc0000/i2c@c84000");
+ 	if (!bus)
+ 		return -ENODEV;
+@@ -62,7 +77,18 @@
+ 	if (IS_ERR(pon))
+ 		ret = PTR_ERR(pon);
+ 	else {
+-		ret = ab_measure_id(c, pon, ready);
++		ret = ab_measure_id(c, pon, ready, &retain);
++		if (retain) {
++			ab_id_quarantined.client = c;
++			ab_id_quarantined.pon = pon;
++			ab_id_quarantined.ready = ready;
++			/* This path is intended for a built-in driver. Do not allow
++			 * an experimental module to be unloaded and reloaded after
++			 * an uncertain outcome, either. */
++			__module_get(THIS_MODULE);
++			pr_err("Flame ABC PMIC rollback uncertain; GPIO and I2C claims quarantined until reboot\n");
++			return ret < 0 ? ret : -EIO;
++		}
+ 		gpiod_put(pon);
+ 	}
+ 	gpiod_put(ready);
+--- a/research/flame-airbrush/f25-recovery/identity-test.sh
++++ b/research/flame-airbrush/f25-recovery/identity-test.sh
+@@ -11,8 +11,43 @@
+ #include <errno.h>
+ struct gpio_desc { int level; };
+ struct i2c_client { int reads; };
+-static int mode, up, down;
++static int mode, up, down, p_put, r_put, dummy_put, adapter_put, node_put, pinned;
++struct device_node { int unused; };
++struct i2c_adapter { int unused; };
++static struct device_node busnode, pcie;
++static struct i2c_adapter adapter;
++static struct i2c_client dummy;
++#define ERR_PTR(e) ((void *)(long)(e))
++#define IS_ERR(p) ((unsigned long)(p) > (unsigned long)-4096)
++#define PTR_ERR(p) ((int)(long)(p))
++#define GPIOD_IN 1
++#define GPIOD_ASIS 0
++#define THIS_MODULE ((void *)0)
++#define __module_get(m) ((void)m, ++pinned)
++#define pr_err(...) ((void)0)
++#define of_fwnode_handle(p) (p)
++static struct device_node *of_find_node_by_path(const char *path) {
++    (void)path; return mode==17 ? 0 : &busnode;
++}
++static struct i2c_adapter *of_get_i2c_adapter_by_node(struct device_node *p) {
++    assert(p==&busnode); return mode==18 ? 0 : &adapter;
++}
++static void of_node_put(struct device_node *p) { assert(p==&busnode); ++node_put; }
++static struct i2c_client *i2c_new_dummy_device(struct i2c_adapter *a,int addr) {
++    assert(a==&adapter && addr==0x66); return mode==19 ? ERR_PTR(-EBUSY) : &dummy;
++}
++static void i2c_put_adapter(struct i2c_adapter *a){ assert(a==&adapter); ++adapter_put; }
++static void i2c_unregister_device(struct i2c_client *c){ assert(c==&dummy); ++dummy_put; }
+ static struct gpio_desc pon, ready;
++static struct gpio_desc *fwnode_gpiod_get_index(struct device_node *p, const char *name,
++                            int i, int flags, const char *label) {
++    assert(p==&pcie && i==0); (void)name; (void)label;
++    if(flags==GPIOD_IN) return mode==20 ? ERR_PTR(-EBUSY) : &ready;
++    assert(flags==GPIOD_ASIS); return mode==21 ? ERR_PTR(-EBUSY) : &pon;
++}
++static void gpiod_put(struct gpio_desc *p) {
++    if(p==&pon) ++p_put; else { assert(p==&ready); ++r_put; }
++}
+ static int gpiod_get_value_cansleep(struct gpio_desc *p) {
+     if (p==&ready && mode==2 && up && !down) return -EIO;
+     if (p==&pon && mode==15 && !up) return -EIO;
+@@ -46,7 +81,8 @@
+ #define read_poll_timeout(fn,v,cond,min,max,prior,p) ((v)=fn(p),(cond)?0:-ETIMEDOUT)
+ #include "pon-guard.h"
+ C
+-sed -n '/^static int ab_measure_id(/,/^}/p' identify.inc >>"$tmp/test.c"
++sed -n '/^struct ab_id_quarantine {/,/^};/p; /^static struct ab_id_quarantine ab_id_quarantined;/p' identify.inc >>"$tmp/test.c"
++sed -n '/^static int ab_measure_id(/,/^}/p; /^static int ab_identity(/,/^}/p' identify.inc >>"$tmp/test.c"
+ cat >>"$tmp/test.c" <<'C'
+ int main(void) {
+     for(mode=0;mode<=16;mode++){
+@@ -54,7 +90,10 @@
+         up=down=0;
+         pon.level=mode==11;
+         ready.level=mode==1;
+-        int v=ab_measure_id(&c,&pon,&ready);
++        bool retain=false;
++        int v=ab_measure_id(&c,&pon,&ready,&retain);
++        bool uncertain = mode==8 || mode==9 || mode==13 || mode==14 || mode==16;
++        assert(retain==uncertain);
+         if(!mode) assert(v==42 && c.reads==2);
+         else assert(v<0);
+         assert(up==down && up<=1);
+@@ -75,7 +114,33 @@
+         bool failed = mode==8 || mode==9 || mode==13 || mode==14 || mode==16;
+         assert((stop<0)==failed && owned==failed && down==adopted);
+     }
+-    puts("PASS 17 identity + 17 shared PON owner/rollback paths");
++    /* Exercise the real ab_identity ownership and its provider boundary:
++       all post-failure claims retained only for uncertain rollback; all
++       pre-power failures clean up precisely; no retry even if called again. */
++    for(mode=0;mode<=21;mode++){
++        up=down=0; pon.level=mode==11; ready.level=mode==1;
++        dummy.reads=p_put=r_put=dummy_put=adapter_put=node_put=pinned=0;
++        ab_id_quarantined=(struct ab_id_quarantine){0};
++        int v=ab_identity(&pcie);
++        bool uncertain = mode==8 || mode==9 || mode==13 || mode==14 || mode==16;
++        if(!mode) assert(v==42);
++        else assert(v<0);
++        if(uncertain){
++            assert(!p_put && !r_put && !dummy_put && pinned==1 && adapter_put==1 && node_put==1);
++            assert(ab_id_quarantined.client==&dummy && ab_id_quarantined.pon==&pon &&
++                   ab_id_quarantined.ready==&ready);
++            int x=up,y=down,r=dummy.reads;
++            assert(ab_identity(&pcie)==-EALREADY && up==x && down==y && dummy.reads==r);
++        } else {
++            assert(!pinned && !ab_id_quarantined.client && up==down);
++            assert(node_put==(mode!=17));
++            assert(adapter_put==(mode!=17 && mode!=18));
++            assert(dummy_put==(mode<17 || mode==20 || mode==21));
++            assert(r_put==(mode<17 || mode==21));
++            assert(p_put==(mode<17));
++        }
++    }
++    puts("PASS 17 identity + 17 shared PON owner/rollback + 22 actual claim cleanup/quarantine paths");
+ }
+ C
+ cc -I. -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie "$tmp/test.c" -o "$tmp/test"
+--- a/research/flame-airbrush/f25-recovery/README.md
++++ b/research/flame-airbrush/f25-recovery/README.md
+@@ -138,10 +138,33 @@
+ the board and DT flag must match, and the I2C address and GPIOs must be
+ available. Both READY and PON must initially read low. The operation asserts
+ PON, waits for READY, reads register zero twice, then attempts PON low and
+-verifies READY low. It can fail to turn off on a hardware fault. No automatic
+-PMIC ID acceptance, output rail enable, PCI enumeration, or DMA is triggered.
++verifies both PON and READY low. It can fail to turn off on a hardware fault.
++If PON ownership cannot be discharged by confirmed rollback, the caller keeps
++exclusive PON and READY GPIO references and the dummy I2C client claim until
++reboot. It records an unverified failure; no automatic retry or second
++power-down is attempted. An experimental module build also remains pinned
++against unload/reload in that case. All safe pre-power or confirmed-rollback
++outcomes release precisely the resources acquired. No automatic PMIC ID
++acceptance, output rail enable, PCI enumeration, or DMA is triggered.
+ Check-Flame reads only the cached result. No SELinux grants are included.
+-Run identity-test.sh for the identity and PON lifecycle fault-injection tests.
++Run identity-test.sh for 17 identity paths, 17 shared PON ownership/rollback
++paths and 22 real caller claim cleanup/quarantine paths.
++
++This attribute is on the registered built-in PCI driver and does not depend
++on a matched endpoint: the PCI bus is initialized before its subsys_initcall,
++and the ACK pci_register_driver path creates driver groups even without
++a device claim. The OF named GPIO lookup can read a disabled consumer node.
++Do not enable PCIe or PHY just to access the attribute. However the disabled
++host does **not** bind and apply its pinctrl default state. Existing read-only
++debugfs may show TLMM29 mux/drive/bias and level or latch, and PMIC GPIO11
++mode/VIN/bias/level; PMIC direction/VIN/bias fields in that report come from
++the driver's cached pad configuration, not independent live hardware
++verification. They are diagnostics only. Status-only release is safe; do
++not qualify a physical identity operation without verified matching electrical
++state (or a separately reviewed, explicit identity-only pinctrl gate), actual
++final linked kernel and whole-board DT lock, owner approval and review.
++Do not mount debugfs, alter pins or start an identity attempt from status-only
++collection. No automatic GPIO hog, cold host, refclock or output rails.
+ 
+ ### Reconciliation against Floral board wiring
+ 
