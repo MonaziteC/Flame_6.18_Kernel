@@ -1,0 +1,17 @@
+{
+  "agc_patch_sha256": "1291e3190769a070637544af0cd845b2d178ff0ce9cda2cbce528f7ffe206b2e",
+  "baseline_sha256": "78a3875103361d03bf6ae0d3d89846a609d350c7d658703f17b2148ce14392b0",
+  "candidate_bytes": 1398352,
+  "candidate_sha256": "745898efb71a28d61a1c55fc154e527bee2d02253f411d5c99c58bbe23e6be44",
+  "format": "Flame reconstructed original AGC source / canonical file metadata",
+  "phone_qualification": false,
+  "public_der_sha256": "2d8fa66c3c4bd95be0d2b34e729b11e8ae16f41de2fe67bd368e23e0e1be0ff6",
+  "raw_capability_change": false,
+  "signed_ipa_sha256": "5fa51c1a734ce33f13204b299e4a19893c6187f3b62c4cac0c6538b6b4b2ab5e",
+  "target_object_sha256": {
+    "delayed_controls.cpp.o": "69d7ab851f9db999036f79675681af0af2f08faa8699de10e4403700fbdd2dd1",
+    "pipeline_simple_simple.cpp.o": "317cb1e27f6a1206fad6087b5750b2a3eadb6e995a7ca52004e1a85931fa583c",
+    "v4l2_device.cpp.o": "327b15a8b84b77c2a3d474e6fa0886c8c93a9356d415b7324c8aaa72ca3d4fa4"
+  },
+  "yaml_archive_sha256": "e56c444ccdf33ef8e9d0c9da39b71b247287fe8262b4aac979faa9a073c0cfd7"
+}
