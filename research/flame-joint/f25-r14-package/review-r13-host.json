@@ -1,0 +1,14 @@
+{
+  "base_archive_sha256": "6c70abbbe4d74e232bd6ade78bee3689eab372107c88374339ef08c3614106ba",
+  "files": {
+    "Check-Airbrush-Evidence.py": "595556b6809502d9740287490469087a3adeb0280b670f7e25c38fcd8cbb70a2",
+    "R14Awake/LocalCodec2.ps1": "ba1785219011b7aaa35cf30136bc9e7d3d385bec5a109d85550cab7fbead7f9c",
+    "R14Awake/Probe-Venus.ps1": "909d888aaf8e95f1c852e91ac3ac7d5242b36d8a55851b5afb6300c8b01eae6e",
+    "R14Awake/SensorGuard.ps1": "043f324fbcd5a664f4e586a1e9309810f744ff86911b705f8df3721863b77fdc",
+    "R14Awake/SensorIntegration.ps1": "99a9e4c6730c1b3810eb66511aabdfa48b40f4460c3bbc4094fb0fdb2e538781",
+    "Test-R14-Venus-Awake.ps1": "887c5d58215178e23503b43ea2e3d882021b1317ed487ac283d8b1c216042b51",
+    "r13-reference.dtb": "1a199c2b36a3fea4af358d6ab7a462d26e3fd1b2e87a8141ff32f607899cff66",
+    "r13_evidence_base.py": "5ceb558053e7ba664b5b76da95b0cd30a28caa114ea641b302960e82fdd2e44e"
+  },
+  "format": 1
+}
