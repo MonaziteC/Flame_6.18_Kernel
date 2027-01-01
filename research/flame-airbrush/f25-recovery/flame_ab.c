@@ -135,25 +135,8 @@ MODULE_DESCRIPTION("Flame Airbrush offline integration candidate");
 
 MODULE_IMPORT_NS("DMA_BUF");
 
-/* Nonzero device addresses only. Never dereference these as AP pointers. */
-struct gen_pool *flame_ab_pool(unsigned long base, size_t len)
-{
-	struct gen_pool *pool;
-	int err;
-
-	if (!base || !len || !PAGE_ALIGNED(base | len) || len > ULONG_MAX - base ||
-	    (len >> PAGE_SHIFT) > INT_MAX)
-		return ERR_PTR(-EINVAL);
-	pool = gen_pool_create(PAGE_SHIFT, -1);
-	if (!pool)
-		return ERR_PTR(-ENOMEM);
-	err = gen_pool_add(pool, base, len, -1);
-	if (err) {
-		gen_pool_destroy(pool);
-		return ERR_PTR(err);
-	}
-	return pool;
-}
+#include "wire.h"
+#include "remote.inc"
 
 /* Caller ensures the queue has drained, and holds device and pool references. */
 void flame_ab_unmap(struct ab_map *m)
@@ -167,84 +150,23 @@ void flame_ab_unmap(struct ab_map *m)
 		account_locked_vm(m->mm, m->nr, false);
 		mmdrop(m->mm);
 		kvfree(m->pages);
-	} else if (m->sg)
-		dma_buf_unmap_attachment_unlocked(m->attachment, m->sg, m->direction);
-	if (m->attachment)
-		dma_buf_detach(m->buf, m->attachment);
-	if (m->buf)
-		dma_buf_put(m->buf);
-	if (m->remote)
-		gen_pool_free(m->pool, m->remote, m->bytes);
+	}
+	if (m->remote_buf)
+		dma_buf_put(m->remote_buf);
 	*m = (struct ab_map){};
 }
 
-int flame_ab_map(struct ab_map *out, struct gen_pool *pool, struct pci_dev *pci,
-		 int fd, size_t bytes, enum dma_data_direction dir)
-{
-	struct ab_map m = { .pool = pool, .bytes = bytes, .direction = dir };
-	struct scatterlist *sg;
-	size_t left = bytes;
-	int i, err;
-
-	if (!pci || pci->vendor != 0x1ae0 || pci->device != 0xabcd)
-		return -ENODEV;
-	if (!out || out->pages || out->buf || IS_ERR_OR_NULL(pool) || !bytes ||
-	    bytes > SIZE_MAX - (PAGE_SIZE - 1) ||
-	    (dir != DMA_TO_DEVICE && dir != DMA_FROM_DEVICE))
-		return -EINVAL;
-	m.dev = &pci->dev;
-	m.buf = dma_buf_get(fd);
-	if (IS_ERR(m.buf))
-		return PTR_ERR(m.buf);
-	err = -ERANGE;
-	if (bytes > m.buf->size)
-		goto fail;
-	m.remote = gen_pool_alloc(pool, bytes);
-	err = -ENOSPC;
-	if (!m.remote)
-		goto fail;
-	m.attachment = dma_buf_attach(m.buf, &pci->dev);
-	if (IS_ERR(m.attachment)) {
-		err = PTR_ERR(m.attachment);
-		m.attachment = NULL;
-		goto fail;
-	}
-	m.sg = dma_buf_map_attachment_unlocked(m.attachment, dir);
-	if (IS_ERR(m.sg)) {
-		err = PTR_ERR(m.sg);
-		m.sg = NULL;
-		goto fail;
-	}
-	err = -ERANGE;
-	for_each_sgtable_dma_sg(m.sg, sg, i) {
-		size_t n = min_t(size_t, left, sg_dma_len(sg));
-
-		if (!n || sg_dma_address(sg) > DMA_BIT_MASK(64) - (n - 1))
-			goto fail;
-		left -= n;
-		if (!left)
-			break;
-	}
-	if (left)
-		goto fail;
-	*out = m;
-	return 0;
-fail:
-	flame_ab_unmap(&m);
-	return err;
-}
-
 /* Process context, caller owns the mapping and serializes its lifetime. */
-int flame_ab_pin(struct ab_map *out, struct gen_pool *pool, struct pci_dev *pci,
+static int ab_pin_ap(struct ab_map *out, struct pci_dev *pci,
 		 unsigned long addr, size_t bytes, enum dma_data_direction dir)
 {
-	struct ab_map m = { .pool = pool, .bytes = bytes, .direction = dir };
+	struct ab_map m = { .bytes = bytes, .direction = dir };
 	unsigned int offset, flags = FOLL_LONGTERM;
 	int pinned, err;
 
 	if (!pci || pci->vendor != 0x1ae0 || pci->device != 0xabcd)
 		return -ENODEV;
-	if (!out || out->pages || out->buf || IS_ERR_OR_NULL(pool) ||
+	if (!out || out->pages || out->remote_buf ||
 	    !current->mm || !bytes || bytes > INT_MAX ||
 	    (dir != DMA_TO_DEVICE && dir != DMA_FROM_DEVICE))
 		return -EINVAL;
@@ -273,15 +195,9 @@ int flame_ab_pin(struct ab_map *out, struct gen_pool *pool, struct pci_dev *pci,
 			offset, bytes, dma_get_max_seg_size(m.dev), GFP_KERNEL);
 	if (err)
 		goto unpin;
-	m.remote = gen_pool_alloc(pool, bytes);
-	err = -ENOSPC;
-	if (!m.remote)
-		goto free_sg;
 	err = dma_map_sgtable(m.dev, &m.user_sg, dir, 0);
-	if (err) {
-		gen_pool_free(pool, m.remote, bytes);
+	if (err)
 		goto free_sg;
-	}
 	mmgrab(m.mm);
 	*out = m;
 	out->sg = &out->user_sg;
@@ -297,6 +213,8 @@ uncharge:
 	return err;
 }
 
+#include "sync.inc"
+
 /* Count is published only when every requested byte is covered. */
 int flame_ab_plan(const struct ab_map *m, struct ab_chunk *chunks,
 		  unsigned int capacity, unsigned int limit, unsigned int *count)
@@ -308,7 +226,8 @@ int flame_ab_plan(const struct ab_map *m, struct ab_chunk *chunks,
 	if (!count)
 		return -EINVAL;
 	*count = 0;
-	if (!m || !m->sg || !m->bytes || !chunks || !m->dev || !m->dev->dma_mask)
+	if (!m || !m->remote_buf || !m->remote || !m->sg || !m->bytes ||
+	    !chunks || !m->dev || !m->dev->dma_mask)
 		return -EINVAL;
 	p.mask = *m->dev->dma_mask;
 	p.left = m->bytes;

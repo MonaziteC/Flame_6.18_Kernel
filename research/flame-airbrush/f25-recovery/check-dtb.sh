@@ -16,6 +16,12 @@ for node in "$pcie" "$phy" "$profile"; do
 done
 [[ $(fdtget "$dtb" "$bus" status) == okay ]]
 check "$pcie" linux,pci-domain 1
+smmu=$(get /soc@0/iommu@15000000 phandle)
+check "$pcie" iommu-map "0 $smmu 1e00 1 100 $smmu 1e7e 1"
+# Any RID mask here must preserve all BDF bits.
+if mask=$(get "$pcie" iommu-map-mask 2>/dev/null); then
+    [[ $mask == ffff || $mask == ffffffff ]]
+fi
 check "$pcie" perst-gpios "$(get "$pm" phandle) 2 1"
 check "$pcie" ab-ready-gpios "$(get "$pm" phandle) a 0"
 check "$pcie" ab-pmic-ready-gpios "$(get "$pm" phandle) b 0"

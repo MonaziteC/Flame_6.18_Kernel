@@ -19,6 +19,9 @@
 
 &pcie1 {
 	status = "disabled";
+	/* Original floral sm8150-pcie: RC and direct 01:00.0 only. */
+	iommu-map = <0x0 &apps_smmu 0x1e00 1>,
+		    <0x100 &apps_smmu 0x1e7e 1>;
 	perst-gpios = <&pm8150l_gpios 2 GPIO_ACTIVE_LOW>;
 	/delete-property/ enable-gpio;
 	pinctrl-0 = <&ab_clkreq &ab_reset &ab_pon &ab_fw &ab_inputs>;

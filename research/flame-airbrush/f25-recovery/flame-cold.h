@@ -5,6 +5,7 @@
 #include <linux/clk.h>
 #include <linux/gpio/consumer.h>
 #include "cold.h"
+#include "pon-guard.h"
 
 struct floral_power {
 	struct abc_io io;
@@ -110,35 +111,30 @@ static int floral_off(struct floral_power *b)
 	ret = ab_stop(&b->io.rails);
 	if (ret)
 		return ret;
-	ret = gpiod_set_value_cansleep(b->pon, 0);
-	if (!ret)
-		b->powered = false;
-	return ret;
+	return abc_pon_stop(b->pon, b->ready, &b->powered);
 }
 
 static int floral_pre(struct floral_power *b)
 {
-	int ret, val;
+	int ret;
 
 	if (!b)
 		return 0;
 	if (b->powered)
 		return -EBUSY;
-	val = gpiod_get_value_cansleep(b->ready);
-	if (val)
-		return val < 0 ? val : -EBUSY;
+	/* Inspect before changing any firmware mode pin. */
+	ret = gpiod_get_value_cansleep(b->ready);
+	if (ret)
+		return ret < 0 ? ret : -EBUSY;
+	ret = gpiod_get_value_cansleep(b->pon);
+	if (ret)
+		return ret < 0 ? ret : -EBUSY;
 	ret = gpiod_direction_output(b->patch, 0);
 	if (ret)
 		return ret;
-	ret = gpiod_direction_output(b->pon, 1);
+	ret = abc_pon_start(b->pon, b->ready, &b->powered);
 	if (ret)
 		return ret;
-	b->powered = true;
-	msleep(2);
-	ret = read_poll_timeout(gpiod_get_value_cansleep, val, val != 0,
-				100, 15000, false, b->ready);
-	if (ret || val < 0)
-		return ret ?: val;
 	ret = abc_prepare(&b->io, b->id);
 	if (ret)
 		return ret;
@@ -148,16 +144,16 @@ static int floral_pre(struct floral_power *b)
 	return ret;
 }
 
-static int floral_post(struct floral_power *b)
+static int floral_pgood(struct floral_power *b, bool on)
 {
 	int ret, val;
 
 	if (!b)
 		return 0;
-	ret = abc_pgood(&b->io, 1);
+	ret = abc_pgood(&b->io, on);
 	if (ret)
 		return ret;
-	ret = read_poll_timeout(floral_rd, val, val < 0 || (val & 1),
+	ret = read_poll_timeout(floral_rd, val, val < 0 || !!(val & 1) == on,
 				100, 100000, false, b->io.ctx, 0x38);
 	return val < 0 ? val : ret;
 }

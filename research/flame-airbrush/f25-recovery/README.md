@@ -55,12 +55,20 @@ The PMIC fake injects failures into all 39 initial register operations,
 including writes that reached hardware before error, and checks rollback.
 The DT gate rejected a synthetic TLMM102 PERST collision.
 
-Create the pool only for an initialized, reserved nonzero remote DRAM range.
-Keep the pool and PCI device alive. The caller must validate endpoint topology,
-DMA mask, IOMMU and fences. Map imports an AP DMA-BUF and reserves device space.
-The descriptor walker clips the last SG segment to bytes. Quiesce DMA before
-unmapping, destroy the pool after all users exit. Board integration,
-PCIe link bring-up, MSI routing and hardware reset remain open.
+The kernel-only preparation API accepts the native synchronous USER/remote-FD
+subset of the OEM descriptor (`_IOW('U', 2, ...)`, 64 bytes on LP64). The
+remote byte range is resolved from the caller's actual allocation and offset;
+it is not allocated afresh for each transfer. Only DMA-BUFs exported by this
+particular DRAM pool are accepted. A buffer pins its pool and device until
+its last reference is dropped. Direct physical addresses, foreign handles,
+AP DMA-BUF imports and nonzero local offsets are not supported. This is not
+a registered noronha, DRAM, TPU or state-manager character device.
+
+The board owner must train DRAM, validate and exclusively reserve the bank,
+scrub residual contents before sharing between clients, hold a physical power
+and link lease and prove operational bus mastering. No such owner is enabled.
+The driver exposes no allocation or DMA ioctl and leaves PCI bus mastering
+off. A missing transfer lease rejects a submission before MMIO.
 
 ## Reproduction
 
@@ -70,7 +78,7 @@ PCIe link bring-up, MSI routing and hardware reset remain open.
 
 45 transition paths including 36 repeated release failures and successful
 retry passed. ARM64 external module linked against prepared ACK
-6.18.39-4k-g3dd93d5f1d92-dirty. Verified twelve flame_ab functions with nm.
+6.18.39-4k-g3dd93d5f1d92-dirty. That earlier snapshot verified twelve flame_ab functions with nm; it predates the native descriptor changes below.
 Compiled the combined Flame DTS and checked disabled status and PERST in DTB.
 No device runs or R12 binary compatibility claims.
 
@@ -90,14 +98,15 @@ address and shared spinlock. Initialize completion, zero all other fields.
 Use one sleepable owner and dedicated channel 0. Bind flame_ab_irq to both
 direction vectors before begin. No binding or MMIO occurs on module load.
 
-Use one fresh mapping per transfer. Pin charges locked memory, uses long
-term pins, and dirties device-written pages on release. DMA-BUF fence
-synchronization remains the caller's responsibility. Do not access the
-buffer during transfer. Keep map, chunks, engine and PCI references stable
-through wait. Use a verified hardware chunk limit. A timeout or abort
-retains the mapping. Only after hardware reset/quiescence, clearing IRQ
-status and synchronize_irq on both vectors may the owner call recover
-and unmap. No autonomous reset or retry. No on-device acceptance yet.
+Use one map per transfer and serialize prepare/submit/wait/unmap. The AP
+long-term pin charges locked memory and dirties device-written pages on
+release. The engine checks the non-sleeping lease and matching PCI device,
+reserves the channel before building descriptors, and accepts only the
+matching Linux read/write IRQ. Lock, map, chunks and device lifetime must
+last until confirmed completion. Aborts and timeouts quarantine the map;
+there is deliberately no boolean override or recovery API until board reset,
+IRQ synchronization and real hardware quiescence can be proved. This is
+not ready for online DMA, reset, hot-unbind, suspend or production use.
 
     cc -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie data_test.c -o /tmp/ab-data
     ASAN_OPTIONS=detect_leaks=0 /tmp/ab-data
@@ -109,11 +118,18 @@ Actual MMIO and page pinning have compile and link coverage only.
     cc -Wall -Wextra -Wno-unused-parameter -Werror -no-pie -fsanitize=address,undefined mmio_test.c -o /tmp/ab-mmio
     ASAN_OPTIONS=detect_leaks=0 /tmp/ab-mmio
 
-The unchanged engine.inc body runs against fake registers in 14 host scenarios
-(two directions, seven outcomes). Checks cover 64-bit SAR/DAR, length and
+The unchanged engine.inc body runs against fake registers in 18 host scenarios
+(two directions, nine outcomes). Checks cover 64-bit SAR/DAR, length and
 doorbell ordering, clearing only channel 0, override readback, simultaneous
 abort and done, timeout, late IRQ, stuck status, link loss and second-chunk
-abort. Mocked locks and completion do not model concurrent hardware timing.
+abort, rejected masking/enable writes, wrong-vector IRQ, foreign endpoint
+and missing power lease. Mocked locks do not model hardware timing.
+
+`sync_test.c` compiles the actual remote allocation, descriptor preparation
+and release paths using fake DMA-BUF/VM/kernel backend calls. It checks the
+LP64 ioctl layout, FD/pool ownership, address bounds and lifetime when an FD
+and the original pool reference close before the transfer map. No hardware
+transaction, proprietary library invocation or DDR access is implied.
 
 ## Manual identification source
 
@@ -125,4 +141,30 @@ PON, waits for READY, reads register zero twice, then attempts PON low and
 verifies READY low. It can fail to turn off on a hardware fault. No automatic
 PMIC ID acceptance, output rail enable, PCI enumeration, or DMA is triggered.
 Check-Flame reads only the cached result. No SELinux grants are included.
-Run identity-test.sh for the 12 mocked measurement paths.
+Run identity-test.sh for the identity and PON lifecycle fault-injection tests.
+
+### Reconciliation against Floral board wiring
+
+The F25 base inherits the generic ACK PCIe requester map (requests from
+01:00.0 use SID 0x1e01). The Google SM8150 kernel at `6ef255005ceaae118d35fba8585de7ba1d4d5efb`,
+`arch/arm64/boot/dts/qcom/sm8150-pcie.dtsi`, explicitly gives 01:00.0
+SID 0x1e7e. This disabled profile sets that specific SID and preserves
+0x1e00 for the root complex. The compiled-board gate checks both and rejects
+a RID mask that aliases 01:00.0 to the root BDF, in addition to checking
+the camera and reset pin owners. Run `bash check-dtb-negative.sh <F25-DTB>`
+to test mutations on temporary copies. This is a static wiring check, not
+evidence of on-device SMMU translation or PCIe link training.
+
+Both the manual ID reader and the cold host refuse an already-high PON or
+READY line. They assume cleanup responsibility *before* the first output
+drive, since an error can arrive after the pin changes. On exit they drive
+PON low and check both PON and READY. Cold shutdown now reports an
+unconfirmed PWRGOOD deassertion before continuing the existing reset-first
+fallback. A failed shutdown is still an unknown physical state, not a safe
+retry. No local test powers a phone.
+
+The opt-in cold path, unlike generic QCOM, fails before switching rails if
+the active-low PERST descriptor is missing, not unique or cannot be driven.
+A release failure cannot advance to PWRGOOD; drive errors and mismatched
+GPIO readback are reported. A GPIO controller can return its cached output
+state, so these checks do not prove the pad voltage or the PCIe link.

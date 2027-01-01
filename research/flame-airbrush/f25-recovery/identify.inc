@@ -3,6 +3,7 @@
 #include <linux/i2c.h>
 #include <linux/capability.h>
 #include <linux/cred.h>
+#include "pon-guard.h"
 static DEFINE_MUTEX(ab_id_lock);
 static int ab_last_id = -ENODATA;
 static bool ab_attempted;
@@ -10,24 +11,12 @@ static bool ab_attempted;
 static int ab_measure_id(struct i2c_client *c, struct gpio_desc *pon,
 			 struct gpio_desc *ready)
 {
-	int ret, first, second, val, off;
+	bool owned = false;
+	int ret, first, second, off;
 
-	ret = gpiod_get_value_cansleep(ready);
+	ret = abc_pon_start(pon, ready, &owned);
 	if (ret)
-		return ret < 0 ? ret : -EBUSY;
-	ret = gpiod_get_value_cansleep(pon);
-	if (ret)
-		return ret < 0 ? ret : -EBUSY;
-	ret = gpiod_direction_output(pon, 1);
-	if (ret)
-		return ret;
-	msleep(2);
-	ret = read_poll_timeout(gpiod_get_value_cansleep, val, val != 0,
-				100, 15000, false, ready);
-	if (ret || val < 0) {
-		ret = ret ?: val;
 		goto down;
-	}
 	first = i2c_smbus_read_byte_data(c, 0);
 	if (first < 0) {
 		ret = first;
@@ -39,12 +28,8 @@ static int ab_measure_id(struct i2c_client *c, struct gpio_desc *pon,
 	if (gpiod_get_value_cansleep(ready) != 1)
 		ret = -EIO;
 down:
-	off = gpiod_set_value_cansleep(pon, 0);
-	if (off)
-		return off;
-	off = read_poll_timeout(gpiod_get_value_cansleep, val, val <= 0,
-				100, 15000, false, ready);
-	return off || val < 0 ? -EIO : ret;
+	off = abc_pon_stop(pon, ready, &owned);
+	return off ? off : ret;
 }
 
 static int ab_identity(struct device_node *np)

@@ -48,39 +48,70 @@ int flame_ab_begin(struct ab_engine *e, struct ab_map *m, struct ab_chunk *chunk
 {
 	unsigned long flags;
 	unsigned int count;
-	u32 old, mask;
+	u32 old = ~0U, mask;
 	bool read;
 	int err;
 
 	if (!e || !e->regs || !e->override || !e->dbi_lock || !m)
 		return -EINVAL;
-	if (m->busy || e->map)
+	if (!e->owner_dev || e->owner_dev != m->dev)
+		return -EXDEV;
+	if (!e->check_lease)
+		return -EOPNOTSUPP;
+	if (e->rd_irq <= 0 || e->wr_irq <= 0 || e->rd_irq == e->wr_irq)
+		return -ENXIO;
+	spin_lock_irqsave(e->dbi_lock, flags);
+	if (m->busy || e->map || e->progress.phase != AB_IDLE) {
+		spin_unlock_irqrestore(e->dbi_lock, flags);
 		return -EBUSY;
+	}
+	/* Reserve channel before planning: a rejected second submit must not
+	 * modify the descriptor storage still owned by the first transfer. */
+	m->busy = true;
+	e->map = m;
+	spin_unlock_irqrestore(e->dbi_lock, flags);
 	err = flame_ab_plan(m, chunks, capacity, limit, &count);
-	if (err)
-		return err;
 	read = m->direction == DMA_TO_DEVICE;
 	spin_lock_irqsave(e->dbi_lock, flags);
+	if (err)
+		goto leave;
+	err = e->check_lease(e);
+	if (err)
+		goto leave;
 	old = ab_enter(e);
 	if (old == ~0U) {
 		err = -ENOLINK;
 		goto leave;
 	}
 	writel(1, e->regs + (read ? 0x2c : 0xc));
+	if (readl(e->regs + (read ? 0x2c : 0xc)) != 1) {
+		err = -EIO;
+		goto leave;
+	}
 	writel(0x10001, e->regs + (read ? 0xac : 0x58));
 	if (readl(e->regs + (read ? 0xa0 : 0x4c)) & 0x10001) {
 		err = -EIO;
 		goto leave;
 	}
 	mask = readl(e->regs + (read ? 0xa8 : 0x54));
+	if (mask == ~0U) {
+		err = -ENOLINK;
+		goto leave;
+	}
 	writel(mask & ~0x10001, e->regs + (read ? 0xa8 : 0x54));
+	if (readl(e->regs + (read ? 0xa8 : 0x54)) & 0x10001) {
+		err = -EIO;
+		goto leave;
+	}
 	reinit_completion(&e->completion);
-	m->busy = true;
-	e->map = m;
 	e->chunks = chunks;
 	e->progress = (struct ab_progress){ AB_ACTIVE, 0, count, 0 };
 	ab_ring(e);
 leave:
+	if (err) {
+		m->busy = false;
+		e->map = NULL;
+	}
 	ab_leave(e, old);
 	spin_unlock_irqrestore(e->dbi_lock, flags);
 	return err;
@@ -98,11 +129,14 @@ irqreturn_t flame_ab_irq(int irq, void *data)
 	if (e->progress.phase != AB_ACTIVE)
 		goto out;
 	read = e->map->direction == DMA_TO_DEVICE;
+	if (irq != (read ? e->rd_irq : e->wr_irq))
+		goto out;
 	old = ab_enter(e);
 	status = old == ~0U ? ~0U : readl(e->regs + (read ? 0xa0 : 0x4c));
 	if (old == ~0U || status == ~0U) {
 		e->progress.phase = AB_FAULT;
 		e->progress.error = -ENOLINK;
+		result = IRQ_HANDLED;
 	} else if (ab_event(&e->progress, status)) {
 		writel(status & 0x10001, e->regs + (read ? 0xac : 0x58));
 		status = readl(e->regs + (read ? 0xa0 : 0x4c));
@@ -146,17 +180,5 @@ int flame_ab_wait(struct ab_engine *e, unsigned long timeout_jiffies)
 	return ret;
 }
 
-/* Owner must stop/reset hardware and synchronize IRQs before release. */
-int flame_ab_recover(struct ab_engine *e, bool drained)
-{
-	unsigned long flags;
-	int ret = -EBUSY;
-
-	spin_lock_irqsave(e->dbi_lock, flags);
-	if (drained && e->progress.phase == AB_FAULT) {
-		ab_release_map(e);
-		ret = 0;
-	}
-	spin_unlock_irqrestore(e->dbi_lock, flags);
-	return ret;
-}
+/* No fault-release helper: a caller-supplied boolean is not evidence that
+ * the link, both IRQ routes and the engine are drained. Fail closed. */

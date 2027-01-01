@@ -75,6 +75,9 @@ static int ab_endpoint_probe(struct pci_dev *p, const struct pci_device_id *id)
 		ret = -ENXIO;
 		goto vectors;
 	}
+	ep->dma.owner_dev = &p->dev;
+	ep->dma.rd_irq = ep->rd;
+	ep->dma.wr_irq = ep->wr;
 	ret = request_irq(ep->rd, flame_ab_irq, 0, "flame-abc-rd", &ep->dma);
 	if (ret)
 		goto vectors;

@@ -10,45 +10,101 @@
  	struct dw_pcie *pci;
  	void __iomem *parf;			/* DT parf */
  	void __iomem *mhi;
-@@ -1366,7 +1368,13 @@
+@@ -320,6 +322,37 @@
+ 	qcom_perst_assert(pcie, false);
+ }
+ 
++/* The generic QCOM helper ignores GPIO errors. Only the opted-in fixture
++ * treats a singleton active-low descriptor and checked drive as mandatory.
++ * Readback may be the controller's cached output, not a pad voltage.
++ */
++static int floral_set_perst(struct qcom_pcie *pcie, bool asserted)
++{
++	struct qcom_pcie_port *port;
++	int ret;
++
++	if (!pcie->abc) {
++		if (asserted)
++			qcom_ep_reset_assert(pcie);
++		else
++			qcom_ep_reset_deassert(pcie);
++		return 0;
++	}
++	if (!list_is_singular(&pcie->ports))
++		return -ENODEV;
++	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
++	if (!port->reset || !gpiod_is_active_low(port->reset))
++		return -EINVAL;
++	if (!asserted)
++		msleep(PCIE_T_PVPERL_MS);
++	ret = gpiod_set_value_cansleep(port->reset, asserted);
++	usleep_range(PERST_DELAY_US, PERST_DELAY_US + 500);
++	if (ret)
++		return ret;
++	ret = gpiod_get_value_cansleep(port->reset);
++	return ret < 0 ? ret : ret == asserted ? 0 : -EIO;
++}
++
+ static void qcom_pci_config_ecam(struct dw_pcie_rp *pp)
+ {
+ 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+@@ -1337,7 +1370,9 @@
+ 	u16 offset;
+ 	int ret;
+ 
+-	qcom_ep_reset_assert(pcie);
++	ret = floral_set_perst(pcie, true);
++	if (ret)
++		return ret;
+ 
+ 	ret = pcie->cfg->ops->init(pcie);
+ 	if (ret)
+@@ -1366,7 +1401,15 @@
  
  	qcom_pcie_clear_aspm_l0s(pcie->pci);
  
+-	qcom_ep_reset_deassert(pcie);
 +	ret = floral_pre(pcie->abc);
 +	if (ret)
 +		goto err_assert_reset;
- 	qcom_ep_reset_deassert(pcie);
-+	ret = floral_post(pcie->abc);
++	ret = floral_set_perst(pcie, false);
++	if (ret)
++		goto err_assert_reset;
++	ret = floral_pgood(pcie->abc, true);
 +	if (ret)
 +		goto err_assert_reset;
  
  	if (pcie->cfg->ops->config_sid) {
  		ret = pcie->cfg->ops->config_sid(pcie);
-@@ -1377,7 +1385,11 @@
+@@ -1377,7 +1420,12 @@
  	return 0;
  
  err_assert_reset:
-+	if (pcie->abc && pcie->abc->clocked)
-+		abc_pgood(&pcie->abc->io, 0);
- 	qcom_ep_reset_assert(pcie);
+-	qcom_ep_reset_assert(pcie);
++	if (pcie->abc && pcie->abc->clocked && floral_pgood(pcie->abc, false))
++		dev_err(pci->dev, "ABC PWRGOOD deassertion unconfirmed; asserting reset\n");
++	if (floral_set_perst(pcie, true))
++		dev_err(pci->dev, "ABC PERST assertion unconfirmed during shutdown\n");
 +	if (floral_off(pcie->abc))
 +		dev_err(pci->dev, "ABC shutdown incomplete\n");
  err_disable_phy:
  	qcom_pcie_phy_power_off(pcie);
  err_deinit:
-@@ -1391,7 +1403,11 @@
+@@ -1391,7 +1439,12 @@
  	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
  	struct qcom_pcie *pcie = to_qcom_pcie(pci);
  
-+	if (pcie->abc && pcie->abc->clocked)
-+		abc_pgood(&pcie->abc->io, 0);
- 	qcom_ep_reset_assert(pcie);
+-	qcom_ep_reset_assert(pcie);
++	if (pcie->abc && pcie->abc->clocked && floral_pgood(pcie->abc, false))
++		dev_err(pci->dev, "ABC PWRGOOD deassertion unconfirmed; asserting reset\n");
++	if (floral_set_perst(pcie, true))
++		dev_err(pci->dev, "ABC PERST assertion unconfirmed during shutdown\n");
 +	if (floral_off(pcie->abc))
 +		dev_err(pci->dev, "ABC shutdown incomplete\n");
  	qcom_pcie_phy_power_off(pcie);
  	pcie->cfg->ops->deinit(pcie);
  }
-@@ -1969,6 +1985,9 @@
+@@ -1969,6 +2022,9 @@
  			goto err_pm_runtime_put;
  	}
  
@@ -58,7 +114,7 @@
  	platform_set_drvdata(pdev, pcie);
  
  	ret = dw_pcie_host_init(pp);
-@@ -1977,6 +1996,26 @@
+@@ -1977,6 +2033,26 @@
  		goto err_phy_exit;
  	}
  
@@ -85,7 +141,7 @@
  	qcom_pcie_icc_opp_update(pcie);
  
  	if (pcie->mhi)
-@@ -2129,7 +2168,16 @@
+@@ -2129,7 +2205,16 @@
  DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1000, qcom_fixup_class);
  DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1001, qcom_fixup_class);
  

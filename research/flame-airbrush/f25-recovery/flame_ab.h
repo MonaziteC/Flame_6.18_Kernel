@@ -25,22 +25,22 @@ struct ab_map {
 	unsigned int nr;
 	struct device *dev;
 	struct sg_table user_sg;
-	struct dma_buf *buf;
-	struct dma_buf_attachment *attachment;
+	struct dma_buf *remote_buf;
 	struct sg_table *sg;
-	struct gen_pool *pool;
-	unsigned long remote;
+	unsigned long long remote;
 	size_t bytes;
 	enum dma_data_direction direction;
 };
-struct gen_pool *flame_ab_pool(unsigned long, size_t);
-int flame_ab_map(struct ab_map *, struct gen_pool *, struct pci_dev *,
-		 int, size_t, enum dma_data_direction);
+struct ab_dram;
+struct ab_sync64;
+struct ab_dram *flame_ab_dram_new(struct device *, unsigned long, size_t);
+void flame_ab_dram_put(struct ab_dram *);
+struct dma_buf *flame_ab_remote_alloc(struct ab_dram *, size_t);
+int flame_ab_prepare_sync(struct ab_map *, struct ab_dram *, struct pci_dev *,
+			  const struct ab_sync64 *);
 void flame_ab_unmap(struct ab_map *);
 
 #include "span.h"
-int flame_ab_pin(struct ab_map *, struct gen_pool *, struct pci_dev *,
-		 unsigned long, size_t, enum dma_data_direction);
 int flame_ab_plan(const struct ab_map *, struct ab_chunk *, unsigned int,
 		  unsigned int, unsigned int *);
 
@@ -51,6 +51,11 @@ int flame_ab_plan(const struct ab_map *, struct ab_chunk *, unsigned int,
 /* Owner holds power, exclusive channel 0, both IRQ routes and DBI windows. */
 struct ab_engine {
 	spinlock_t *dbi_lock;
+	int rd_irq, wr_irq;
+	struct device *owner_dev;
+	/* Non-sleeping check while owner holds its link/PM/DDR lease across
+	 * submit AND completion/quarantine; unset until a real provider exists. */
+	int (*check_lease)(struct ab_engine *);
 	void __iomem *override, *regs;
 	struct ab_progress progress;
 	struct completion completion;
@@ -61,4 +66,5 @@ int flame_ab_begin(struct ab_engine *, struct ab_map *, struct ab_chunk *,
 		   unsigned int, unsigned int);
 irqreturn_t flame_ab_irq(int, void *);
 int flame_ab_wait(struct ab_engine *, unsigned long);
-int flame_ab_recover(struct ab_engine *, bool);
+/* No recovery API: mappings remain owned after a fault until a real,
+ * silicon-specific reset/drain provider is integrated. */
