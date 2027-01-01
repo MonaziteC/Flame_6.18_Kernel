@@ -40,6 +40,8 @@ def venus_script(repo,common_sha,can_sha):
     s=refit(source(repo,STOCK+'Test-R12-Venus.ps1'))
     for old,new in [('$Number:', '${Number}:'),('__R13_COMMON_SHA256__',common_sha),('__R13_CANDIDATE_SHA256__',can_sha),(OLDPROBE,ELF)]:
         s=substitute(s,old,new,1)
+    # Keep Quote-ProcessArg strict. Fixed sysfs names are shell words with no spaces or globbing.
+    s=substitute(s,'printf "mem_sleep="; cat /sys/power/mem_sleep || exit 1; printf "pm_test="; cat /sys/power/pm_test || exit 1; for n in success fail failed_freeze failed_prepare failed_suspend failed_suspend_late failed_suspend_noirq failed_resume failed_resume_early failed_resume_noirq; do printf "%s=" "$n"; cat /sys/power/suspend_stats/$n || exit 1; done; printf "slpi_crash_count="; cat /sys/devices/platform/soc/5c00000.remoteproc/flame_slpi_crash_count || exit 1','printf mem_sleep=; cat /sys/power/mem_sleep || exit 1; printf pm_test=; cat /sys/power/pm_test || exit 1; for n in success fail failed_freeze failed_prepare failed_suspend failed_suspend_late failed_suspend_noirq failed_resume failed_resume_early failed_resume_noirq; do printf %s= $n; cat /sys/power/suspend_stats/$n || exit 1; done; printf slpi_crash_count=; cat /sys/devices/platform/soc/5c00000.remoteproc/flame_slpi_crash_count || exit 1',1)
     req(KERNEL in s and s.count('Invoke-R13LocalCodec2')==1 and s.count('Gate attempt already recorded')==2 and s.count('actual_firmware_end_count')>0 and '__R13_' not in s,'missing native/ELF/lock/one-boot gates')
     return s.encode()
 def checked(p,w):
