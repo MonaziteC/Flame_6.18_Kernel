@@ -1,0 +1,197 @@
+--- a/PublicEvidenceLock.h
++++ b/PublicEvidenceLock.h
+@@ -3,11 +3,15 @@
+ #include <stdint.h>
+ 
+ namespace flame::public_c2 {
+-// Deliberately disabled. A subsequent independently reviewed cold release
+-// must replace this exact source with evidence from real native AND local C2
+-// frame/PTS/EOS/END PASS and matching new boot artifacts. No runtime override.
++// A qualification lock is never a current-boot hardware receipt. The prior
++// native + local C2 evidence may authorize exactly the historical decoder
++// metadata; the separately pinned new target still requires the host one-shot
++// admission guard, actual capability query and fresh frame/END qualification.
++// No production enable or runtime override.
+ extern const bool kEnabled;
+ extern const char kKernel[], kNativeEvidenceSha256[], kLocalC2EvidenceSha256[];
++extern const char kPriorEvidenceRelease[], kKernelNotesSha256[];
++extern const bool kPriorEvidenceOnly;
+ extern const uint32_t kWidth,kHeight,kFps,kV4L2Profile,kV4L2Level;
+ struct FilePin { const char* path; const char* sha256; };
+ extern const FilePin kModules[3],kFirmware[6];
+@@ -17,8 +21,10 @@
+         if (!(s[i]>='0'&&s[i]<='9') && !(s[i]>='a'&&s[i]<='f')) return false;
+     return s[64]=='\0';
+ }
++// Eligibility for immutable historical qualification traits only, not hardware success.
+ inline bool completeEvidence() {
+-    if (!kEnabled || !kKernel[0] || !sha256Literal(kNativeEvidenceSha256) ||
++    if (!kEnabled || !kPriorEvidenceOnly || !kKernel[0] || !kPriorEvidenceRelease[0] ||
++        !sha256Literal(kKernelNotesSha256) || !sha256Literal(kNativeEvidenceSha256) ||
+         !sha256Literal(kLocalC2EvidenceSha256) || !kWidth || !kHeight ||
+         !kFps || !kV4L2Profile || !kV4L2Level) return false;
+     for (const auto& p:kModules) if(!sha256Literal(p.sha256)) return false;
+--- a/PublicEvidenceLock.cpp
++++ b/PublicEvidenceLock.cpp
+@@ -4,6 +4,9 @@
+ #include <linux/v4l2-controls.h>
+ namespace flame::public_c2 {
+ const bool kEnabled=false;
++const bool kPriorEvidenceOnly=true;
++const char kPriorEvidenceRelease[]="";
++const char kKernelNotesSha256[]="";
+ const char kKernel[]="";
+ const char kNativeEvidenceSha256[]="";
+ const char kLocalC2EvidenceSha256[]="";
+--- a/PublicService.cpp
++++ b/PublicService.cpp
+@@ -151,6 +151,9 @@
+     if(!wrapper||wrapper->status()!=C2_OK||wrapper->registerAsService(kInstance)!=android::OK){ALOGE("FLAME_PUBLIC_C2_REGISTER_FAILED");return 1;}
+     ALOGI("FLAME_PUBLIC_C2_REGISTERED status=%s boot_ms=%lld process=%s",approved?"STATIC_NARROW_PENDING":"EMPTY_NOT_AUTHORIZED",bootMs(),selfToken.c_str());
+     if(approved){
++        // This is the same historical narrow metadata, not current R16 frames.
++        // A fresh one-shot host gate and actual capability query are mandatory.
++        ALOGI("FLAME_PUBLIC_C2_SCOPE historical_metadata_only current_runtime_unqualified");
+         pthread_t tid{};if(pthread_create(&tid,nullptr,lateProbe,nullptr)!=0)terminal("worker_create");else (void)pthread_detach(tid);
+     }else fv::invalidatePublic();
+     android::hardware::joinRpcThreadpool();return 0;
+--- a/make_evidence_lock.py
++++ b/make_evidence_lock.py
+@@ -3,9 +3,11 @@
+ Public source remains disabled. No device I/O, no logging contents, no auto enable.
+ """
+ from pathlib import Path
+-import argparse,hashlib,json,re,zipfile
++import argparse,gzip,hashlib,json,re,struct,subprocess,zipfile
+ p=argparse.ArgumentParser();p.add_argument('manifest',type=Path);p.add_argument('output',type=Path);p.add_argument('--reviewed-public-qualification',action='store_true',required=True);a=p.parse_args()
+-d=json.loads(a.manifest.read_text());assert d['scope']=='passive-awake-public-avc-only'
++d=json.loads(a.manifest.read_text());assert d['scope']=='passive-awake-public-avc-historical-only' and d['current_runtime_tested'] is False
++assert re.fullmatch(r'6\.18\.[a-zA-Z0-9.-]+',d['prior_evidence_release'])
++assert d['prior_evidence_release']!=d['kernel_release']
+ def digest(x):
+  h=hashlib.sha256()
+  with x.open('rb') as f:
+@@ -15,6 +17,53 @@
+  q=d['inputs'][k];path=Path(q['path']);assert path.is_file() and not path.is_symlink() and digest(path)==q['sha256'],k
+  return path
+ for k in d['inputs']:pinned(k)
++# Separate actual new ELF notes receipt from historical physical observations.
++notes=json.loads(pinned('kernel_notes_receipt').read_text())
++assert notes['notes_bytes']==84 and re.fullmatch('[0-9a-f]{64}',notes['notes_sha256'])
++assert notes['vmlinux_sha256']==d['inputs']['vmlinux']['sha256']
++vmlinux=pinned('vmlinux')
++def elf(*opts):
++ return subprocess.check_output(['readelf','--wide',*opts,str(vmlinux)],text=True,encoding='latin1')
++symbols={}
++for line in elf('-s').splitlines():
++ m=re.search(r'^\s*\d+:\s+([0-9a-f]+)\s+\d+\s+NOTYPE\s+GLOBAL\s+DEFAULT\s+(\d+)\s+(__start_notes|__stop_notes)$',line)
++ if m:symbols[m[3]]=(int(m[1],16),int(m[2]))
++assert set(symbols)=={'__start_notes','__stop_notes'}
++(start,i),(end,j)=symbols['__start_notes'],symbols['__stop_notes']
++assert i==j and end>start
++m=re.search(r'(?m)^\s*\[\s*'+str(i)+r'\]\s+\.notes\s+NOTE\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+',elf('-S'))
++assert m
++address,off,size=(int(x,16) for x in m.groups())
++assert address==start and end-start==size==notes['notes_bytes']
++with vmlinux.open('rb') as f:f.seek(off);blob=f.read(size)
++assert len(blob)==size and hashlib.sha256(blob).hexdigest()==notes['notes_sha256']
++i=0;build_id=None
++while i+12<=size:
++ n,l,t=struct.unpack_from('<III',blob,i);i+=12
++ assert n and i+n<=size
++ name=blob[i:i+n];i=(i+n+3)&~3
++ assert i+l<=size
++ value=blob[i:i+l];i=(i+l+3)&~3
++ if name==b'GNU\x00' and t==3:
++  assert build_id is None and len(value)==20
++  build_id=value.hex()
++assert i==size and build_id==notes['gnu_build_id'] and build_id in elf('-n')
++assert re.fullmatch(r'6\.18\.[a-zA-Z0-9.-]+',d['kernel_release'])
++with gzip.open(pinned('kernel_image'),'rb') as f:
++ image=f.read()
++assert image[56:60]==b'ARMd'
++actual_releases={x.decode('ascii') for x in re.findall(rb'Linux version (6\.18\.[a-zA-Z0-9.-]+) ',image)}
++assert actual_releases=={d['kernel_release']}
++del image
++kmi=json.loads(pinned('kernel_module_audit').read_text())
++assert kmi['release']==d['kernel_release']
++for name in ('flame_venus_gate.ko','venus-core.ko','venus-dec.ko'):
++ rec=kmi['actual_modules'][name]
++ assert rec['sha256']==d['inputs'][name]['sha256'] and rec['vermagic'].split()[0]==d['kernel_release']
++# Actual historical native kernel before/after: never infer generation from filename.
++for name in ('native_before_kernel','native_after_kernel'):
++ row=pinned(name).read_text(encoding='utf-8-sig').split()
++ assert len(row)>4 and row[0]=='Linux' and row[2]==d['prior_evidence_release']
+ native=json.loads(pinned('native_result').read_text(encoding='utf-8-sig'));r=native['native_result']
+ assert native['status']=='PASS_HW_DECODE' and native['probe_exit']==0 and native['same_boot'] is True and native['enforcing_after']=='Enforcing' and native['actual_firmware_end_count']==1 and native['firmware_release_verified'] is True and native['cleanup_allowed'] is True
+ assert native['fixture_sha256']=='57663a584bd979aa91154849f93bdc441e6b9e20287bf1407c1a8f7037ffdafd' and all(r[k]==24 for k in ('submitted','consumed','frames','matched','ts_matches')) and all(r[k]==1 for k in ('source','stop','last','eos','cleaned'))
+@@ -26,6 +75,7 @@
+  def item(name):
+   x=[x for x in z.namelist() if x.replace('\\','/').split('/')[-1]==name];assert len(x)==1,name
+   return z.read(x[0]).decode('utf-8-sig')
++ assert item('008-kernel.out').strip()==item('257-kernel.out').strip()==d['prior_evidence_release']
+  c=json.loads(item('summary.json'));st=json.loads(item('local-c2-output-stages.json'));s=json.loads(item('sensor-stability.json'))
+  assert c['status']=='PASS_PRIVATE_CODEC2_24' and c['native_status']=='PASS_NATIVE_VENUS_24' and c['local_codec2']=='PASS_LOCAL_CODEC2_24' and c['local_c2_child_exit']==0 and c['local_c2_end_ack_count']==1 and c['boot_id']==native['boot_id'] and c['node']==native['node'] and c['profile']==native['profile']=='456' and c['android_codec2']=='OFF_UNPROVEN' and c['sensor_stability']=='PASS_AWAKE_OBSERVED_WINDOW'
+  assert st['capture_payloads']==24 and not st['failure_stage_lines'] and all(st[k]==1 for k in ('csd_held','first_au_merged','initial_streamon_four','csd_actual_dqbuf','source_events','capture_ready','actual_eos_events','ioctl_close_ok'))
+@@ -37,11 +87,14 @@
+ for h in fw.values():assert re.fullmatch('[0-9a-f]{64}',h)
+ modrows=','.join('{"'+f'/vendor/lib/modules/flame-public/{k}'+'","'+d['inputs'][k]['sha256']+'"}' for k in modules)
+ fwrows=','.join('{"'+f'/vendor/firmware/{k}'+'","'+fw[k]+'"}' for k in firmware)
+-text=f'''// PRIVATE evidence-derived first explicit qualification lock; no automatic launch.
++text=f'''// PRIVATE: carried historical decoder traits; current target physical proof absent.
+ #include "PublicEvidenceLock.h"
+ #include <linux/v4l2-controls.h>
+ namespace flame::public_c2 {{
+ const bool kEnabled=true;
++const bool kPriorEvidenceOnly=true;
++const char kPriorEvidenceRelease[]="{d['prior_evidence_release']}";
++const char kKernelNotesSha256[]="{notes['notes_sha256']}";
+ const char kKernel[]="{kernel}";
+ const char kNativeEvidenceSha256[]="{d['inputs']['native_archive']['sha256']}";
+ const char kLocalC2EvidenceSha256[]="{d['inputs']['private_c2_zip']['sha256']}";
+@@ -53,4 +106,4 @@
+ }}
+ '''
+ assert a.output.name=='PublicEvidenceLock.cpp' and not a.output.exists();a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(text)
+-print('PASS reviewed native + independent private C2 END evidence, exact kernel/modules/firmware manifest, awake-only lock generated (no device)')
++print('PASS historical native/private C2 END receipts + exact new candidate kernel/modules/firmware, current runtime NOT_TESTED (no device)')
+--- a/build_public.py
++++ b/build_public.py
+@@ -13,7 +13,7 @@
+ for inc in incs:assert inc.is_dir(),inc
+ flags=[str(c),'--driver-mode=g++','--target=aarch64-linux-android35','--sysroot='+str(n/'sysroot'),'-resource-dir='+str(d/'exact-clang/resdir'),'-nostdinc++','-isystem',str(plat),'-isystem',str(d/'exact-clang/common-headers'),'-std=c++20','-DNDEBUG','-fPIC','-fno-exceptions','-fno-rtti','-O1','-Wall','-Werror','-Wno-unused-parameter','-Wno-sign-compare','-Wno-invalid-specialization','-Wno-inconsistent-missing-override','-Wno-deprecated-enum-enum-conversion','-Wno-deprecated-anon-enum-enum-conversion','-D__ANDROID_VNDK__','-DANDROID_API_LEVEL=37']+['-I'+str(i) for i in incs]
+ lock=a.evidence_lock.resolve() if a.evidence_lock else P/'PublicEvidenceLock.cpp';assert lock.is_file() and lock.name=='PublicEvidenceLock.cpp'
+-files=[P/f for f in ('PublicService.cpp','PublicCapabilities.cpp','FlameVenusVerified-public.cpp','boot_guard.cpp','observe_boot.cpp')]+[lock]+list(g.glob('*.cpp'))
++files=[P/f for f in ('PublicService.cpp','PublicCapabilities.cpp','FlameVenusVerified-public.cpp')]+[lock]+list(g.glob('*.cpp'))
+ for f in 'v4l2/V4L2ComponentCommon v4l2/V4L2DecodeComponent v4l2/V4L2DevicePoller components/VideoDecoder components/VideoFramePool components/ComponentStore components/DecodeComponent common/Common common/Fourcc common/H264 common/H264NalParser common/HEVCNalParser common/NalParser common/VideoPixelFormat common/VideoTypes components/VideoFrame'.split():
+  files.append(next(k/(f+'.cpp') for k in [j/'decoder',u] if (k/(f+'.cpp')).is_file()))
+ def compile(x):
+@@ -25,8 +25,8 @@
+ pins=json.loads((j/'TARGET-PINS.json').read_text());libs=[v/x for x in sorted(pins['vendor_direct_link_inputs_sha256'])];assert all(sha(x)==pins['vendor_direct_link_inputs_sha256'][x.name] for x in libs);assert sha(lg)==pins['system_liblog_link_input_sha256']
+ ld=n/'bin/aarch64-linux-android35-clang++';hard=['-nostdlib++','-pie','-Wl,-z,defs,--no-undefined,--as-needed,-z,relro,-z,now,-z,noexecstack,--allow-shlib-undefined,--gc-sections,--exclude-libs,ALL']
+ outputs={}
+-for name,sel in [('android.hardware.media.c2-default-service',[out/k for k in objs if k not in ('boot_guard.o','observe_boot.o')]),('flame_venus_boot_guard',[out/'boot_guard.o',out/'PublicEvidenceLock.o']),('flame_venus_observe_boot',[out/'observe_boot.o'])]:
++for name,sel in [('android.hardware.media.c2-default-service',[out/k for k in objs])]:
+  dst=out/name;sp.run([ld,*hard,'-o',dst,*sel,'-Wl,--start-group',*(ars if name.startswith('android.hardware') else []),'-Wl,--end-group',*libs,lg,'-ldl','-lm','-lc'],check=True)
+  dyn=sp.check_output(['readelf','-Wd',dst],text=True);ph=sp.check_output(['readelf','-Wl',dst],text=True);assert not re.search(r'RPATH|RUNPATH|TEXTREL',dyn) and 'BIND_NOW' in dyn and 'GNU_RELRO' in ph and 'Requesting program interpreter: /system/bin/linker64' in ph and re.search(r'GNU_STACK.* RW ',ph)
+  outputs[name]={'sha256':sha(dst),'size':dst.stat().st_size,'needed':re.findall(r'\(NEEDED\).*\[(.*)\]',dyn)}
+-print(json.dumps(outputs,indent=2),flush=True);(out/'build-receipt.json').write_text(json.dumps({'compiler':version,'objects':objs,'outputs':outputs,'registration_tested':False,'runtime_tested':False,'default_enabled':False,'qualification_traits_authorized':bool(a.evidence_lock),'evidence_lock_sha256':sha(lock)},indent=2)+'\n')
++print(json.dumps(outputs,indent=2),flush=True);(out/'build-receipt.json').write_text(json.dumps({'compiler':version,'objects':objs,'outputs':outputs,'registration_tested':False,'runtime_tested':False,'default_enabled':False,'historical_qualification_traits_authorized':bool(a.evidence_lock),'current_kernel_frame_proof':False,'evidence_lock_sha256':sha(lock)},indent=2)+'\n')
+--- /dev/null
++++ b/tests/test_historical_lock.cpp
+@@ -0,0 +1,15 @@
++#include "PublicEvidenceLock.h"
++#include <cassert>
++#include <cstring>
++int main(int argc,char**) {
++    using namespace flame::public_c2;
++    assert(argc==1||argc==2);
++    assert(kPriorEvidenceOnly);
++    if(argc==1) assert(!completeEvidence());
++    else {
++        assert(completeEvidence());
++        assert(strcmp(kPriorEvidenceRelease,kKernel)!=0);
++        assert(sha256Literal(kKernelNotesSha256));
++        assert(kWidth==320&&kHeight==192&&kFps==8);
++    }
++}
