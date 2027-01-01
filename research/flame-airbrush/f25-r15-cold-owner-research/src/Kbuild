@@ -1,0 +1,1 @@
+obj-y := cold-id.o lease.o

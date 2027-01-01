@@ -1,0 +1,12 @@
+Isolated 7 ARM64 objects:
+src/cold-id.o:                               ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), with debug_info, not stripped
+src/lease.o:                                 ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), with debug_info, not stripped
+modified/drivers/base/bus.o:                 ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), with debug_info, not stripped
+modified/drivers/pinctrl/qcom/pinctrl-msm.o: ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), with debug_info, not stripped
+modified/drivers/i2c/busses/i2c-qcom-geni.o: ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), with debug_info, not stripped
+modified/drivers/of/base.o:                  ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), with debug_info, not stripped
+modified/drivers/of/dynamic.o:               ELF 64-bit LSB relocatable, ARM aarch64, version 1 (GNU/Linux), with debug_info, not stripped
+Sequence host:
+17 cold sequence cases PASS. No hardware test.
+Compiled DTB (not included in source only):
+88186790e9478560bec8645972bea51de2b3b7a6e6ef46a6425c5c522040dcdd  cold-id-only.dtb

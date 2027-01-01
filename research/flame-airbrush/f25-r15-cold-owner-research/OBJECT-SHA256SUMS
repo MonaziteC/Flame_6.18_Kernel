@@ -1,0 +1,7 @@
+cb7f9c57c491620d4c1e2ec07342d07a4264eba11269f1d8757b1a9b1d0d0ca4  src/cold-id.o
+2369d7f98ce6d37d6f5427a87f77069a76a3a0597a082ea8e2cd009d9a39ae24  src/lease.o
+3ba4b669a7cb873e91966019a373f3ff9a0aaf3605dcdbb592bba6a7432e659a  modified/drivers/base/bus.o
+08d538cd5271320e53e73729b8022bcb0429c7afd91b9f5b3ac0c61f14be4570  modified/drivers/pinctrl/qcom/pinctrl-msm.o
+7f033a28fbf42563ca325f243b15a9686e6ad3431904178e2bec1781bb42db48  modified/drivers/i2c/busses/i2c-qcom-geni.o
+a6633f0e85f34e6a21f1abc78ed5914d5f00e8a6e42586ca1e6462b45126fba8  modified/drivers/of/base.o
+6fc0a13b72e1ca05d0b6b91a3ffd62796af922961908f75d2b5f70920accef38  modified/drivers/of/dynamic.o
