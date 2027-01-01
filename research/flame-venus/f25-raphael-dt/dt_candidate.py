@@ -60,6 +60,9 @@ def opppath(n): return PROVIDERS["rpmh"]+f"/opp-table/opp{n}"
 def sha(raw): return hashlib.sha256(raw).hexdigest()
 def check_base(b):
     assert sha(b.raw)==PIN, "R7 DTB SHA mismatch; no opportunistic rebasing"
+    check_layout(b)
+
+def check_layout(b):
     b.assertprop("/","model",strs("Google Pixel 4"))
     b.assertprop("/","qcom,msm-id",be(339,0x20000))
     b.assertprop("/","qcom,board-id",be(0x61e05,0))
