@@ -1,0 +1,339 @@
+--- a/fts.c
++++ b/fts.c
+@@ -229,7 +229,8 @@
+ 	if (sscanf(buf, "%100s %d %d", path, &mode[0], &mode[1]) >= 1) {
+ 		pr_info("%s: file = %s, force = %d, keep_cx = %d\n", __func__,
+ 			path, mode[0], mode[1]);
+-		fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true);
++		if (fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true) < 0)
++			return -EBUSY;
+ 
+ 		if (info->sensor_sleep)
+ 			ret = ERROR_BUS_WR;
+@@ -382,7 +383,7 @@
+ 		pr_err("%s: bus is not accessible.\n", __func__);
+ 		written += scnprintf(buf, PAGE_SIZE,
+ 				     "Bus is not accessible.\n");
+-		goto exit;
++		return written;
+ 	}
+ 
+ 	written += scnprintf(buf + written, PAGE_SIZE - written,
+@@ -644,7 +645,6 @@
+ 	if (fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true) < 0) {
+ 		res = ERROR_BUS_WR;
+ 		pr_err("%s: bus is not accessible.", __func__);
+-		fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, false);
+ 		return count;
+ 	}
+ 
+@@ -794,7 +794,6 @@
+ 	if (fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true) < 0) {
+ 		res = ERROR_BUS_WR;
+ 		pr_err("%s: bus is not accessible.", __func__);
+-		fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, false);
+ 		return count;
+ 	}
+ 
+@@ -872,7 +871,6 @@
+ 	if (fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true) < 0) {
+ 		res = ERROR_BUS_WR;
+ 		pr_err("%s: bus is not accessible.\n", __func__);
+-		fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, false);
+ 		return count;
+ 	}
+ 
+@@ -950,7 +948,6 @@
+ 	if (fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true) < 0) {
+ 		res = ERROR_BUS_WR;
+ 		pr_err("%s: bus is not accessible.\n", __func__);
+-		fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, false);
+ 		return count;
+ 	}
+ 
+@@ -1037,7 +1034,6 @@
+ 	if (fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true) < 0) {
+ 		res = ERROR_BUS_WR;
+ 		pr_err("%s: bus is not accessible.\n", __func__);
+-		fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, false);
+ 		return count;
+ 	}
+ 
+@@ -1183,7 +1179,6 @@
+ 		res = ERROR_BUS_WR;
+ 		pr_err("%s: bus is not accessible.\n", __func__);
+ 		scnprintf(buf, PAGE_SIZE, "{ %08X }\n", res);
+-		fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, false);
+ 		return count;
+ 	}
+ 
+@@ -1310,7 +1305,6 @@
+ 	if (fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true) < 0) {
+ 		res = ERROR_BUS_WR;
+ 		pr_err("%s: bus is not accessible.\n", __func__);
+-		fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, false);
+ 		return count;
+ 	}
+ 
+@@ -1885,7 +1879,6 @@
+ 		res = ERROR_BUS_WR;
+ 		pr_err("%s: bus is not accessible.\n", __func__);
+ 		scnprintf(buf, PAGE_SIZE, "{ %08X }\n", res);
+-		fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, false);
+ 		mutex_unlock(&info->diag_cmd_lock);
+ 		return 0;
+ 	}
+@@ -2434,7 +2427,8 @@
+ 		goto err_args;
+ 	}
+ 
+-	fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true);
++	if (fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true) < 0)
++		return -EBUSY;
+ 
+ 	ret = production_test_main(info->board->limits_name, 1,
+ 				   SPECIAL_FULL_PANEL_INIT, &tests,
+@@ -2473,7 +2467,8 @@
+ 	int addr = 0;
+ 	int i = 0;
+ 
+-	fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true);
++	if (fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, true) < 0)
++		return -EBUSY;
+ 
+ 	res = fts_writeReadU8UX(FTS_CMD_HW_REG_R, ADDR_SIZE_HW_REG,
+ 				ADDR_FLASH_STATUS, &control_reg,
+@@ -4008,10 +4003,8 @@
+ 	/* It is possible that interrupts were disabled while the handler is
+ 	 * executing, before acquiring the mutex. If so, simply return.
+ 	 */
+-	if (fts_set_bus_ref(info, FTS_BUS_REF_IRQ, true) < 0) {
+-		fts_set_bus_ref(info, FTS_BUS_REF_IRQ, false);
++	if (fts_set_bus_ref(info, FTS_BUS_REF_IRQ, true) < 0)
+ 		return IRQ_HANDLED;
+-	}
+ 
+ 	/* prevent CPU from entering deep sleep */
+ 	cpu_latency_qos_update_request(&info->pm_qos_req, 100);
+@@ -4167,7 +4160,10 @@
+ 	struct fts_ts_info *info = container_of(fwu_work, struct fts_ts_info,
+ 						fwu_work);
+ 
+-	fts_set_bus_ref(info, FTS_BUS_REF_FW_UPDATE, true);
++	if (fts_set_bus_ref(info, FTS_BUS_REF_FW_UPDATE, true) < 0) {
++		dev_err(info->dev, "initial sensing could not acquire touch bus\n");
++		return;
++	}
+ 	fts_fw_update(info);
+ 	fts_set_bus_ref(info, FTS_BUS_REF_FW_UPDATE, false);
+ }
+@@ -4399,7 +4395,10 @@
+ static int fts_init_sensing(struct fts_ts_info *info)
+ {
+ 	int error = 0;
+-	error |= fts_interrupt_install(info);	/* register event handler */
++	error = fts_interrupt_install(info);
++	if (error)
++		return error;
++	/* IRQ installed; status below is published only after sensing succeeds. */
+ 	error |= fts_mode_handler(info, 0);	/* enable the features and
+ 						 * sensing */
+ 	error |= fts_enableInterrupt(true);	/* enable the interrupt */
+@@ -4407,6 +4406,8 @@
+ 	if (error < OK)
+ 		pr_err("%s Init after Probe error (ERROR = %08X)\n",
+ 			__func__, error);
++	else
++		WRITE_ONCE(info->flame_sense_ready, true);
+ 
+ #ifdef CONFIG_TOUCHSCREEN_HEATMAP
+ 	heatmap_enable();
+@@ -4729,6 +4730,13 @@
+ 
+ 	mutex_lock(&info->bus_mutex);
+ 
++	/* No acquisition/transition while system PM owns the bus. It
++	 * only enters with zero real references; there is nothing to put. */
++	if (info->flame_pm_blocked) {
++		mutex_unlock(&info->bus_mutex);
++		return -EBUSY;
++	}
++
+ 	if ((enable && (info->bus_refmask & ref)) ||
+ 	    (!enable && !(info->bus_refmask & ref))) {
+ 		pr_debug("%s: reference is unexpectedly set: mask=0x%04X, ref=0x%04X, enable=%d.\n",
+@@ -4759,6 +4767,10 @@
+ 		if (info->sensor_sleep) {
+ 			pr_err("%s: Failed to wake the touch bus: mask=0x%04X, ref=0x%04X, enable=%d.\n",
+ 			       __func__, info->bus_refmask, ref, enable);
++			mutex_lock(&info->bus_mutex);
++			info->bus_refmask &= ~ref;
++			fts_aggregate_bus_state(info);
++			mutex_unlock(&info->bus_mutex);
+ 			result = ERROR_TIMEOUT;
+ 		}
+ 	}
+@@ -5557,6 +5569,13 @@
+ 
+ 	struct fts_ts_info *info = dev_get_drvdata(&(client->dev));
+ 
++	/* Balance our extra IRQ mask before unbind, even if scan recovery
++	 * had failed. Keep the ordinary driver mask active for teardown. */
++	if (info->flame_pm_blocked) {
++		fts_enableInterrupt(false);
++		enable_irq(info->client->irq);
++		info->flame_pm_blocked = false;
++	}
+ 	/* Force the bus active throughout removal of the client */
+ 	fts_set_bus_ref(info, FTS_BUS_REF_FORCE_ACTIVE, true);
+ 
+@@ -5620,25 +5639,114 @@
+ }
+ 
+ #ifdef CONFIG_PM
++/*
++ * The floral 6.18 port has no DRM notifier or touch "panel" phandle.
++ * SCREEN_ON here is a permanent probe reference, not a display-state
++ * sensor. Never synthesize blank/unblank (especially in always-on
++ * display) or send the AP-owned SPI bus to an unnegotiated SLPI owner.
++ * System PM itself is the transaction boundary; SPI parent is still up.
++ */
++static bool flame_uses_ap_pm(struct device *dev)
++{
++	return !IS_ENABLED(CONFIG_TOUCHSCREEN_TBN) &&
++		of_machine_is_compatible("google,floral-sm8150") &&
++		of_device_is_compatible(dev->of_node, "st,fts") &&
++		!of_property_present(dev->of_node, "panel");
++}
++
++/* One independent host IRQ disable depth is held while blocked.
++ * Keep the controller configuration, hardware features and bus master.
++ * On failure, do not silently pass PM or allow more bus traffic. */
++static int flame_restore_scan(struct fts_ts_info *info)
++{
++	int ret = setScanMode(SCAN_MODE_ACTIVE, info->flame_resume_scan);
++
++	if (ret < OK) {
++		mutex_lock(&info->bus_mutex);
++		info->flame_pm_fault = true;
++		mutex_unlock(&info->bus_mutex);
++		dev_err(info->dev, "flame-pm: active scan restore failed %#x; IRQ remains masked\n", ret);
++		return -EIO;
++	}
++	mutex_lock(&info->bus_mutex);
++	info->flame_pm_blocked = false;
++	mutex_unlock(&info->bus_mutex);
++	enable_irq(info->client->irq);
++	return 0;
++}
++
+ static int fts_pm_suspend(struct device *dev)
+ {
+ 	struct fts_ts_info *info = dev_get_drvdata(dev);
++	unsigned int refs;
++	int ret, restore;
+ 
+-	if (info->bus_refmask)
+-		pr_warn("%s: bus_refmask 0x%X\n", __func__, info->bus_refmask);
+-
+-	if (info->resume_bit == 1 || info->sensor_sleep == false) {
+-		pr_warn("%s: can't suspend because touch bus is in use!\n",
+-			__func__);
+-		return -EBUSY;
++	mutex_lock(&info->bus_mutex);
++	refs = info->bus_refmask;
++	if (info->flame_pm_fault || info->flame_pm_blocked) {
++		ret = info->flame_pm_fault ? -EIO : -EBUSY;
++		goto unlock;
+ 	}
++	/* Leave negotiated OEM/display-owned suspend on its original path. */
++	if (!flame_uses_ap_pm(dev)) {
++		ret = (refs || info->resume_bit == 1 || !info->sensor_sleep) ?
++			-EBUSY : 0;
++		goto unlock;
++	}
++	/* Only the inert screen sentinel can be discounted. IRQ/FW/sysfs,
++	 * wake gestures, alternate scan modes, diagnostic simulation and
++	 * incomplete initialization must not be treated as idle. */
++	if (refs != FTS_BUS_REF_SCREEN_ON || !READ_ONCE(info->flame_sense_ready) ||
++	    !READ_ONCE(info->irq_enabled) || info->resume_bit != 1 ||
++	    info->sensor_sleep || info->gesture_enabled ||
++	    READ_ONCE(info->touchsim.is_running) || (info->mode >> 24) != SCAN_MODE_ACTIVE ||
++	    !((info->mode >> 16) & 0xff)) {
++		ret = -EBUSY;
++		goto unlock;
++	}
++	info->flame_resume_scan = (info->mode >> 16) & 0xff;
++	info->flame_pm_blocked = true;
++	mutex_unlock(&info->bus_mutex);
+ 
++	/* A threaded handler can be waiting for bus_mutex. Never hold
++	 * bus_mutex across disable_irq() (which drains the handler). */
++	disable_irq(info->client->irq);
++	ret = setScanMode(SCAN_MODE_ACTIVE, 0);
++	if (ret >= OK)
++		ret = flushFIFO(); /* checks the firmware's FLUSH echo */
++	if (ret < OK) {
++		restore = flame_restore_scan(info);
++		dev_err(dev, "flame-pm: quiesce failed %#x (restore=%d)\n", ret, restore);
++		return -EIO;
++	}
++	release_all_touches(info);
++	dev_info(dev, "flame-pm: AP scan stopped, FIFO flushed; refs=%#x\n", refs);
+ 	return 0;
++unlock:
++	mutex_unlock(&info->bus_mutex);
++	if (ret)
++		dev_warn_ratelimited(dev, "flame-pm: suspend refused %d refs=%#x\n", ret, refs);
++	return ret;
+ }
+ 
+ static int fts_pm_resume(struct device *dev)
+ {
+-	return 0;
++	struct fts_ts_info *info = dev_get_drvdata(dev);
++	bool blocked, fault;
++	int ret;
++
++	mutex_lock(&info->bus_mutex);
++	blocked = info->flame_pm_blocked;
++	fault = info->flame_pm_fault;
++	mutex_unlock(&info->bus_mutex);
++	if (fault)
++		return -EIO;
++	if (!blocked)
++		return 0;
++	ret = flame_restore_scan(info);
++	if (!ret)
++		dev_info(dev, "flame-pm: AP scan restored; IRQ enabled\n");
++	return ret;
+ }
+ 
+ static SIMPLE_DEV_PM_OPS(fts_pm_ops, fts_pm_suspend, fts_pm_resume);
+--- a/fts.h
++++ b/fts.h
+@@ -436,6 +436,11 @@
+ 
+ 	struct mutex bus_mutex;	/* Protect access to the bus */
+ 	unsigned int bus_refmask; /* References to the bus */
++	/* R14: guarded by bus_mutex except sense_ready (published at init). */
++	bool flame_pm_blocked;
++	bool flame_pm_fault;
++	bool flame_sense_ready;
++	u8 flame_resume_scan;
+ 
+ 	int resume_bit;	/* Indicate if screen off/on */
+ 	int fwupdate_stat;	/* Result of a fw update */
+--- a/fts_proc.c
++++ b/fts_proc.c
+@@ -822,8 +822,8 @@
+ 		if (driver_test_buff)
+ 			limit = scnprintf(driver_test_buff, size, "{ %08X }\n",
+ 					  res);
+-		fts_set_bus_ref(info, FTS_BUS_REF_SYSFS, false);
+-		goto ERROR;
++		/* No allocation or reference belongs to this writer yet. */
++		return -EBUSY;
+ 	}
+ 
+ 	if (count < 2) {

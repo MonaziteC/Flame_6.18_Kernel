@@ -1,0 +1,20 @@
+# F25 R13 → R14 FTM5 AP-owned system sleep
+Target: Pixel 4 flame only, pinned floral R13 DT + 6.18.39 R13 kernel ABI. No system/vendor modification. The deliverable is one early RAM module; never hot-reload a boot-critical input driver or substitute this into an arbitrary running kernel.
+
+## Why
+R13's traced `spi0.0` FTS PM refusal is reproducible with just its initial SCREEN_ON reference (0x1). The upstream-OEM panel notifier was commented out in the port, the real R13 DT does not connect this touch device to a DRM panel phandle, and there is no TBN. 0x1 is not proof that the screen is on. Clearing this bit would asynchronously reset the controller and switch GPIO126 to SLPI without ownership negotiation. This patch does neither. It does not attribute unrelated boot animation restarts to FTS or SSC.
+
+## What changes
+- For the matching floral/ST DT only (no `panel` property, no configured TBN) the system PM lifecycle owns a temporary independent IRQ-disable depth. It does not synthesize display blank/unblank notifications. AOD and screen-on/off while the AP is awake keep the original behavior. This is not an implementation of OEM display-off gesture/CHRE handover.
+- No genuine IRQ, SYSFS, FW_UPDATE or FORCE_ACTIVE reference can be present. Input hardware initialization, actual scan mode, disabled gestures, enabled IRQ and absence of touch simulation must all be verified. Only the stable screen sentinel is permitted. New acquisitions are gated while PM owns the controller. Failed acquisition does not release a different caller's reference.
+- Wait for in-flight IRQ at `disable_irq()` outside `bus_mutex`; send scan OFF, check write, issue FIFO FLUSH and require its firmware echo, release stale MT slots. No GPIO master switch, reset, rail changes or synthetic success. The screen sentinel and userspace scan configuration remain intact.
+- On wake **or if another device aborts suspend**, restore the saved active scan mask and balance the IRQ depth. A failing stop/flush returns -EIO even when rollback succeeds. If scan restore itself fails, log and withhold further accesses and IRQ until recovery; do not advertise success. Existing unbind teardown balances the extra IRQ mask. Do not repeatedly retry such a failure.
+- If firmware gestures are enabled, veto suspend in this fallback rather than silently breaking negotiated touch-to-wake. No promise of wake gestures. Distinct sensor/Touch/GPU/codec outcomes must not be collapsed into one result.
+
+## Reproduce
+Use R13's actual generated `ext/fts`. The prepared FTS tar is SHA256 `646a48855cae9ff6c4e643e308ddc277f929a5f2e7a38b7b2211962114c033ab`, recovered by R13's `research/flame-joint/f25-r13-paced-runner/prepare_early.py`. R13's prepare disables firmware flashing. Verify the generated base files against `before.sha256`. Apply patch with `-p1` at `ext/fts`; result pins in `after.sha256`. The kernel image and touchscreen DT are unchanged. On a prepared R13 tree run `build-module.sh` as documented in its usage. Differing absolute Kbuild paths may affect DWARF/build-id. Avoid claiming bit-identical binaries across different toolchain/output layouts.
+
+## Host verification and limits
+Compiled, linked, modposted and generated split BTF with real ARM64 R13 Kbuild+LLVM19. Independent readelf compared every imported CRC, baseline metadata and ELF sections. libbpf relocated actual linked split BTF against the pinned R13 vmlinux. Mocked-fault tests compile and execute the PM callback bodies themselves. No actual phone action was performed; host tests do not establish that either suspend or touch is fixed on-device.
+
+One joint real run: prove same boot/Android epoch and baseline first; take pre/post suspend stats and read device logs. Require a real suspend success (not just absence of a crash), paired 'AP scan stopped' / 'AP scan restored' logs per cycle, no EBUSY/EIO from FTS, expected touch input after resume, and no soft reboot. Pure screen-off without entering PM is not a passing suspend. Venus/Codec2 native and framework decoding require independent frame evidence.
