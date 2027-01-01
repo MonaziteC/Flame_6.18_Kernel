@@ -1,0 +1,11 @@
+{
+  "elf_bytes": 994552,
+  "elf_sha256": "87a203dfd812917eeccc592ff3f4ab5b1af9c8eb5b944f7a92689815afaaf995",
+  "gate_object_sha256": "d9a830dbc75aa4baddaeb0077b7733b0156e0dc77f9793f9f269c102e7b1ed3b",
+  "helper_sha256": "74300056a05b96f6be9f18a2c33e6cdd76530471cfe05fabc492e87b8d5cda8b",
+  "kernel_release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r13-joint",
+  "native_receipt_path": "/data/local/tmp/flame-r13-native-c2.proof",
+  "public_registered": false,
+  "runtime_tested": false,
+  "source_sha256": "d670b70db4f9ea7b4981b9de5ed93e3d59e99c8096750a6f276259c58cf09bcf"
+}

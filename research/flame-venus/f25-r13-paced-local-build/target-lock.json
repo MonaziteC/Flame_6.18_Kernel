@@ -1,0 +1,48 @@
+{
+  "archives": {
+    "libflame-b64-source.a": "3458f79ff443c043367370ee547bd287dd69c5fe21497d7642a783cef033a04e",
+    "libflame-chrome-source.a": "1cd7fd97e5f4c6199070a383befbdd26e390bb45ddc6173bba41a49e1f1b65e1",
+    "libflame-event-source.a": "000673e09dd34eaf931356aadc330ec07d643d5596379e8a30953965d3de0396"
+  },
+  "compiler": "Android (14054843, +pgo, +bolt, +lto, +mlgo, based on r574158) clang version 21.0.0 (https://android.googlesource.com/toolchain/llvm-project 9f872551d3c681d06fd303b36f16ed5c274735eb)",
+  "elf_bytes": 994688,
+  "elf_sha256": "488f4f68684fbe5df332e277cf9fe2b0d0380dbdbe4da4048c395deccf9f1600",
+  "kernel_release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r12-ssc-venus",
+  "objects": {
+    "Common": "d2ba9e65dbdf2424a2b587301b734c668e4b7b0cc9f8308caf0b990bbd2c3c5f",
+    "ComponentStore": "c3fb1145056a161e3d1fabbbe20ca6f5d9c79c05b419eab33cdcda51018252c5",
+    "DecodeComponent": "ded86199747b191f1f02715c8d3163244298088718387f5b05226cd4f6358f4f",
+    "DecodeInterface": "5be23c107f2257edf4685f8c8431becd91d83cbb4f0d392d7697544481eb9482",
+    "FlameC2LocalGate": "27ce922aa9500245172097c7f2f03b6e1c990d3a0f23b70197ea279895900a55",
+    "Fourcc": "e1edd9dd84211916372875ac92c5db1f5f8d79be6b23be5aabfa4ffde6040a8f",
+    "H264": "e17cddecc1ef010ce7118dd06930e2dddbe8c34d638b351cc0a6e73b17fd5a4f",
+    "H264NalParser": "87f4dbd77edf49f5b02f80a4ebcb0fa1d90e52ee83127908db7c554539d08bf2",
+    "HEVCNalParser": "0c8d8084b59193fc8387afd0eb4461dda46769389b35acafc88900392d760c97",
+    "NalParser": "2f264cafaf280ee5da4d752e1d7a7b5abf69fa347648d66b79069d7d745c15ec",
+    "V4L2ComponentCommon": "c5e4bc36b58f203f994187663014e72cf723e731ef72539acc2ee5659c03951a",
+    "V4L2ComponentFactory": "95c5bc727aca2ce3984df8dea7d90da6d823c22a6b47fbff88800eb55c7c04c3",
+    "V4L2ComponentStore": "06d5333578084ade2d871ec4dc3b3800b72c6a2767eceb2018b951c281208400",
+    "V4L2DecodeComponent": "9691f85822b5d6a13a549d8bd95f7777a0ae3cdb9f30619411879abe7df52c30",
+    "V4L2Decoder": "af81ec0c16b5cfbad088cf0712bc08c13aa3c9c3d75fa3868d8b5b0fe419d6ed",
+    "V4L2Device": "0d440628d40b9ad1b8122d48283aac1955f3a3027b75dbc928bf43cf69c01ada",
+    "V4L2DevicePoller": "23229bb8860c2a68b19a7bb12a2ea8e6a1f9ea37b3272dcfda1403d3ca3b6fe9",
+    "VideoDecoder": "64dbd5f73d2f329d3ac6d6750fd89673d8dda0004db61f109a804f128f80a0ba",
+    "VideoFrame": "c18371e3b77cd06941f8c6ace1e0fdcb37df56120e79beda12ec28a9158aa619",
+    "VideoFramePool": "6fd5ae7ed40fb0a9ccf89583f010e1cec478f045c9c6cec199c0874762890f9b",
+    "VideoPixelFormat": "b04e9db6d30654012387864ee4a472e27fc230edfe49a95a2c2b753446417e70",
+    "VideoTypes": "2bcec102a37d5c2f68b9185f562341bf15ddc38bf4eaadbd5f15c129cdce6035",
+    "c2_local_proof": "e64ccc8964761d52a09f2a3884d9ccc4c79c9e7827d564fdb68d6dc8cdf8f691"
+  },
+  "original_build": {
+    "archives": {
+      "libflame-b64-source.a": "3458f79ff443c043367370ee547bd287dd69c5fe21497d7642a783cef033a04e",
+      "libflame-chrome-source.a": "7c2797bb30c1af94411d3f5322048bf15036dbb8be8e41da5230d2a0f63537d5",
+      "libflame-event-source.a": "872e78192f92ae856e7ad071f7aeb771be2824714d584f5d787457d5f8df509d"
+    },
+    "elf_bytes": 994680,
+    "elf_sha256": "ea328f004ce60a9a8b036c2987bdf2e86a9833a7e28075e38b526bf564d1ad21"
+  },
+  "public_registered": false,
+  "runtime_tested": false,
+  "target": "Android AArch64 release-bound local proof only"
+}
