@@ -9,7 +9,7 @@ Keep this directory separate from R12 vendor and boot packaging.
 ## Scope and prerequisites
 
 This offline B0 normal-ROM experiment includes a PCI endpoint driver and
-a separate ACK QCOM host patch. No userspace entry point, automatic DMA or
+a separate ACK QCOM host patch. No automatic DMA or
 boot-time power. The PCIe1 controller, PHY and cold profile remain disabled.
 The profile deliberately has no expected PMIC revision. An enabled controller
 without an enabled, independently identified profile fails before PON.
@@ -114,3 +114,15 @@ The unchanged engine.inc body runs against fake registers in 14 host scenarios
 doorbell ordering, clearing only channel 0, override readback, simultaneous
 abort and done, timeout, late IRQ, stuck status, link loss and second-chunk
 abort. Mocked locks and completion do not model concurrent hardware timing.
+
+## Manual identification source
+
+The built-in experiment adds an explicit privileged driver attribute for
+a single PMIC observation per driver lifetime. The host must be disabled,
+the board and DT flag must match, and the I2C address and GPIOs must be
+available. Both READY and PON must initially read low. The operation asserts
+PON, waits for READY, reads register zero twice, then attempts PON low and
+verifies READY low. It can fail to turn off on a hardware fault. No automatic
+PMIC ID acceptance, output rail enable, PCI enumeration, or DMA is triggered.
+Check-Flame reads only the cached result. No SELinux grants are included.
+Run identity-test.sh for the 12 mocked measurement paths.

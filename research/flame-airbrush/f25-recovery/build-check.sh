@@ -18,7 +18,7 @@ for f in "$dir/pcie-qcom.c" "$dir/Makefile" "$q"; do
     cp "$src/$f" "$f"
 done
 patch -p1 --fuzz=0 < "$here/0001-floral-host.patch"
-for f in cold.h flame-cold.h sequence.h flame_ab.h flame_ab.c endpoint.inc engine.inc irq.h span.h; do
+for f in cold.h flame-cold.h sequence.h flame_ab.h flame_ab.c endpoint.inc identify.inc engine.inc irq.h span.h; do
     test ! -e "$dir/$f"
     cp "$here/$f" "$dir/"
 done
@@ -36,7 +36,7 @@ done
 cd "$dest/out"
 ld.lld -r "$dir/pcie-qcom.o" "$dir/flame_ab.o" drivers/i2c/busses/i2c-qcom-geni.o -o abc-integration.o
 llvm-nm abc-integration.o >abc-symbols
-for fn in ab_endpoint_probe abc_prepare flame_ab_irq geni_i2c_probe; do
+for fn in identify_store pmic_result_show ab_endpoint_probe abc_prepare flame_ab_irq geni_i2c_probe; do
     grep -w "$fn" abc-symbols
 done
 bash "$here/check-dtb.sh" arch/arm64/boot/dts/qcom/sm8150-google-flame.dtb

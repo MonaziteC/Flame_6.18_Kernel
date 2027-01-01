@@ -23,6 +23,7 @@
 	/delete-property/ enable-gpio;
 	pinctrl-0 = <&ab_clkreq &ab_reset &ab_pon &ab_fw &ab_inputs>;
 	google,flame-abc-single-bar;
+	google,abc-manual-id;
 	google,abc-profile = <&abc_profile>;
 	ab-ready-gpios = <&pm8150l_gpios 10 GPIO_ACTIVE_HIGH>;
 	ab-pmic-ready-gpios = <&pm8150l_gpios 11 GPIO_ACTIVE_HIGH>;

@@ -114,7 +114,9 @@ static const struct pci_device_id ab_endpoint_ids[] = {
 	{ PCI_DEVICE(0x1ae0, 0xabcd) }, {}
 };
 MODULE_DEVICE_TABLE(pci, ab_endpoint_ids);
+#include "identify.inc"
 static struct pci_driver ab_driver = {
+	.groups = ab_id_groups,
 	.name = "flame_abc",
 	.id_table = ab_endpoint_ids,
 	.probe = ab_endpoint_probe,

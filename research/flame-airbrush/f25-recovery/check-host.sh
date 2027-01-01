@@ -8,3 +8,4 @@ for test in test cold_test data_test mmio_test; do
         -no-pie "$test.c" -o "$scratch/$test"
     ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$scratch/$test"
 done
+bash identity-test.sh
