@@ -28,7 +28,7 @@ static int change(void *ptr, unsigned int i, int enable)
 	}
 	if (delay)
 		fsleep(delay);
-	if (i == SMPS2)
+	if (i == SMPS2 && b->s60_us)
 		fsleep(b->s60_us);
 	return 0;
 }
@@ -43,7 +43,7 @@ int flame_ab_on(struct ab_board *b, struct i2c_client *c, u8 expected)
 		return -ENODEV;
 	if (b->seq.held)
 		return -EBUSY;
-	if (!b->ldo5_us || !b->s60_us || !b->smps2_us)
+	if (b->ldo4_us != 8000 || b->ldo5_us || b->s60_us || b->smps2_us)
 		return -EINVAL;
 	for (i = 0; i < AB_COUNT; i++)
 		if (IS_ERR_OR_NULL(b->rail[i]))
@@ -326,3 +326,4 @@ int flame_ab_plan(const struct ab_map *m, struct ab_chunk *chunks,
 }
 
 #include "engine.inc"
+#include "endpoint.inc"

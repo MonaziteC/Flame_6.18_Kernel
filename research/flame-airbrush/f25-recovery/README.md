@@ -8,19 +8,52 @@ Keep this directory separate from R12 vendor and boot packaging.
 
 ## Scope and prerequisites
 
-This is a linkable kernel component. No bus registration, init action, userspace
-entry point or automatic DMA submission. No automatic power at boot. Include flame-ab.dtsi
-after the board DTS for offline checks only. The disabled PCIe1 controller uses
-PM8150L GPIO2 active-low and CLKREQ on TLMM103. WAKE is unconnected.
-TLMM102 stays with the camera MAX77826. Verify bootloader pin state before use.
+This offline B0 normal-ROM experiment includes a PCI endpoint driver and
+a separate ACK QCOM host patch. No userspace entry point, automatic DMA or
+boot-time power. The PCIe1 controller, PHY and cold profile remain disabled.
+The profile deliberately has no expected PMIC revision. An enabled controller
+without an enabled, independently identified profile fails before PON.
+TLMM102 stays with camera MAX77826. PERST is PM8150L GPIO2 active-low.
+The unused generic TLMM104 enable property is removed.
 
-A future board owner must zero-initialize all structures, serialize operations,
-validate board revision, supply voltages, PON/READY and reset, and provide
-verified chip ID and shutdown delays in microseconds. Never learn the expected
-ID from the same read. Supply regulator handles in sequence.h order. This
-implements the full-on transition only. On failure inspect seq.rollback and
-retry off until held is zero before releasing handles. The SPI function is
-limited to single aligned FSM reads on a trusted bus and address.
+## Cold enumeration design
+
+The board-specific host path owns I2C18 address 0x66 exclusively. Never
+combine it with another S2MPG01 driver. It uses the OEM staging driver
+register sequence, keeping PERST asserted until rails and LN_BB_CLK2 are up.
+PON is TLMM29, PMIC READY is PM8150L GPIO11, FW PATCH GPIO1 stays low.
+The OEM normal profile allows zero SMPS2/LDO5/S60 delays and requires
+8000 us after LDO4. The legacy regulator helper is a separate alternative
+and is not called by this host path. The host checks PWRGOOD after PERST
+release. Endpoint probe waits for PM8150L GPIO10 and verifies PCI identity,
+direct 0001:01:00.0 topology, DMA IOMMU domain and BAR0 length. It reserves
+32 MSI vectors and requests channel zero indices 15 and 23 with pci_irq_vector.
+Single BAR0 offsets follow abc-pcie.h and abc-pcie-sfr.h (ML3_DEV).
+The endpoint registers before the host for a built-in build. Missing or
+unbound endpoints trigger host teardown. Keep bus mastering off until DDR
+training, reserved memory and client ownership are established.
+
+This is not production power management. The opt-in host rejects suspend
+to keep sleeping I2C out of noirq. PMIC fault interrupts, shutdown across
+reset, retention, DDR training, firmware/client paths, chip revision and
+hardware timing are unverified. Do not enable on a phone. No alternate OTP
+boot. If a rail cannot be released, rollback stops to preserve dependencies
+and the host logs the failure. No claim of safe physical shutdown on I2C loss.
+
+## Offline checks
+
+    bash check-host.sh
+    bash build-check.sh "$KERNEL" "$OUT/.config" /fresh/abc-check
+
+Use ACK 3dd93d5f1 with the Flame board DTS, Clang 19, kernel host tools,
+dtc/fdtget and a new scratch path outside the source. The helper stages a
+shadow tree, enables GENI I2C in its own config, builds the three ARM64
+objects and Flame DTB, performs a relocatable link and checks DT wiring.
+No final vmlinux, boot image or device test. The prepared local config lacked
+GENI I2C. Check other GENI buses for duplicate external drivers on integration.
+The PMIC fake injects failures into all 39 initial register operations,
+including writes that reached hardware before error, and checks rollback.
+The DT gate rejected a synthetic TLMM102 PERST collision.
 
 Create the pool only for an initialized, reserved nonzero remote DRAM range.
 Keep the pool and PCI device alive. The caller must validate endpoint topology,

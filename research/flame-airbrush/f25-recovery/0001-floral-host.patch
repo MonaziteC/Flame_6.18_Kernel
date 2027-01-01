@@ -1,0 +1,104 @@
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -281,7 +281,9 @@
+ 	struct phy *phy;
+ };
+ 
++#include "flame-cold.h"
+ struct qcom_pcie {
++	struct floral_power *abc;
+ 	struct dw_pcie *pci;
+ 	void __iomem *parf;			/* DT parf */
+ 	void __iomem *mhi;
+@@ -1366,7 +1368,13 @@
+ 
+ 	qcom_pcie_clear_aspm_l0s(pcie->pci);
+ 
++	ret = floral_pre(pcie->abc);
++	if (ret)
++		goto err_assert_reset;
+ 	qcom_ep_reset_deassert(pcie);
++	ret = floral_post(pcie->abc);
++	if (ret)
++		goto err_assert_reset;
+ 
+ 	if (pcie->cfg->ops->config_sid) {
+ 		ret = pcie->cfg->ops->config_sid(pcie);
+@@ -1377,7 +1385,11 @@
+ 	return 0;
+ 
+ err_assert_reset:
++	if (pcie->abc && pcie->abc->clocked)
++		abc_pgood(&pcie->abc->io, 0);
+ 	qcom_ep_reset_assert(pcie);
++	if (floral_off(pcie->abc))
++		dev_err(pci->dev, "ABC shutdown incomplete\n");
+ err_disable_phy:
+ 	qcom_pcie_phy_power_off(pcie);
+ err_deinit:
+@@ -1391,7 +1403,11 @@
+ 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+ 	struct qcom_pcie *pcie = to_qcom_pcie(pci);
+ 
++	if (pcie->abc && pcie->abc->clocked)
++		abc_pgood(&pcie->abc->io, 0);
+ 	qcom_ep_reset_assert(pcie);
++	if (floral_off(pcie->abc))
++		dev_err(pci->dev, "ABC shutdown incomplete\n");
+ 	qcom_pcie_phy_power_off(pcie);
+ 	pcie->cfg->ops->deinit(pcie);
+ }
+@@ -1969,6 +1985,9 @@
+ 			goto err_pm_runtime_put;
+ 	}
+ 
++	ret = floral_get(dev, &pcie->abc);
++	if (ret)
++		goto err_phy_exit;
+ 	platform_set_drvdata(pdev, pcie);
+ 
+ 	ret = dw_pcie_host_init(pp);
+@@ -1977,6 +1996,26 @@
+ 		goto err_phy_exit;
+ 	}
+ 
++	if (pcie->abc) {
++		struct pci_dev *ep = pci_get_domain_bus_and_slot(1, 1, 0);
++		bool bound = false;
++
++		if (ep) {
++			device_lock(&ep->dev);
++			bound = ep->vendor == 0x1ae0 && ep->device == 0xabcd &&
++				pci_find_host_bridge(ep->bus) == pp->bridge &&
++				ep->driver && !strcmp(ep->driver->name, "flame_abc") &&
++				pci_get_drvdata(ep) && pci_device_is_present(ep);
++			device_unlock(&ep->dev);
++			pci_dev_put(ep);
++		}
++		if (!bound) {
++			dev_err(dev, "ABC endpoint missing or unbound, powering down\n");
++			dw_pcie_host_deinit(pp);
++			ret = -ENODEV;
++			goto err_phy_exit;
++		}
++	}
+ 	qcom_pcie_icc_opp_update(pcie);
+ 
+ 	if (pcie->mhi)
+@@ -2129,7 +2168,16 @@
+ DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1000, qcom_fixup_class);
+ DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1001, qcom_fixup_class);
+ 
++/* Never access I2C from noirq. Cold-enumeration builds cannot suspend. */
++static int floral_prepare_sleep(struct device *dev)
++{
++	struct qcom_pcie *pcie = dev_get_drvdata(dev);
++
++	return pcie && pcie->abc ? -EBUSY : 0;
++}
++
+ static const struct dev_pm_ops qcom_pcie_pm_ops = {
++	.prepare = floral_prepare_sleep,
+ 	NOIRQ_SYSTEM_SLEEP_PM_OPS(qcom_pcie_suspend_noirq, qcom_pcie_resume_noirq)
+ };
+ 
