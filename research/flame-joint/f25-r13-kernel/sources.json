@@ -1,0 +1,195 @@
+{
+  "ack": "3dd93d5f1d922d5aa97103f2322c46b724c62e17",
+  "reference_repository": "bdcf68cd32c02c84356c6b2c170e9cdbec7f9c90",
+  "kernel_release": "6.18.39-4k-g3dd93d5f1d92-dirty-f25-r13-joint",
+  "release_config": "ea81082b5f68415789db98a5077fbefeb8b4f2f89310d09a2f9e8b921c02b1a4",
+  "f25_patches": {
+    "01-dts-bindings-core-fs.patch": "ece5659aa6041df1ae2854b420a411882836716c34a31b118cf81baa7568b253",
+    "02-drm-panel-camera-peripherals.patch": "cf7ed8ecf455be28fc5982091bf55c40794545188f5b363b6a56449950137e80",
+    "03-flame-security-qseecom-ion.patch": "5fc7bcd5951bc48c6db7e536e7962831c9d69230b83b78446e8b0919cbdf0a61",
+    "04-audio-flame-new-subsystems.patch": "c81b4b8471bea69ccaa7e647fb970b72280ed2b99a4105a40c87f210ceef29f7",
+    "05-audio-qdsp6-codec-machine-f25.patch": "4c13144d76f3256921cbf95fc5fbbb22b4704e3ea1fe96e814af01300595955f"
+  },
+  "history": [
+    {
+      "path": "research/coral-port/after-f18/01-fastrpc-cleanup.patch",
+      "sha256": "9564431240be134495ff08076ae976371f2c08c7cfb68f0f4e47f51cd40f0fb9"
+    },
+    {
+      "path": "research/coral-port/after-f18/02-socinfo-ssc-platform.patch",
+      "sha256": "d384a2e571b98313cead591e5c8cefea41eb4410ab28b963d3fceec17bf1faf1"
+    },
+    {
+      "path": "research/coral-port/after-f18/03-camss-qos.patch",
+      "sha256": "e1b9989f4c8a23b087ad2d87d4e06a78d6e21888c088daaefbd624cf9f7f54e2"
+    },
+    {
+      "path": "research/coral-port/after-f18/04-imx363-power-order.patch",
+      "sha256": "2c780844fd13dbe6e7021d9e3c9c6e80e17e9cf47cfa66ef3de2048c96687e06"
+    },
+    {
+      "path": "research/coral-port/after-f18/05-flame-imx363-board.patch",
+      "sha256": "5ed0fc0fe40eab1811ca4592442d50f6f8090c5194ccb5b619e7681195cd49aa"
+    },
+    {
+      "path": "research/coral-port/after-f18/06-socinfo-ssc-gate-fix.patch",
+      "sha256": "ef3c48079921878018c851707ed454950e81fc0c63f0598b73774c6de3dca0f5"
+    },
+    {
+      "path": "research/coral-port/after-f18/07-imx363-power-fault.patch",
+      "sha256": "119095dde4fa0ae3abdd1f48b3d63a9fc4d37e1a4477780a37339d025017543b"
+    },
+    {
+      "path": "research/coral-port/after-f18/08-camss-video-unwind.patch",
+      "sha256": "ae0dcd2e0c05686a027cf49c16a016800340a621ed3992588d7deb07ff9e5c3a"
+    },
+    {
+      "path": "research/coral-port/slpi-manual-next/flame-slpi-manual-boot.patch",
+      "sha256": "ca1c214d2c898c03d064b65dd080ae11850ab47f0b50eb40c6bbb91edc240411"
+    },
+    {
+      "path": "research/flame-audio/r23-f25/camera-ssc-r2/01-f25-preserve-cs35l36-limits.patch",
+      "sha256": "aecc5dacf108c17156927b9708715a934795c9f6fbb53df9220489f160996130"
+    },
+    {
+      "path": "research/flame-audio/r23-f25/camera-ssc-r2/02-f25-usb-profile1-dtb.patch",
+      "sha256": "09ac7397a185c214f535a5ea31d632b9b89b7436fccf318dd3626f799f862b21"
+    },
+    {
+      "path": "research/flame-audio/r23-f25/camera-ssc-r2/03-f25-usb-profile1-drivers.patch",
+      "sha256": "4b6fc27e9820888852fb8d1a6ff6c7b51ad3512ecd790ae5f319f13bd8d54b0d"
+    },
+    {
+      "path": "research/flame-camera/f25-raw-timing/0001-flame-csid-vfe-timing-trace.patch",
+      "sha256": "4361beb4dc06fb123f5b961fd7fa930c87f3c419e495147af7fbe2d414101d84"
+    },
+    {
+      "path": "research/flame-venus/f25-raphael-driver/0001-flame-venus-sm8150-ns-decode.patch",
+      "sha256": "ff6ed670e7c18a5a809690dc97d7b67e13913ef5ffe38acfa55a976be85d5e62"
+    },
+    {
+      "path": "research/flame-venus/f25-codec2-mmap/0002-venus-mediacodec-opt-in.patch",
+      "sha256": "14d8c5f247da0469bc22a3dcca1f77b68f5a00e81a9d8f33aebb416dbfe58a49"
+    },
+    {
+      "path": "research/flame-sensors/f25-r10-qrtr/0001-flame-slpi-qrtr-legacy-flow.patch",
+      "sha256": "870ab1af7e45835eaaa2be39e81507f7259c9eb7b00770a6a32561a291c02db9"
+    },
+    {
+      "path": "research/flame-sensors/f25-r10-recovery/0001-flame-slpi-crash-epoch.patch",
+      "sha256": "b333a6740d16ab0d04751b703bae7f0d5509e8eb8346a84b1dc053d60067426e"
+    },
+    {
+      "path": "research/flame-sensors/f25-r11-bounded-glink/0001-flame-slpi-qrtr-bounded-data.patch",
+      "sha256": "66c5d9aa42ccc9b1241a73c62ee29d6f7a797cbdb6d9d7d24345d7bfa0cb5641"
+    },
+    {
+      "path": "research/flame-venus/f25-r11-lifecycle/0001-flame-venus-irq-session-lifetime.patch",
+      "sha256": "797feacc2c0d5354622a06dc03d7944414a187314dddfff2d87e09fcd159f6aa"
+    },
+    {
+      "path": "research/flame-sensors/f25-r12-fastrpc-freezer/0001-flame-sdsp-freezer-safe-next2.patch",
+      "sha256": "835045af7e7602c666d990f000361e0a2866d931ba13fe3f08de67aed2c830f8"
+    },
+    {
+      "path": "research/flame-sensors/f25-r12-see-sleepstate/0001-flame-see-sleepstate.patch",
+      "sha256": "9590048fd3272cd40be36f7544b7c522d0d8c4a9257e93e4073588aca4d1437b"
+    },
+    {
+      "path": "research/flame-camera/f25-r12-sync/0001-flame-csid-physical-frame-sync.patch",
+      "sha256": "645a901ae8803bbe2866a0a881c7910f49197c69fd9ba24769b9b9878eec10bc"
+    }
+  ],
+  "history_final": {
+    "Documentation/devicetree/bindings/media/qcom,sm8150-camss.yaml": "25031465ad8970796aa1928d861559e8d34648e20c0ddf51d4be8e2c247f8d23",
+    "Documentation/devicetree/bindings/soc/qcom/qcom,smp2p.yaml": "8fe7f131b83b9db6e833016bb199d0da10a0a8db15d8fd82d02cb77b922bc41d",
+    "arch/arm64/boot/dts/qcom/sm8150-google-flame.dts": "274d7f53de651bf47f3522ef312bda5e5c5a409f5cc46957ae43b2a034f21b74",
+    "arch/arm64/boot/dts/qcom/sm8150.dtsi": "527d504ab416936b9741a5aa5cfbeed9d41422482a47ccd2b496c6e380e172d8",
+    "drivers/media/i2c/imx363.c": "092512e7f615be08e3e8cce24eb913caa67c8417418d132c08bf70f42d969a3a",
+    "drivers/media/platform/qcom/camss/Makefile": "6a09d106fa3a8d01d4458ec2e1ba193de05dd01688533d150cceb03d12f08b33",
+    "drivers/media/platform/qcom/camss/camss-csid-gen2.c": "edb938d70fd1e2909b88d5d5651dbfe145ac3ca377014a13db161e9332479e67",
+    "drivers/media/platform/qcom/camss/camss-csid.c": "e1b7b30510f029bc2c6b8b3fbce6e6542f0fca31ad15139a7f86598946e1698d",
+    "drivers/media/platform/qcom/camss/camss-csid.h": "0828197b41a2cf00928e0652b917a813ef893419ad9963604afc1a4cd5e2ecc1",
+    "drivers/media/platform/qcom/camss/camss-flame-sof.h": "82f629dc95e7fe16c8a01aec86613663fb2c9a5866bb69ee8a55cd84aca43853",
+    "drivers/media/platform/qcom/camss/camss-flame-timing-trace.h": "5e53a89859395fc0ab7f6e727162769435a3780918d237f32d70fecaa4510b40",
+    "drivers/media/platform/qcom/camss/camss-flame-timing.h": "1f0cc8596954308aaf3307fc980f8e33f26e633577172ebaa60727c67cdba6e0",
+    "drivers/media/platform/qcom/camss/camss-vfe-17x.c": "1faaec36b059c0be9bef13243b224e818d38f8c6faa8ac81738f77460a23e6cf",
+    "drivers/media/platform/qcom/camss/camss-vfe.h": "e902bd6698238e5978a4191f251a2e052fe708e5d7685cc08d3d1c275be4bc95",
+    "drivers/media/platform/qcom/camss/camss-video.c": "5e478016c7c8747c0f832d29285818d18b70a2c2efef7824edcf418fbea2ff65",
+    "drivers/media/platform/qcom/camss/camss.c": "c1548fd4f5efd18ce526bd663cbbed6848161d27a1666f0b9e357a9a8dd3c730",
+    "drivers/media/platform/qcom/camss/camss.h": "b60450f61f64034e3433632b07c4fae04f2dfd571b7e5820d8cf8c3cbf59d384",
+    "drivers/media/platform/qcom/venus/Makefile": "de9b0da846730f35dc027327b4179c687bf6c0c8b5a5e26fca87ce1e470c45a2",
+    "drivers/media/platform/qcom/venus/core.c": "23f97511b421a6d7436b36f8cae1c21cd5130fb8ce3006e8e44e51684503d5dd",
+    "drivers/media/platform/qcom/venus/core.h": "754cbcddb9a7e46c1ee1f69b85c6f0fa3fbc659d6b93cbf1f19e9260f1efd7cf",
+    "drivers/media/platform/qcom/venus/firmware.c": "4e7af6025ea4b894911b889042e30274df05c7a133c4688051db6eb782aac20e",
+    "drivers/media/platform/qcom/venus/firmware.h": "e825c451090429658ca7f6c74d7436887d7f70b8c5d1683e093056702cd5b13d",
+    "drivers/media/platform/qcom/venus/helpers.c": "56ef3d534c69f82446171864c8750a72cba889159b59b9f4121b6486356d2b2c",
+    "drivers/media/platform/qcom/venus/helpers.h": "42d1cf505525a648d396d1ed371f7656addbd469b9abed1f8090b080a714899f",
+    "drivers/media/platform/qcom/venus/hfi.c": "4bdc07ebcb0036a86f12348021554767043887767b53299dae75c540bec13796",
+    "drivers/media/platform/qcom/venus/hfi.h": "816c09b1b8df73d6fa9afc2f2065041c0c93a8cf3ff683204d239701bd65c921",
+    "drivers/media/platform/qcom/venus/hfi_cmds.c": "d38b1cfeb29fea4b9c47d2bd5fd45fe9d288c91bcd3cc11665b56a41a42d601f",
+    "drivers/media/platform/qcom/venus/hfi_helper.h": "8dabceb8b042892150e6668ba0ebf0dbddfab13ac00c5be72265930bbb006c91",
+    "drivers/media/platform/qcom/venus/hfi_msgs.c": "eea71c5f82e795a20d988f0ed559833901c6c263a37cf191806fdb96b164f125",
+    "drivers/media/platform/qcom/venus/hfi_venus.c": "7fda90e0ddfdd92544568b7be59e62d4345f60855f54ce7772467740329a4054",
+    "drivers/media/platform/qcom/venus/hfi_venus.h": "7949011311a6ceda1ca0a06981ad43e33026afac447c184359a59b77bfad56f7",
+    "drivers/media/platform/qcom/venus/hfi_venus_io.h": "fe7ea42a9feb3918483fddd562174ab42023373bae192ba087612f95a682566a",
+    "drivers/media/platform/qcom/venus/pm_helpers.c": "09c8e6d2e1b89d658b115a25fe9e2bcb314470e4b88b9dbefd228b9577453237",
+    "drivers/media/platform/qcom/venus/vdec.c": "bb10eb8f6f5a3d2e799f6704fcdb153351747a8f334cc0d393ee10b5c49a3628",
+    "drivers/media/platform/qcom/venus/venc.c": "fcb32ba124acd2b437447bb765cb21971584e8ff911eebf802950aa191c70318",
+    "drivers/misc/fastrpc.c": "1101cbcfc25a30f79d3958c003acf9ce7b391191daa2e540c0fd3c80a73dfd9e",
+    "drivers/phy/qualcomm/phy-qcom-qmp-combo.c": "16fd862d6fa099b4737a7740ad5deff901f4a66e504523df87b5e757be965f0a",
+    "drivers/remoteproc/qcom_q6v5_pas.c": "3b5788266ff2022c86e118b667aa2458280486c3e9403737f8cf0e2b5ad47bf4",
+    "drivers/rpmsg/qcom_glink_native.c": "e0989033b30916438e5eb360b866956625ac1251886c59283a509eb1d0c82519",
+    "drivers/soc/qcom/smp2p.c": "bb75727050f2601fd70b1ea3865dd58c5f33dc4cccd0a60c10eb9ad4c4e19de6",
+    "drivers/soc/qcom/socinfo-flame-ssc.h": "03a6f93b6c314517e1b89ac928c8d7627b5e9aa52d3af6f79598e34722d9f135",
+    "drivers/soc/qcom/socinfo.c": "5dff08ea7492ed844592d72f416ae56a9e1050c6bfb22988d83882bfb31b7884",
+    "drivers/usb/dwc3/dwc3-qcom-legacy.c": "32d6e6fd54d076e21b18e716fe4a8ae433648a81fadcbf67ceedd065f8d7e60a",
+    "include/linux/rpmsg/qcom_glink.h": "2dde323bd4184114f1252c4326ae59aeacc14fe96bbf8ebfe90b6e6e59635d89",
+    "net/qrtr/af_qrtr.c": "00a9135241ce4600997ae08efa8b748535b8ad058157e4c79e7dd3699358a1af",
+    "net/qrtr/qrtr.h": "cd5a6323edc632cb8cc879aa2562f566939428fd10ac3fdfa272ae0be3039aac",
+    "net/qrtr/smd.c": "9be4df2a4b7d21fd26ec20d6f74844939506aa9991c4aebe4db1fe0f67368a54"
+  },
+  "airbrush_inputs": {
+    "0001-floral-host.patch": "808a425cd189e7376ff51313c5cba8eb2d6cc5e7c16236bcd4942c609a8ab4db",
+    "cold.h": "7943570311c1e22bb742e337e9e6755467de8e66af34fe7a3fc11ef0c7ef09fc",
+    "pon-guard.h": "3dcae263097b113fa0cb5f7056deaa808d5018fa9fa5a26ca396a775affe5bee",
+    "flame-cold.h": "cb0ccda367c147af198046d206a80804db521ecd248de6f47e743f4199b2b76e",
+    "sequence.h": "8a8e0336841174e4716ab4938fb8e894aafd12ac0c121fd003bba60e5d2e30f6",
+    "flame_ab.h": "9523f3c1469a8c63e3bb20dfd5beb528e0587ae8ceb35ea3d271ecae7b04e647",
+    "flame_ab.c": "944766c6d66a83d7e5796d20f43adfae99bdd69ec7b563e0b57cbe3b0017bac7",
+    "endpoint.inc": "b52c3f8fd1fbc63aa72dadeccd54505caa1bb3e2ec37a32fe36600daf0efb7a5",
+    "identify.inc": "dbdbeb7a9463a12ebb97f7a83b1f5de7b54f80e5de4d503ce431f455b7646d2a",
+    "engine.inc": "d58e39e1a3969a965ab91801a91ff832eb135ef58f2786fe767150866889ecc8",
+    "irq.h": "a474b7e12f3a7d93022a2366294287348d3442f9e1f9e0b28b31cf611ccd6f62",
+    "span.h": "ef3700f660fea47f30871fb084295521178457535f07a25562e7cef6b1b327f1",
+    "wire.h": "fa7b7dc74a1f0b2ec51395a8a31148b56bef6f720791dd89ab9dff1b46d7995b",
+    "remote.inc": "57e152209d64d6ea7e1fdcd9fdd46ed8c9aa9d307dc23f13a31f64445820c5fd",
+    "sync.inc": "ae6ab1620f88e0f7bd0a258c1ade3f32ce62bf32273e505ee8c5730c351a3b0d",
+    "flame-ab.dtsi": "d45261fbe284a5e2f988e439a8875416f98ade7ce73686f090ae231bf605680e"
+  },
+  "candidate_outputs": {
+    "drivers/pci/controller/dwc/pcie-qcom.c": "f309734c1fd29d3d56c5441c7be8507ebc27b7224a8d5eee9901cfe3c947ec59",
+    "drivers/pci/controller/dwc/Makefile": "eda348be208062899d0262d1dce3b2dc7d779997624cc83fcb3d8c4bb8387910",
+    "arch/arm64/boot/dts/qcom/sm8150-google-flame.dts": "8c2321d5c3b570008742b8db78b0a37f2829e18930f7c42ada9ea278d63dbcd0",
+    "drivers/pci/controller/dwc/cold.h": "7943570311c1e22bb742e337e9e6755467de8e66af34fe7a3fc11ef0c7ef09fc",
+    "drivers/pci/controller/dwc/pon-guard.h": "3dcae263097b113fa0cb5f7056deaa808d5018fa9fa5a26ca396a775affe5bee",
+    "drivers/pci/controller/dwc/flame-cold.h": "cb0ccda367c147af198046d206a80804db521ecd248de6f47e743f4199b2b76e",
+    "drivers/pci/controller/dwc/sequence.h": "8a8e0336841174e4716ab4938fb8e894aafd12ac0c121fd003bba60e5d2e30f6",
+    "drivers/pci/controller/dwc/flame_ab.h": "9523f3c1469a8c63e3bb20dfd5beb528e0587ae8ceb35ea3d271ecae7b04e647",
+    "drivers/pci/controller/dwc/flame_ab.c": "944766c6d66a83d7e5796d20f43adfae99bdd69ec7b563e0b57cbe3b0017bac7",
+    "drivers/pci/controller/dwc/endpoint.inc": "b52c3f8fd1fbc63aa72dadeccd54505caa1bb3e2ec37a32fe36600daf0efb7a5",
+    "drivers/pci/controller/dwc/identify.inc": "dbdbeb7a9463a12ebb97f7a83b1f5de7b54f80e5de4d503ce431f455b7646d2a",
+    "drivers/pci/controller/dwc/engine.inc": "d58e39e1a3969a965ab91801a91ff832eb135ef58f2786fe767150866889ecc8",
+    "drivers/pci/controller/dwc/irq.h": "a474b7e12f3a7d93022a2366294287348d3442f9e1f9e0b28b31cf611ccd6f62",
+    "drivers/pci/controller/dwc/span.h": "ef3700f660fea47f30871fb084295521178457535f07a25562e7cef6b1b327f1",
+    "drivers/pci/controller/dwc/wire.h": "fa7b7dc74a1f0b2ec51395a8a31148b56bef6f720791dd89ab9dff1b46d7995b",
+    "drivers/pci/controller/dwc/remote.inc": "57e152209d64d6ea7e1fdcd9fdd46ed8c9aa9d307dc23f13a31f64445820c5fd",
+    "drivers/pci/controller/dwc/sync.inc": "ae6ab1620f88e0f7bd0a258c1ade3f32ce62bf32273e505ee8c5730c351a3b0d"
+  },
+  "dtb": {
+    "r12_raw": "a83215d75a1b865e1a81814544a32bef753b7adaec238f88e6bafde5644dbba3",
+    "r12_direct": "35bb8421e7efdf107e7a1a71faa3297bdf0dce6eeaf43593bf81d77d977d7e10",
+    "r13_raw": "41413a1eb22224f9d8fae44a842f87d1c17310d863616ba19c68f862b277c15b",
+    "r13_direct": "1a199c2b36a3fea4af358d6ab7a462d26e3fd1b2e87a8141ff32f607899cff66"
+  }
+}
