@@ -1,0 +1,1012 @@
+diff --git a/include/libcamera/internal/software_isp/flame_isp_receipt.h b/include/libcamera/internal/software_isp/flame_isp_receipt.h
+new file mode 100644
+--- /dev/null
++++ b/include/libcamera/internal/software_isp/flame_isp_receipt.h
+@@ -0,0 +1,76 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++#include <libcamera/ipa/soft_ipa_interface.h>
++#include "libcamera/internal/software_isp/debayer_params.h"
++
++namespace libcamera::flame {
++inline bool validGain(float g)
++{
++	return std::isfinite(g) && g > 0.f && g <= 64.f;
++}
++
++inline bool encodeIspReceipt(const DebayerParams &params,
++			     ipa::soft::FlameIspReceipt &receipt)
++{
++	if (!receipt.epoch || receipt.black == UINT8_MAX || !receipt.rgb.empty() ||
++	    !receipt.matrix.empty() || !receipt.gamma.empty() || !validGain(receipt.redGain) ||
++	    !validGain(receipt.greenGain) || !validGain(receipt.blueGain))
++		return false;
++	constexpr auto n = DebayerParams::kRGBLookupSize;
++	if (receipt.ccm) {
++		receipt.matrix.reserve(n * 9);
++		for (const auto *table : { &params.redCcm, &params.greenCcm,
++					  &params.blueCcm })
++			for (const auto &col : *table) {
++				receipt.matrix.push_back(col.r);
++				receipt.matrix.push_back(col.g);
++				receipt.matrix.push_back(col.b);
++			}
++		receipt.gamma.assign(params.gammaLut.begin(), params.gammaLut.end());
++	} else {
++		receipt.rgb.reserve(n * 3);
++		for (const auto *table : { &params.red, &params.green, &params.blue })
++			receipt.rgb.insert(receipt.rgb.end(), table->begin(), table->end());
++	}
++	receipt.valid = true;
++	return true;
++}
++
++inline bool decodeIspReceipt(const ipa::soft::FlameIspReceipt &r,
++			     uint64_t epoch, uint32_t frame, bool ccm,
++			     DebayerParams &out)
++{
++	constexpr auto n = DebayerParams::kRGBLookupSize;
++	if (!r.valid || !epoch || r.epoch != epoch || r.frame != frame ||
++	    r.ccm != ccm || r.black == UINT8_MAX || !validGain(r.redGain) || !validGain(r.greenGain) ||
++	    !validGain(r.blueGain))
++		return false;
++	DebayerParams params{};
++	if (ccm) {
++		if (!r.rgb.empty() || r.matrix.size() != n * 9 || r.gamma.size() != n)
++			return false;
++		size_t i = 0;
++		for (auto *table : { &params.redCcm, &params.greenCcm, &params.blueCcm })
++			for (auto &col : *table) {
++				col = { r.matrix[i], r.matrix[i + 1], r.matrix[i + 2] };
++				i += 3;
++			}
++		std::copy(r.gamma.begin(), r.gamma.end(), params.gammaLut.begin());
++	} else {
++		if (r.rgb.size() != n * 3 || !r.matrix.empty() || !r.gamma.empty())
++			return false;
++		auto i = r.rgb.begin();
++		for (auto *table : { &params.red, &params.green, &params.blue }) {
++			std::copy_n(i, n, table->begin());
++			i += n;
++		}
++	}
++	out = params;
++	return true;
++}
++} /* namespace libcamera::flame */
+diff --git a/include/libcamera/internal/software_isp/meson.build b/include/libcamera/internal/software_isp/meson.build
+--- a/include/libcamera/internal/software_isp/meson.build
++++ b/include/libcamera/internal/software_isp/meson.build
+@@ -2,6 +2,7 @@
+ 
+ libcamera_internal_headers += files([
+     'debayer_params.h',
++    'flame_isp_receipt.h',
+     'software_isp.h',
+     'swisp_stats.h',
+ ])
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -12,6 +12,7 @@
+ #include <initializer_list>
+ #include <map>
+ #include <memory>
++#include <optional>
+ #include <stdint.h>
+ #include <string>
+ #include <tuple>
+@@ -22,6 +23,7 @@
+ #include <libcamera/base/object.h>
+ #include <libcamera/base/signal.h>
+ #include <libcamera/base/thread.h>
++#include <libcamera/base/timer.h>
+ 
+ #include <libcamera/geometry.h>
+ #include <libcamera/pixel_format.h>
+@@ -70,6 +72,8 @@
+ 	int exportBuffers(const Stream *stream, unsigned int count,
+ 			  std::vector<std::unique_ptr<FrameBuffer>> *buffers);
+ 
++	bool requiresCheckedPhysicalControls() const { return checkedConfigured_; }
++
+ 	void processStats(const uint32_t frame, const uint32_t bufferId,
+ 			  const ControlList &sensorControls);
+ 
+@@ -90,6 +94,41 @@
+ 
+ private:
+ 	void saveIspParams();
++	void saveCheckedParams(const ipa::soft::FlameIspReceipt &receipt);
++	void saveCheckedStats(uint64_t epoch, uint32_t frame, bool valid,
++			      const ControlList &metadata, const ControlList &feedback);
++	void kickChecked();
++	void checkedTimeout();
++	void failChecked();
++	void finishChecked();
++	bool checkedOutput(FrameBuffer *buffer);
++	bool checkedInput(FrameBuffer *buffer);
++	void returnChecked(bool success, bool cancel);
++
++	struct PendingIspFrame {
++		uint32_t frame;
++		FrameBuffer *input;
++		FrameBuffer *processed;
++		FrameBuffer *raw;
++		bool rawDone = false, processedDone = false, inputDone = false;
++		bool statsSubmitted = false, statsDone = false, statsValid = false;
++		bool workerError = false;
++		float redGain = 0.f, blueGain = 0.f;
++		std::optional<ControlList> metadata, feedback;
++	};
++	enum class CheckedPhase { Idle, Params, Worker };
++	/* Only hidden RAW configurations opt in; one worker owns the shared
++	 * statistics buffer until its corresponding checked stats reply. */
++	std::deque<PendingIspFrame> checkedPending_;
++	Timer checkedTimer_;
++	uint64_t checkedEpoch_ = 0;
++	CheckedPhase checkedPhase_ = CheckedPhase::Idle;
++	bool checkedConfigured_ = false;
++	bool checkedAccepting_ = false;
++	bool checkedFault_ = false;
++	bool checkedCompleting_ = false;
++
++
+ 	void setSensorCtrls(const ControlList &sensorControls);
+ 	void statsReady(uint32_t frame, uint32_t bufferId);
+ 	void inputReady(FrameBuffer *input);
+diff --git a/include/libcamera/ipa/soft.mojom b/include/libcamera/ipa/soft.mojom
+--- a/include/libcamera/ipa/soft.mojom
++++ b/include/libcamera/ipa/soft.mojom
+@@ -11,6 +11,22 @@
+ struct IPAConfigInfo {
+ 	libcamera.ControlInfoMap sensorControls;
+ 	libcamera.IPACameraSensorInfo sensorInfo;
++};
++
++/* A checked receipt is an immutable algorithm-space LUT, not sensor calibration
++ * or a physical exposure/start-of-frame assertion. Pair module version 1. */
++struct FlameIspReceipt {
++	uint64 epoch;
++	uint32 frame;
++	bool ccm;
++	float redGain;
++	float greenGain;
++	float blueGain;
++	uint8 black;
++	array<uint8> rgb;
++	array<int16> matrix;
++	array<uint8> gamma;
++	bool valid; /* last: partial deserialisation cannot commit */
+ };
+ 
+ interface IPASoftInterface {
+@@ -30,10 +46,18 @@
+ 	[async] processStats(uint32 frame,
+ 			     uint32 bufferId,
+ 			     libcamera.ControlList sensorControls);
++
++	[async] computeParamsChecked(uint64 epoch, uint32 frame);
++	[async] processStatsChecked(uint64 epoch, uint32 frame, uint32 bufferId,
++				    libcamera.ControlList sensorControls);
+ };
+ 
+ interface IPASoftEventInterface {
+ 	setSensorControls(libcamera.ControlList sensorControls);
+ 	setIspParams();
+ 	metadataReady(uint32 frame, libcamera.ControlList metadata);
++	flameIspParams(FlameIspReceipt receipt);
++	flameStatsReady(uint64 epoch, uint32 frame, bool valid,
++			libcamera.ControlList metadata,
++			libcamera.ControlList sensorControls);
+ };
+diff --git a/src/ipa/libipa/fc_queue.h b/src/ipa/libipa/fc_queue.h
+--- a/src/ipa/libipa/fc_queue.h
++++ b/src/ipa/libipa/fc_queue.h
+@@ -69,6 +69,13 @@
+ 		return frameContext;
+ 	}
+ 
++	/* Checked clients must not manufacture missing request contexts. */
++	FrameContext *find(uint32_t frame)
++	{
++		FrameContext &ctx = contexts_[frame % contexts_.size()];
++		return ctx.initialised && ctx.frame == frame ? &ctx : nullptr;
++	}
++
+ 	FrameContext &get(uint32_t frame)
+ 	{
+ 		FrameContext &frameContext = contexts_[frame % contexts_.size()];
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -106,8 +106,12 @@
+ {
+ 	utils::Duration exposureTime =
+ 		context.configuration.agc.lineDuration * frameContext.sensor.exposure;
+-	metadata.set(controls::ExposureTime, exposureTime.get<std::micro>());
+-	metadata.set(controls::AnalogueGain, frameContext.sensor.gain);
++	/* Scheduled controls are still estimates, not optical latch proof.
++	 * Checked research must not expose them as physical RAW metadata. */
++	if (!frameContext.flameLut.valid) {
++		metadata.set(controls::ExposureTime, exposureTime.get<std::micro>());
++		metadata.set(controls::AnalogueGain, frameContext.sensor.gain);
++	}
+ 
+ 	/*
+ 	 * Calculate Mean Sample Value (MSV) according to formula from:
+@@ -127,7 +131,7 @@
+ 	updateExposure(context, frameContext, *mean);
+ 	const bool stable=frameContext.sensor.exposure == exposureBefore &&
+ 			  std::abs(frameContext.sensor.gain-gainBefore) < 1e-6;
+-	metadata.set(controls::AeState, stable ? controls::AeStateConverged
++	metadata.set(controls::AeState, stable && !frameContext.flameLut.valid ? controls::AeStateConverged
+ 					      : controls::AeStateSearching);
+ }
+ 
+diff --git a/src/ipa/simple/algorithms/awb.cpp b/src/ipa/simple/algorithms/awb.cpp
+--- a/src/ipa/simple/algorithms/awb.cpp
++++ b/src/ipa/simple/algorithms/awb.cpp
+@@ -78,7 +78,10 @@
+ 
+ 	RGB<double> rgbGains{ { 1 / gains.r(), 1 / gains.g(), 1 / gains.b() } };
+ 	context.activeState.awb.temperatureK = estimateCCT(rgbGains);
+-	metadata.set(controls::ColourTemperature, context.activeState.awb.temperatureK);
++	/* This temperature comes from NEW statistics; it describes the next
++	 * algorithm state, not this frame's immutable rendered LUT. */
++	if (!frameContext.flameLut.valid)
++		metadata.set(controls::ColourTemperature, context.activeState.awb.temperatureK);
+ 
+ 	LOG(IPASoftAwb, Debug)
+ 		<< "gain R/B: " << gains << "; temperature: "
+diff --git a/src/ipa/simple/algorithms/blc.cpp b/src/ipa/simple/algorithms/blc.cpp
+--- a/src/ipa/simple/algorithms/blc.cpp
++++ b/src/ipa/simple/algorithms/blc.cpp
+@@ -58,7 +58,11 @@
+ 	const int32_t blackLevels[] = {
+ 		blackLevel, blackLevel, blackLevel, blackLevel
+ 	};
+-	metadata.set(controls::SensorBlackLevels, blackLevels);
++	/* A software LUT's processing level is not per-site RAW calibration.
++	 * Do not pass estimated black as measured sensor metadata in the new
++	 * checked RAW research path. Preserve the existing preview ABI. */
++	if (!frameContext.flameLut.valid)
++		metadata.set(controls::SensorBlackLevels, blackLevels);
+ 
+ 	if (context.configuration.black.level.has_value())
+ 		return;
+diff --git a/src/ipa/simple/algorithms/ccm.cpp b/src/ipa/simple/algorithms/ccm.cpp
+--- a/src/ipa/simple/algorithms/ccm.cpp
++++ b/src/ipa/simple/algorithms/ccm.cpp
+@@ -120,7 +120,8 @@
+ 	metadata.set(controls::ColourCorrectionMatrix, frameContext.ccm.ccm.data());
+ 
+ 	const auto &saturation = frameContext.saturation;
+-	metadata.set(controls::Saturation, saturation.value_or(1.0));
++	if (!frameContext.flameLut.valid)
++		metadata.set(controls::Saturation, saturation.value_or(1.0));
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Ccm, "Ccm")
+diff --git a/src/ipa/simple/algorithms/lut.cpp b/src/ipa/simple/algorithms/lut.cpp
+--- a/src/ipa/simple/algorithms/lut.cpp
++++ b/src/ipa/simple/algorithms/lut.cpp
+@@ -110,6 +110,35 @@
+ 	const double div = static_cast<double>(DebayerParams::kRGBLookupSize) /
+ 			   gammaTableSize;
+ 
++	/* Checked mode must actually generate all relevant coefficients for
++	 * this frame, not merely place a new frame label on a cached LUT. */
++	if (context.flameCheckedParams) {
++		auto validGain = [](float x) {
++			return std::isfinite(x) && x > 0.f && x <= 64.f;
++		};
++		if (!validGain(gains.r()) || !validGain(gains.g()) ||
++		    !validGain(gains.b()) || context.activeState.gamma.blackLevel == UINT8_MAX)
++			return;
++		/* The gamma curve has to be finite before narrowing to uint8_t. */
++		for (double x : gammaTable)
++			if (!std::isfinite(x) || x < 0.0 || x > UINT8_MAX)
++				return;
++		if (context.ccmEnabled) {
++			auto matrix = context.activeState.ccm.ccm;
++			for (unsigned int row = 0; row < 3; ++row) {
++				for (unsigned int col = 0; col < 3; ++col) {
++					float gain = col == 0 ? gains.r() :
++						     col == 1 ? gains.g() : gains.b();
++					double edge = 255.0 * matrix[row][col] * gain;
++					/* Avoid undefined int16 conversion in ccmValue. */
++					if (!std::isfinite(edge) || edge < INT16_MIN + 1 ||
++					    edge > INT16_MAX - 1)
++						return;
++				}
++			}
++		}
++	}
++
+ 	if (!context.ccmEnabled) {
+ 		for (unsigned int i = 0; i < DebayerParams::kRGBLookupSize; i++) {
+ 			/* Apply gamma after gain! */
+@@ -118,7 +147,7 @@
+ 			params->green[i] = gammaTable[static_cast<unsigned int>(lutGains.g())];
+ 			params->blue[i] = gammaTable[static_cast<unsigned int>(lutGains.b())];
+ 		}
+-	} else if (context.activeState.ccm.changed || gammaUpdateNeeded) {
++	} else if (context.flameCheckedParams || context.activeState.ccm.changed || gammaUpdateNeeded) {
+ 		Matrix<float, 3, 3> gainCcm = { { gains.r(), 0, 0,
+ 						  0, gains.g(), 0,
+ 						  0, 0, gains.b() } };
+@@ -139,6 +168,22 @@
+ 			params->gammaLut[i] = gammaTable[i / div];
+ 		}
+ 	}
++
++	if (context.flameCheckedParams) {
++		frameContext.flameLut.valid = true;
++		frameContext.flameLut.red = gains.r();
++		frameContext.flameLut.green = gains.g();
++		frameContext.flameLut.blue = gains.b();
++		frameContext.flameLut.black = context.activeState.gamma.blackLevel;
++		if (context.ccmEnabled) {
++			auto matrix = context.activeState.ccm.ccm.data();
++			std::copy(matrix.begin(), matrix.end(), frameContext.flameLut.matrix.begin());
++		}
++		/* Update the reported gains from the algorithm that actually built
++		 * the LUT, independent of the configured algorithm ordering. */
++		frameContext.gains.red = gains.r();
++		frameContext.gains.blue = gains.b();
++	}
+ }
+ 
+ void Lut::process([[maybe_unused]] IPAContext &context,
+diff --git a/src/ipa/simple/ipa_context.h b/src/ipa/simple/ipa_context.h
+--- a/src/ipa/simple/ipa_context.h
++++ b/src/ipa/simple/ipa_context.h
+@@ -82,6 +82,15 @@
+ 		double blue;
+ 	} gains;
+ 
++	/* Written only by a successful checked LUT prepare. Algorithm-space
++	 * gains and 8-bit processing black, not measured RAW calibration. */
++	struct {
++		bool valid = false;
++		float red = 0.f, green = 0.f, blue = 0.f;
++		uint8_t black = 0;
++		std::array<float, 9> matrix{};
++	} flameLut;
++
+ 	std::optional<double> contrast;
+ 	std::optional<float> saturation;
+ };
+@@ -98,6 +107,7 @@
+ 	FCQueue<IPAFrameContext> frameContexts;
+ 	ControlInfoMap::Map ctrlMap;
+ 	bool ccmEnabled = false;
++	bool flameCheckedParams = false;
+ };
+ 
+ } /* namespace ipa::soft */
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -6,6 +6,8 @@
+  */
+ 
+ #include <chrono>
++#include <optional>
++#include <utility>
+ #include <stdint.h>
+ #include <sys/mman.h>
+ 
+@@ -23,6 +25,7 @@
+ #include <libcamera/ipa/soft_ipa_interface.h>
+ 
+ #include "libcamera/internal/software_isp/debayer_params.h"
++#include "libcamera/internal/software_isp/flame_isp_receipt.h"
+ #include "libcamera/internal/software_isp/swisp_stats.h"
+ #include "libcamera/internal/yaml_parser.h"
+ 
+@@ -64,6 +67,9 @@
+ 
+ 	void queueRequest(const uint32_t frame, const ControlList &controls) override;
+ 	void computeParams(const uint32_t frame) override;
++	void computeParamsChecked(uint64_t epoch, uint32_t frame) override;
++	void processStatsChecked(uint64_t epoch, uint32_t frame, uint32_t bufferId,
++				 const ControlList &sensorControls) override;
+ 	void processStats(const uint32_t frame, const uint32_t bufferId,
+ 			  const ControlList &sensorControls) override;
+ 
+@@ -72,6 +78,11 @@
+ 
+ private:
+ 	void updateExposure(double exposureMSV);
++	bool checkedStats(IPAFrameContext &ctx, uint32_t frame,
++			  const ControlList &sensorControls, ControlList &metadata,
++			  ControlList &feedback);
++	std::optional<std::pair<uint64_t, uint32_t>> checkedOutstanding_;
++	bool checkedSensorEligible_ = false;
+ 
+ 	DebayerParams *params_;
+ 	SwIspStats *stats_;
+@@ -105,6 +116,7 @@
+ 			<< settings.sensorModel;
+ 	}
+ 
++	checkedSensorEligible_ = settings.sensorModel == "imx363" && !!camHelper_;
+ 	context_.sensorInfo = sensorInfo;
+ 
+ 	/* Load the tuning data file */
+@@ -195,6 +207,8 @@
+ 
+ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ {
++	checkedOutstanding_.reset();
++	context_.flameCheckedParams = false;
+ 	sensorInfoMap_ = configInfo.sensorControls;
+ 	context_.sensorInfo = configInfo.sensorInfo;
+ 	if (!context_.sensorInfo.pixelRate || !context_.sensorInfo.minLineLength ||
+@@ -283,6 +297,8 @@
+ 
+ void IPASoftSimple::stop()
+ {
++	checkedOutstanding_.reset();
++	context_.flameCheckedParams = false;
+ 	context_.frameContexts.clear();
+ }
+ 
+@@ -300,6 +316,97 @@
+ 	for (auto const &algo : algorithms())
+ 		algo->prepare(context_, frame, frameContext, params_);
+ 	setIspParams.emit();
++}
++
++void IPASoftSimple::computeParamsChecked(uint64_t epoch, uint32_t frame)
++{
++	FlameIspReceipt receipt{};
++	receipt.epoch = epoch;
++	receipt.frame = frame;
++	receipt.ccm = context_.ccmEnabled;
++	receipt.valid = false;
++	IPAFrameContext *ctx = context_.frameContexts.find(frame);
++	if (!epoch || !checkedSensorEligible_ || checkedOutstanding_ || !ctx) {
++		flameIspParams.emit(receipt);
++		return;
++	}
++
++	/* This is not the asynchronously reused shared parameter buffer. */
++	DebayerParams params{};
++	ctx->flameLut = {};
++	context_.flameCheckedParams = true;
++	for (const auto &algo : algorithms())
++		algo->prepare(context_, frame, *ctx, &params);
++	context_.flameCheckedParams = false;
++	const auto &lut = ctx->flameLut;
++	/* Exact CCM algorithm-space matrix captured where LUT was computed. */
++	if (lut.valid && receipt.ccm)
++		ctx->ccm.ccm = Matrix<float, 3, 3>(lut.matrix);
++	receipt.redGain = lut.red;
++	receipt.greenGain = lut.green;
++	receipt.blueGain = lut.blue;
++	receipt.black = lut.black;
++	if (lut.valid && flame::encodeIspReceipt(params, receipt))
++		checkedOutstanding_ = std::make_pair(epoch, frame);
++	flameIspParams.emit(receipt);
++}
++
++bool IPASoftSimple::checkedStats(IPAFrameContext &ctx, uint32_t frame,
++				const ControlList &sensorControls,
++				ControlList &metadata, ControlList &feedback)
++{
++	if (!sensorControls.contains(V4L2_CID_EXPOSURE) ||
++	    !sensorControls.contains(V4L2_CID_ANALOGUE_GAIN) || !ctx.flameLut.valid)
++		return false;
++	const auto &e = sensorControls.get(V4L2_CID_EXPOSURE);
++	const auto &a = sensorControls.get(V4L2_CID_ANALOGUE_GAIN);
++	if (e.type() != ControlTypeInteger32 || e.isArray() ||
++	    a.type() != ControlTypeInteger32 || a.isArray())
++		return false;
++	ctx.sensor.exposure = e.get<int32_t>();
++	int32_t again = a.get<int32_t>();
++	const auto &expRange = sensorInfoMap_.find(V4L2_CID_EXPOSURE)->second;
++	const auto &gainRange = sensorInfoMap_.find(V4L2_CID_ANALOGUE_GAIN)->second;
++	if (ctx.sensor.exposure < expRange.min().get<int32_t>() ||
++	    ctx.sensor.exposure > expRange.max().get<int32_t>() ||
++	    again < gainRange.min().get<int32_t>() ||
++	    again > gainRange.max().get<int32_t>())
++		return false;
++	ctx.sensor.gain = camHelper_->gain(again);
++	if (!std::isfinite(ctx.sensor.gain) || ctx.sensor.gain <= 0.0)
++		return false;
++	for (const auto &algo : algorithms())
++		algo->process(context_, frame, ctx, stats_, metadata);
++	if (!std::isfinite(ctx.sensor.gain) ||
++	    ctx.sensor.gain < context_.configuration.agc.againMin ||
++	    ctx.sensor.gain > context_.configuration.agc.againMax ||
++	    ctx.sensor.gain <= 0.0 ||
++	    ctx.sensor.exposure < expRange.min().get<int32_t>() ||
++	    ctx.sensor.exposure > expRange.max().get<int32_t>())
++		return false;
++	const double code = camHelper_ ? camHelper_->gainCode(ctx.sensor.gain)
++				       : ctx.sensor.gain;
++	if (!std::isfinite(code) || code < gainRange.min().get<int32_t>() ||
++	    code > gainRange.max().get<int32_t>())
++		return false;
++	feedback.set(V4L2_CID_EXPOSURE, ctx.sensor.exposure);
++	feedback.set(V4L2_CID_ANALOGUE_GAIN, static_cast<int32_t>(code));
++	return true;
++}
++
++void IPASoftSimple::processStatsChecked(uint64_t epoch, uint32_t frame,
++				       uint32_t bufferId,
++				       const ControlList &sensorControls)
++{
++	ControlList metadata(controls::controls), feedback(sensorInfoMap_);
++	IPAFrameContext *ctx = context_.frameContexts.find(frame);
++	bool valid = checkedSensorEligible_ && checkedOutstanding_ &&
++		     *checkedOutstanding_ == std::make_pair(epoch, frame) &&
++		     ctx && bufferId == 0 &&
++		     checkedStats(*ctx, frame, sensorControls, metadata, feedback);
++	if (checkedOutstanding_ && *checkedOutstanding_ == std::make_pair(epoch, frame))
++		checkedOutstanding_.reset();
++	flameStatsReady.emit(epoch, frame, valid, metadata, feedback);
+ }
+ 
+ void IPASoftSimple::processStats(const uint32_t frame,
+@@ -357,7 +464,7 @@
+ extern "C" {
+ const struct IPAModuleInfo ipaModuleInfo = {
+ 	IPA_MODULE_API_VERSION,
+-	0,
++	1, /* paired checked receipt ABI */
+ 	"simple",
+ 	"simple",
+ };
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1040,8 +1040,11 @@
+ 	}
+ 
+ 	if (request) {
+-		request->metadata().set(controls::SensorTimestamp,
+-					buffer->metadata().timestamp);
++		/* VFE capture timestamp is not optical SOE. Keep it on frame
++		 * buffers for correlation, never advertise it as checked RAW SOE. */
++		if (!swIsp_ || !swIsp_->requiresCheckedPhysicalControls())
++			request->metadata().set(controls::SensorTimestamp,
++						buffer->metadata().timestamp);
+ #ifdef FLAME_CAMERA_ANDROID
+ 		if (flameCheckedControls_) {
+ 			auto *info = frameInfo_.find(request->sequence());
+@@ -1147,6 +1150,12 @@
+ {
+ #ifdef FLAME_CAMERA_ANDROID
+ 	if (flameStopping_) return;
++	if (swIsp_->requiresCheckedPhysicalControls() && !flameCheckedControls_) {
++		/* No request-index fallback in an explicitly checked RAW session;
++		 * the existing verified physical-sequence ledger is mandatory. */
++		swIsp_->processStats(frame, bufferId, ControlList(sensor_->controls()));
++		return;
++	}
+ 	if (flameCheckedControls_) {
+ 		/* IPA frame is the request key. The delayed-control ledger uses
+ 		 * actual V4L2 capture/SOF sequence, not that request key. */
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -8,6 +8,9 @@
+ #include "libcamera/internal/software_isp/software_isp.h"
+ 
+ #include <cmath>
++#include <algorithm>
++#include <chrono>
++#include <limits>
+ #include <stdint.h>
+ #include <sys/mman.h>
+ #include <sys/types.h>
+@@ -16,13 +19,17 @@
+ #include <libcamera/base/log.h>
+ #include <libcamera/base/thread.h>
+ 
++#include <linux/v4l2-controls.h>
++
+ #include <libcamera/controls.h>
++#include <libcamera/control_ids.h>
+ #include <libcamera/formats.h>
+ #include <libcamera/stream.h>
+ 
+ #include "libcamera/internal/framebuffer.h"
+ #include "libcamera/internal/ipa_manager.h"
+ #include "libcamera/internal/software_isp/debayer_params.h"
++#include "libcamera/internal/software_isp/flame_isp_receipt.h"
+ 
+ #include "debayer_cpu.h"
+ #ifdef FLAME_CAMERA_ANDROID
+@@ -125,7 +132,8 @@
+ 	debayer_->inputBufferReady.connect(this, &SoftwareIsp::inputReady);
+ 	debayer_->outputBufferReady.connect(this, &SoftwareIsp::outputReady);
+ 
+-	ipa_ = IPAManager::createIPA<ipa::soft::IPAProxySoft>(pipe, 0, 0);
++	/* Paired module version 1: never load the old signed v0 IPA. */
++	ipa_ = IPAManager::createIPA<ipa::soft::IPAProxySoft>(pipe, 1, 1);
+ 	if (!ipa_) {
+ 		LOG(SoftwareIsp, Error)
+ 			<< "Creating IPA for software ISP failed";
+@@ -161,9 +169,13 @@
+ 	}
+ 
+ 	ipa_->setIspParams.connect(this, &SoftwareIsp::saveIspParams);
++	ipa_->flameIspParams.connect(this, &SoftwareIsp::saveCheckedParams);
++	ipa_->flameStatsReady.connect(this, &SoftwareIsp::saveCheckedStats);
++	checkedTimer_.timeout.connect(this, &SoftwareIsp::checkedTimeout);
+ 	ipa_->metadataReady.connect(this,
+ 				    [this](uint32_t frame, const ControlList &metadata) {
+-					    metadataReady.emit(frame, metadata);
++					    if (!checkedConfigured_)
++						    metadataReady.emit(frame, metadata);
+ 				    });
+ 	ipa_->setSensorControls.connect(this, &SoftwareIsp::setSensorCtrls);
+ 
+@@ -199,6 +211,19 @@
+ 			       const ControlList &sensorControls)
+ {
+ 	ASSERT(ipa_);
++	if (checkedConfigured_) {
++		if (!checkedAccepting_ || checkedFault_)
++			return;
++		if (checkedPhase_ != CheckedPhase::Worker ||
++		    checkedPending_.empty() || checkedPending_.front().frame != frame ||
++		    checkedPending_.front().statsSubmitted || bufferId != 0) {
++			failChecked();
++			return;
++		}
++		checkedPending_.front().statsSubmitted = true;
++		ipa_->processStatsChecked(checkedEpoch_, frame, bufferId, sensorControls);
++		return;
++	}
+ 	ipa_->processStats(frame, bufferId, sensorControls);
+ }
+ 
+@@ -269,7 +294,16 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	return debayer_->configure(inputCfg, outputCfgs, ccmEnabled_);
++	checkedConfigured_ = false;
++	int configRet = debayer_->configure(inputCfg, outputCfgs, ccmEnabled_);
++#if defined(FLAME_CAMERA_ANDROID) && defined(FLAME_CHECKED_RAW_ISP)
++	if (!configRet) {
++		for (const auto &cfg : outputCfgs)
++			if (flame::isRaw16(cfg.get().pixelFormat))
++				checkedConfigured_ = true;
++	}
++#endif
++	return configRet;
+ }
+ 
+ /**
+@@ -335,6 +369,27 @@
+ 		FrameBuffer *&slot=flame::isRaw16(stream->configuration().pixelFormat)?raw:processed;
+ 		if(slot)return -EINVAL;
+ 		slot=buffer;
++	}
++	if (checkedConfigured_) {
++		if (!checkedAccepting_ || checkedFault_ || !input ||
++		    (!raw && !processed) || (raw && (!debayer_->rawFrameSize() || raw == processed)))
++			return -EIO;
++		/* Bounded by retained capture buffers; never silently use another
++		 * frame's parameters when backpressure occurs. */
++		if (checkedPending_.size() >= 4 ||
++		    std::any_of(checkedPending_.begin(), checkedPending_.end(),
++				[&](const PendingIspFrame &p) {
++					return p.frame == frame || p.input == input;
++				}))
++			return -ENOBUFS;
++		PendingIspFrame p{};
++		p.frame = frame;
++		p.input = input;
++		p.raw = raw;
++		p.processed = processed;
++		checkedPending_.push_back(std::move(p));
++		kickChecked();
++		return 0;
+ 	}
+ 	if(raw) {
+ 		if(!debayer_->rawFrameSize()||raw==processed)return -EINVAL;
+@@ -377,11 +432,19 @@
+  */
+ int SoftwareIsp::start()
+ {
++	if (checkedConfigured_ && checkedEpoch_ == std::numeric_limits<uint64_t>::max())
++		return -EOVERFLOW;
+ 	int ret = ipa_->start();
+ 	if (ret)
+ 		return ret;
+ 
+ 	ispWorkerThread_.start();
++	if (checkedConfigured_) {
++		++checkedEpoch_;
++		checkedPhase_ = CheckedPhase::Idle;
++		checkedFault_ = false;
++		checkedAccepting_ = true;
++	}
+ 	return 0;
+ }
+ 
+@@ -393,12 +456,21 @@
+  */
+ void SoftwareIsp::stop()
+ {
++	/* Refuse new dispatch before draining the actual worker and IPA. */
++	checkedAccepting_ = false;
++	checkedTimer_.stop();
+ 	ispWorkerThread_.exit();
+ 	ispWorkerThread_.wait();
+ 
+ 	Thread::current()->dispatchMessages(Message::Type::InvokeMessage, this);
+ 
+ 	ipa_->stop();
++
++	if (checkedConfigured_) {
++		checkedPhase_ = CheckedPhase::Idle;
++		while (!checkedPending_.empty())
++			returnChecked(false, true);
++	}
+ 
+ 	for (auto buffer : queuedOutputBuffers_) {
+ 		FrameMetadata &metadata = buffer->_d()->metadata();
+@@ -428,23 +500,235 @@
+ 			       ConnectionTypeQueued, frame, input, output, debayerParams_);
+ }
+ 
++void SoftwareIsp::kickChecked()
++{
++	if (!checkedAccepting_ || checkedFault_ || checkedCompleting_ ||
++	    checkedPhase_ != CheckedPhase::Idle || checkedPending_.empty())
++		return;
++	checkedPhase_ = CheckedPhase::Params;
++	checkedTimer_.start(std::chrono::seconds(5));
++	ipa_->computeParamsChecked(checkedEpoch_, checkedPending_.front().frame);
++}
++
++void SoftwareIsp::saveCheckedParams(const ipa::soft::FlameIspReceipt &receipt)
++{
++	/* A late event from a prior stop/start can never own current buffers. */
++	if (!checkedAccepting_ || receipt.epoch != checkedEpoch_)
++		return;
++	if (checkedFault_ || checkedPhase_ != CheckedPhase::Params ||
++	    checkedPending_.empty()) {
++		failChecked();
++		return;
++	}
++	auto &p = checkedPending_.front();
++	DebayerParams params{};
++	if (!flame::decodeIspReceipt(receipt, checkedEpoch_, p.frame, ccmEnabled_, params)) {
++		failChecked();
++		return;
++	}
++
++	LOG(SoftwareIsp, Debug) << "Checked LUT epoch=" << checkedEpoch_
++			      << " request=" << p.frame
++			      << " capture=" << p.input->metadata().sequence
++			      << " gains=" << receipt.redGain << "," << receipt.greenGain
++			      << "," << receipt.blueGain << " processingBlack="
++			      << static_cast<unsigned int>(receipt.black);
++	p.redGain = receipt.redGain;
++	p.blueGain = receipt.blueGain;
++	checkedPhase_ = CheckedPhase::Worker;
++	checkedTimer_.start(std::chrono::seconds(5));
++#ifdef FLAME_CAMERA_ANDROID
++	debayer_->invokeMethod(&DebayerCpu::processWithRaw, ConnectionTypeQueued,
++			       p.frame, p.input, p.processed, p.raw, params);
++#else
++	failChecked();
++#endif
++}
++
++void SoftwareIsp::saveCheckedStats(uint64_t epoch, uint32_t frame, bool valid,
++				  const ControlList &metadata, const ControlList &feedback)
++{
++	if (!checkedAccepting_ || epoch != checkedEpoch_)
++		return;
++	if (checkedPhase_ != CheckedPhase::Worker || checkedPending_.empty() ||
++	    checkedPending_.front().frame != frame ||
++	    !checkedPending_.front().statsSubmitted || checkedPending_.front().statsDone) {
++		failChecked();
++		return;
++	}
++
++	auto &p = checkedPending_.front();
++	p.statsDone = true;
++	/* Reject truncated/malformed control serialisation and prevent a
++	 * physically unverified estimate escaping as RAW calibration. */
++	p.statsValid = valid &&
++		metadata.contains(controls::ColourGains.id()) &&
++		!metadata.contains(controls::ExposureTime.id()) &&
++		!metadata.contains(controls::AnalogueGain.id()) &&
++		!metadata.contains(controls::SensorBlackLevels.id()) &&
++		!metadata.contains(controls::SensorTimestamp.id()) &&
++		feedback.size() == 2 &&
++		feedback.contains(V4L2_CID_EXPOSURE) &&
++		feedback.contains(V4L2_CID_ANALOGUE_GAIN);
++	if (p.statsValid) {
++		const auto &g = metadata.get(controls::ColourGains.id());
++		const auto &e = feedback.get(V4L2_CID_EXPOSURE);
++		const auto &a = feedback.get(V4L2_CID_ANALOGUE_GAIN);
++		p.statsValid = g.type() == ControlTypeFloat && g.isArray() &&
++			       g.numElements() == 2 &&
++			       e.type() == ControlTypeInteger32 && !e.isArray() &&
++			       a.type() == ControlTypeInteger32 && !a.isArray();
++		if (p.statsValid) {
++			const auto gains = g.get<Span<const float, 2>>();
++			p.statsValid = gains[0] == p.redGain && gains[1] == p.blueGain &&
++				       e.get<int32_t>() > 0 && a.get<int32_t>() >= 0;
++		}
++	}
++	if (p.statsValid) {
++		p.metadata = metadata;
++		p.feedback = feedback;
++	}
++	finishChecked();
++}
++
++bool SoftwareIsp::checkedOutput(FrameBuffer *buffer)
++{
++	if (checkedPhase_ != CheckedPhase::Worker || checkedPending_.empty()) {
++		failChecked();
++		return false;
++	}
++	auto &p = checkedPending_.front();
++	if (buffer == p.raw && !p.rawDone)
++		p.rawDone = true;
++	else if (buffer == p.processed && !p.processedDone && (!p.raw || p.rawDone))
++		p.processedDone = true;
++	else {
++		failChecked();
++		return false;
++	}
++	if (buffer->metadata().status != FrameMetadata::FrameSuccess)
++		p.workerError = true;
++	return true;
++}
++
++bool SoftwareIsp::checkedInput(FrameBuffer *buffer)
++{
++	if (checkedPhase_ != CheckedPhase::Worker || checkedPending_.empty() ||
++	    checkedPending_.front().input != buffer || checkedPending_.front().inputDone) {
++		failChecked();
++		return false;
++	}
++	auto &p = checkedPending_.front();
++	p.inputDone = true;
++	if ((p.raw && !p.rawDone) || (p.processed && !p.processedDone)) {
++		failChecked();
++		return false;
++	}
++	finishChecked();
++	return true;
++}
++
++void SoftwareIsp::checkedTimeout()
++{
++	LOG(SoftwareIsp, Error) << "Checked ISP receipt deadline exceeded";
++	failChecked();
++}
++
++void SoftwareIsp::failChecked()
++{
++	if (!checkedAccepting_)
++		return;
++	if (!checkedFault_)
++		LOG(SoftwareIsp, Error) << "Checked ISP epoch aborted: no stale LUT fallback";
++	checkedFault_ = true;
++	checkedTimer_.stop();
++	/* Input completion is the last signal from the actual worker. Until
++	 * then it owns the buffers, even when the host has timed out. */
++	if (checkedPhase_ == CheckedPhase::Worker && !checkedPending_.empty() &&
++	    !checkedPending_.front().inputDone)
++		return;
++	checkedPhase_ = CheckedPhase::Idle;
++	while (!checkedPending_.empty())
++		returnChecked(false, false);
++}
++
++void SoftwareIsp::finishChecked()
++{
++	if (checkedPending_.empty() || checkedPhase_ != CheckedPhase::Worker)
++		return;
++	const auto &p = checkedPending_.front();
++	if (!p.inputDone)
++		return;
++	if (checkedFault_ || p.workerError || !p.statsSubmitted ||
++	    (p.statsDone && !p.statsValid)) {
++		failChecked();
++		return;
++	}
++	if (!p.statsDone)
++		return;
++	checkedTimer_.stop();
++	checkedPhase_ = CheckedPhase::Idle;
++	returnChecked(true, false);
++	kickChecked();
++}
++
++void SoftwareIsp::returnChecked(bool success, bool cancel)
++{
++	auto p = std::move(checkedPending_.front());
++	checkedPending_.pop_front();
++	checkedCompleting_ = true;
++	if (success) {
++		/* These are the exact stats consumed before dispatching the next
++		 * worker; sensor controls are feedback for a later physical frame,
++		 * NOT a hardware latch/exposure receipt for this captured frame. */
++		metadataReady.emit(p.frame, *p.metadata);
++		setSensorControls.emit(*p.feedback);
++	}
++	for (FrameBuffer *b : { p.raw, p.processed }) {
++		if (!b)
++			continue;
++		if (!success) {
++			auto &m = b->_d()->metadata();
++			m.status = cancel ? FrameMetadata::FrameCancelled : FrameMetadata::FrameError;
++			m.sequence = p.input->metadata().sequence;
++			m.timestamp = p.input->metadata().timestamp;
++			for (auto &plane : m.planes())
++				plane.bytesused = 0;
++		}
++		outputBufferReady.emit(b);
++	}
++	if (cancel)
++		p.input->_d()->metadata().status = FrameMetadata::FrameCancelled;
++	inputBufferReady.emit(p.input);
++	checkedCompleting_ = false;
++}
++
+ void SoftwareIsp::saveIspParams()
+ {
+-	debayerParams_ = *sharedParams_;
++	if (!checkedConfigured_)
++		debayerParams_ = *sharedParams_;
+ }
+ 
+ void SoftwareIsp::setSensorCtrls(const ControlList &sensorControls)
+ {
+-	setSensorControls.emit(sensorControls);
++	if (!checkedConfigured_)
++		setSensorControls.emit(sensorControls);
+ }
+ 
+ void SoftwareIsp::statsReady(uint32_t frame, uint32_t bufferId)
+ {
++	if (checkedConfigured_ && (!checkedAccepting_ || checkedFault_))
++		return;
+ 	ispStatsReady.emit(frame, bufferId);
+ }
+ 
+ void SoftwareIsp::inputReady(FrameBuffer *input)
+ {
++	if (checkedConfigured_) {
++		if (checkedAccepting_)
++			checkedInput(input);
++		return;
++	}
+ 	ASSERT(queuedInputBuffers_.front() == input);
+ 	queuedInputBuffers_.pop_front();
+ 	inputBufferReady.emit(input);
+@@ -452,6 +736,11 @@
+ 
+ void SoftwareIsp::outputReady(FrameBuffer *output)
+ {
++	if (checkedConfigured_) {
++		if (checkedAccepting_)
++			checkedOutput(output);
++		return;
++	}
+ 	ASSERT(queuedOutputBuffers_.front() == output);
+ 	queuedOutputBuffers_.pop_front();
+ 	outputBufferReady.emit(output);

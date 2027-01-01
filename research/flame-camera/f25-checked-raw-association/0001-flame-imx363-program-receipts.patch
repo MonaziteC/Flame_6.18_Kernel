@@ -1,0 +1,199 @@
+--- a/drivers/media/i2c/imx363.c
++++ b/drivers/media/i2c/imx363.c
+@@ -13,6 +13,9 @@
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-fwnode.h>
++#include <linux/ktime.h>
++#define CREATE_TRACE_POINTS
++#include <trace/events/flame_imx363.h>
+ 
+ #define IMX363_REG_MODE_SELECT	CCI_REG8(0x0100)
+ #define IMX363_MODE_STANDBY		0x00
+@@ -598,6 +601,7 @@
+ 	/* An uncertain PM rollback is never an I2C-ready state. */
+ 	bool flame_power_fault;
+ 	bool flame_streaming;
++	u64 flame_control_epoch; /* bounded by mutex, increments on stream-on attempt */
+ 	unsigned int flame_rails_on;
+ 	struct regulator_bulk_data supplies[IMX363_NUM_SUPPLIES];
+ };
+@@ -683,6 +687,8 @@
+ 	struct imx363 *imx363 =
+ 		container_of(ctrl->handler, struct imx363, ctrl_handler);
+ 	struct i2c_client *client = v4l2_get_subdevdata(&imx363->sd);
++	u64 trace_begin = 0;
++	u32 trace_reg = 0, trace_value = 0;
+ 	int ret = 0;
+ 
+ 	/*
+@@ -710,6 +716,36 @@
+ 		}
+ 	}
+ 	ret = 0;
++
++	/* Observe only actual powered CCI transactions. A deferred cached
++	 * V4L2 control returned above is never a programmed sensor value.
++	 */
++	if (imx363->flame_wide && imx363->flame_control_epoch &&
++	    trace_control_program_enabled()) {
++		switch (ctrl->id) {
++		case V4L2_CID_ANALOGUE_GAIN:
++			trace_reg = IMX363_REG_ANALOG_GAIN;
++			trace_value = ctrl->val;
++			break;
++		case V4L2_CID_EXPOSURE:
++			trace_reg = IMX363_REG_EXPOSURE;
++			trace_value = ctrl->val;
++			break;
++		case V4L2_CID_DIGITAL_GAIN:
++			/* Existing all-four-color transaction group, aggregate rc. */
++			trace_reg = IMX363_REG_GR_DIGITAL_GAIN;
++			trace_value = ctrl->val;
++			break;
++		case V4L2_CID_VBLANK:
++			trace_reg = IMX363_REG_FRM_LENGTH_LINES;
++			trace_value = imx363->cur_mode->height + ctrl->val;
++			break;
++		default:
++			break;
++		}
++		if (trace_reg)
++			trace_begin = ktime_get_ns();
++	}
+ 
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_ANALOGUE_GAIN:
+@@ -761,6 +797,11 @@
+ 		break;
+ 	}
+ 
++	if (trace_begin)
++		trace_control_program(imx363->flame_control_epoch, ctrl->id,
++				      CCI_REG_ADDR(trace_reg), trace_value,
++				      imx363->flame_streaming, trace_begin,
++				      ktime_get_ns(), ret);
+ out_pm_put:
+ 	pm_runtime_put(&client->dev);
+ 
+@@ -955,6 +996,24 @@
+ }
+ 
+ /* Start streaming */
++/* Keep exactly the existing mode-select CCI write and its return value. */
++static int imx363_write_stream_mode(struct imx363 *imx363, bool enable)
++{
++	u64 begin = 0;
++	int ret;
++
++	if (imx363->flame_wide && imx363->flame_control_epoch &&
++	    trace_stream_program_enabled())
++		begin = ktime_get_ns();
++	ret = cci_write(imx363->regmap, IMX363_REG_MODE_SELECT,
++			enable ? IMX363_MODE_STREAMING : IMX363_MODE_STANDBY,
++			NULL);
++	if (begin)
++		trace_stream_program(imx363->flame_control_epoch, enable,
++				    begin, ktime_get_ns(), ret);
++	return ret;
++}
++
+ static int imx363_start_streaming(struct imx363 *imx363)
+ {
+ 	struct i2c_client *client = v4l2_get_subdevdata(&imx363->sd);
+@@ -1014,8 +1073,7 @@
+ 		return ret;
+ 
+ 	/* set stream on register */
+-	return cci_write(imx363->regmap, IMX363_REG_MODE_SELECT,
+-			 IMX363_MODE_STREAMING, NULL);
++	return imx363_write_stream_mode(imx363, true);
+ }
+ 
+ /* Stop streaming */
+@@ -1034,8 +1092,7 @@
+ 	}
+ 
+ 	/* set stream off register */
+-	ret = cci_write(imx363->regmap, IMX363_REG_MODE_SELECT,
+-			IMX363_MODE_STANDBY, NULL);
++	ret = imx363_write_stream_mode(imx363, false);
+ 	if (ret)
+ 		dev_err(&client->dev, "%s failed to set stream\n", __func__);
+ 
+@@ -1213,6 +1270,8 @@
+ 		 * Apply default & customized values
+ 		 * and then start streaming.
+ 		 */
++		if (imx363->flame_wide)
++			++imx363->flame_control_epoch;
+ 		ret = imx363_start_streaming(imx363);
+ 		if (ret)
+ 			goto err_rpm_put;
+--- /dev/null
++++ b/include/trace/events/flame_imx363.h
+@@ -0,0 +1,64 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM flame_imx363
++
++#if !defined(_TRACE_FLAME_IMX363_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _TRACE_FLAME_IMX363_H
++#include <linux/tracepoint.h>
++
++/* Actual existing CCI calls, not sensor register read-back or latch proof.
++ * Timestamps bracket the software transaction in the monotonic clock domain.
++ * Digital gain (reg 0x020e) represents the existing four-register write group.
++ */
++TRACE_EVENT(control_program,
++	TP_PROTO(u64 epoch, u32 ctrl, u16 reg, u32 val, bool streaming,
++		 u64 begin_ns, u64 end_ns, int rc),
++	TP_ARGS(epoch, ctrl, reg, val, streaming, begin_ns, end_ns, rc),
++	TP_STRUCT__entry(
++		__field(u64, epoch)
++		__field(u32, ctrl)
++		__field(u16, reg)
++		__field(u32, val)
++		__field(bool, streaming)
++		__field(u64, begin_ns)
++		__field(u64, end_ns)
++		__field(int, rc)
++	),
++	TP_fast_assign(
++		__entry->epoch = epoch;
++		__entry->ctrl = ctrl;
++		__entry->reg = reg;
++		__entry->val = val;
++		__entry->streaming = streaming;
++		__entry->begin_ns = begin_ns;
++		__entry->end_ns = end_ns;
++		__entry->rc = rc;
++	),
++	TP_printk("epoch=%llu ctrl=0x%x reg=0x%04x value=%u streaming=%u begin_ns=%llu end_ns=%llu rc=%d",
++		  __entry->epoch, __entry->ctrl, __entry->reg, __entry->val,
++		  __entry->streaming, __entry->begin_ns, __entry->end_ns, __entry->rc)
++);
++
++TRACE_EVENT(stream_program,
++	TP_PROTO(u64 epoch, bool enable, u64 begin_ns, u64 end_ns, int rc),
++	TP_ARGS(epoch, enable, begin_ns, end_ns, rc),
++	TP_STRUCT__entry(
++		__field(u64, epoch)
++		__field(bool, enable)
++		__field(u64, begin_ns)
++		__field(u64, end_ns)
++		__field(int, rc)
++	),
++	TP_fast_assign(
++		__entry->epoch = epoch;
++		__entry->enable = enable;
++		__entry->begin_ns = begin_ns;
++		__entry->end_ns = end_ns;
++		__entry->rc = rc;
++	),
++	TP_printk("epoch=%llu enable=%u begin_ns=%llu end_ns=%llu rc=%d",
++		  __entry->epoch, __entry->enable, __entry->begin_ns,
++		  __entry->end_ns, __entry->rc)
++);
++#endif
++#include <trace/define_trace.h>
