@@ -22,7 +22,7 @@ plan, never a proven electrical or chip-identification result.
 The host's physical path is for the matched, separately reviewed awake
 orchestrator only: explicit outer Airbrush option, BOTH reviewed/identify
 flags and exact expected live boot UUID / system_server pid / start tick
-epoch from the fresh awake-health gate. It verifies enforcing/root,
+epoch, plus the actual current runner sensor-guard/guard-status.json path via --guard-status. The live guard must remain fresh READY (<15 seconds), exact same epoch, matching sensor table, 420+ seconds actual completed active observation, no sleep pause, exact before-airbrush accepted stage, uncancelled and uncompleted. Recheck before snapshot, immediately before marker, and after marker/remote epoch verification, immediately before dispatch. Missing/stale/STOP/wrong-stage proof refuses without PON. It verifies enforcing/root,
 actual ELF notes (device-side digest and binary note independently),
 canonical runtime DT, real SE18 FIFO adapter, no existing 0x66 client or
 PCI endpoint and no earlier Venus module/attempt markers. Only bounded
@@ -45,13 +45,13 @@ commands are issued. The outer host must still enforce awake/PM-epoch
 stability and matching vendor/module pins; this helper is not standalone
 authorization to run hardware.
 
-22 local mocked ADB tests passed using actual final ELF notes and exact
+25 local mocked ADB tests passed using actual final ELF notes and exact
 R16 built DT. The actual native adapter-query shell body also passed in a
 temporary pseudo-sysfs tree for absent, bound, unbound, foreign, no FIFO
 and wrong driver states. Tests include read-only behavior, simulated
 temporary client create/destroy and quarantine, exact root serial-only
 canonicalization, malformed or extra DT fields, repeated pad plan drift,
 root/notes permission, stale epoch, Venus markers/modules, uncertainty
-and no-retry host marker. The actual same-shell dispatch body passed a positive synthetic sysfs/proc fixture, plus bad boot/PID/start ticks, root, policy, notes, slot, wakefulness, transition, lock, prior result and loaded-Venus negative cases; a transport reconnect between host check and dispatch is refused without a native request. Actual kernel late owner/rollback/source
+and no-retry host marker. The actual same-shell dispatch body passed a positive synthetic sysfs/proc fixture, plus bad boot/PID/start ticks, root, policy, notes, slot, wakefulness, transition, lock, prior result and loaded-Venus negative cases; a transport reconnect between host check and dispatch is refused without a native request. The real live guard parser also passed all reviewed prefix modes, stale/future/cancelled/STOP/wrong-identity/wrong-stage/incomplete-window cases, and STOP during preflight and after the irreversible marker. Actual kernel late owner/rollback/source
 negative fixtures passed separately. These are not actual phone boot,
 suspend, physical identity or electrical qualification.

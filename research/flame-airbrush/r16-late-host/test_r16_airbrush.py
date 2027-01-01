@@ -1,5 +1,5 @@
 """Mock ADB with actual candidate DT and final ELF notes; no physical device."""
-import importlib.util,sys,unittest,struct,tempfile,subprocess
+import importlib.util,sys,unittest,struct,tempfile,subprocess,json,time
 from pathlib import Path
 P=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location("ab",P/"Check-R16-Airbrush.py");ab=importlib.util.module_from_spec(spec);spec.loader.exec_module(ab)
@@ -55,8 +55,21 @@ class Cases(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory(prefix="r16-host-test-")
   ab.MARKER_ROOT=Path(self.tmp.name)/"AirbrushLogs"
+  ab.GUARD_LOG_ROOT=Path(self.tmp.name)/"VenusLogs"
+  self.guard=ab.GUARD_LOG_ROOT/"R16-Joint-Awake-20270101-123456-123abc"/"sensor-guard"/"guard-status.json"
+  self.guard.parent.mkdir(parents=True)
+  self.put_guard()
+ def put_guard(self,**over):
+  state={"state":"READY","reason":"","host_epoch_ms":time.time_ns()//1000000,
+   "boot":EPOCH.split("/")[0],"release":ab.RELEASE,"uid":"0","slot":"_b",
+   "system_server":{"pid":"123","start_ticks":1000},
+   "table_sha256":"e13bbd34dc14c6645b3168eb2a170f3b7c5a5843bc98d6e8774531c8d81a3cd4",
+   "window_complete":True,"active_observed_ms":420005,"sleep_pause_nonce":"",
+   "accepted_stages":["before-airbrush"],"planned_stages":["before-airbrush","after-airbrush"],
+   "plan_mode":"SA","plan_bound":True,"encoder_mask_bound":False,"encoder_raw":0,"encoder_admitted":0}
+  state.update(over);self.guard.write_text(json.dumps(state))
  def tearDown(self):self.tmp.cleanup()
- def call(self,a,expected=EPOCH):return ab.report(a,True,True,expected)
+ def call(self,a,expected=EPOCH):return ab.report(a,True,True,expected,self.guard)
  def assert_blocked(self,a):
   r=self.call(a);self.assertTrue(r.get("stopped_before_pon"));self.assertEqual(a.writes,0)
  def test_exact_native_parent_shell_topology(self):
@@ -92,6 +105,31 @@ class Cases(unittest.TestCase):
   self.assert_blocked(A())
  def test_missing_expected_epoch(self):
   a=A();r=self.call(a,None);self.assertTrue(r["stopped_before_pon"]);self.assertEqual(a.writes,0)
+ def test_live_guard_invalid_missing_stale_wrong_stage(self):
+  for change in ({"state":"STOP","reason":"sensor issue"},{"host_epoch_ms":0},{"host_epoch_ms":time.time_ns()//1000000+100000},{"boot":"wrong"},{"system_server":{"pid":"123","start_ticks":999}},{"window_complete":False},{"active_observed_ms":419999},{"sleep_pause_nonce":"unexpected"},{"accepted_stages":[]},{"plan_mode":"SD"},{"encoder_mask_bound":True}):
+   self.put_guard(**change);self.assert_blocked(A())
+  self.put_guard();(self.guard.parent/"guard-cancel.json").write_text("{}");self.assert_blocked(A())
+  (self.guard.parent/"guard-cancel.json").unlink();self.guard.unlink();self.assert_blocked(A())
+ def test_live_guard_stop_during_preflight_and_after_marker(self):
+  case=self
+  class DuringPlan(A):
+   def query(self,q):
+    ret=super().query(q)
+    if q=="cat "+ab.GATE+"/pin_state" and self.snapshots==2:case.put_guard(state="STOP",reason="changed")
+    return ret
+  self.assert_blocked(DuringPlan())
+  self.assertFalse(ab.MARKER_ROOT.exists())
+  self.put_guard()
+  class AfterMarker(A):
+   def query(self,q):
+    if q=="sha256sum /sys/kernel/notes" and ab.MARKER_ROOT.exists():case.put_guard(state="STOP",reason="changed after marker")
+    return super().query(q)
+  self.assert_blocked(AfterMarker())
+  self.assertEqual(len(list(ab.MARKER_ROOT.glob("*.identify-attempted"))),1)
+ def test_live_guard_actual_encoder_plan_prefix(self):
+  self.put_guard(plan_mode="SADEP",plan_bound=False,
+   planned_stages=["before-airbrush","after-airbrush","before-gate","after-gate","after-core"])
+  self.assertTrue(self.call(A())["new_hardware_test"])
  def test_wrong_owner_capability(self):
   for own in ("bound","foreign","unbound"):self.assert_blocked(A(owner=own))
   self.assert_blocked(A(kind="not-fifo"));self.assert_blocked(A(gate="unavailable"))

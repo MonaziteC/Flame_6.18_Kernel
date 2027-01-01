@@ -4,10 +4,11 @@ No automatic root/reboot/binding/firmware/rail/PCI/DMA command. Physical
 one-shot requires reviewed flag and matching awake-orchestrator epoch.
 """
 from pathlib import Path
-import argparse,json,re,sys,os,stat
+import argparse,json,re,sys,os,stat,time
 import r13_evidence_base as base
 P=Path(__file__).resolve().parent
 MARKER_ROOT=P/"AirbrushLogs"
+GUARD_LOG_ROOT=P/"VenusLogs"
 RELEASE="6.18.39-4k-g3dd93d5f1d92-dirty-f25-r16-late-joint"
 NOTES="0e1480586e0aa33ab4d4fec463172415d7435db7dc71b24378adf62f1ef9f645"
 REFERENCE="ef56e114ae313d8e79b3f65ab363355582aff97ef7f336fb4b8d2a6c72cecb2e"
@@ -213,6 +214,42 @@ def record_attempt(epoch):
    os.write(fd,b"Reviewed one-shot requested; do not delete to retry.\n");os.fsync(fd)
   finally:os.close(fd)
  except OSError:raise base.Stop("cannot create exclusive local Airbrush marker; no hardware action")
+def require_live_guard(path,epoch):
+ # The outer runner's independent actual passive guard is a separate live
+ # observer. An earlier legitimate READY does not authorize a late PON if
+ # it has since seen SSC/framework failure, cancellation or stale heartbeat.
+ base.require(path is not None,"active identity requires live outer guard-status path")
+ try:
+  p=Path(path).resolve(strict=True);top=GUARD_LOG_ROOT.resolve(strict=True)
+  rel=p.relative_to(top)
+  base.require(len(rel.parts)==3 and
+   re.fullmatch(r"R16-Joint-Awake-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}",rel.parts[0]) and
+   rel.parts[1:]==("sensor-guard","guard-status.json"),"guard status outside exact current-run path")
+  base.require(p.is_file() and not Path(path).is_symlink(),"invalid live guard status file")
+  for n in ("guard-cancel.json","guard-complete.json"):
+   marker_absent(p.parent/n,"outer guard cancellation/completion marker")
+  with p.open("rb") as f:raw=f.read(8193)
+  base.require(2<=len(raw)<=8192,"invalid live guard status length")
+  g=json.loads(raw)
+  boot,pid,ticks=epoch.split("/")
+  t=g.get("host_epoch_ms");observed=g.get("active_observed_ms")
+  age=time.time_ns()//1000000-t if type(t) is int else -1
+  server=g.get("system_server");plan=g.get("plan_mode");stages=g.get("planned_stages")
+  base.require(g.get("state")=="READY" and g.get("reason")=="" and 0<=age<=15000 and
+   g.get("boot")==boot and g.get("release")==RELEASE and g.get("uid")=="0" and
+   g.get("slot") in ("b","_b") and isinstance(server,dict) and server.get("pid")==pid and
+   type(server.get("start_ticks")) is int and server["start_ticks"]==int(ticks) and
+   g.get("table_sha256")=="e13bbd34dc14c6645b3168eb2a170f3b7c5a5843bc98d6e8774531c8d81a3cd4" and
+   g.get("window_complete") is True and type(observed) is int and observed>=420000 and
+   g.get("sleep_pause_nonce") in (None,"") and g.get("accepted_stages")==["before-airbrush"] and
+   plan in ("SA","SAD","SADE","SADP","SADEP") and isinstance(stages,list) and
+   stages[:2]==["before-airbrush","after-airbrush"] and
+   g.get("plan_bound") is ("E" not in plan) and g.get("encoder_mask_bound") is False and
+   type(g.get("encoder_raw")) is int and g["encoder_raw"]==0 and
+   type(g.get("encoder_admitted")) is int and g["encoder_admitted"]==0,
+   "outer actual awake/SSC guard is stopped, stale, uncompleted or wrong stage/epoch")
+ except (OSError,ValueError,TypeError,AttributeError,KeyError):
+  raise base.Stop("cannot validate fresh outer awake/SSC guard; stop")
 def identify_command(epoch):
  # The final request must be guarded in the actual device shell. If a
  # transport reconnect crosses a reboot between host checks and this
@@ -243,12 +280,13 @@ def identify_command(epoch):
  # Exactly one native request, never a shell-side retry or marker reset.
  steps+=['printf identify-cold-once > '+GATE+'/identify']
  return ' && '.join(steps)
-def report(a,preflight=False,identify=False,expected_epoch=None):
+def report(a,preflight=False,identify=False,expected_epoch=None,guard_status=None):
  ref=reference();a.devices();base.require(a.query("getprop ro.product.device")=="flame","not Pixel 4")
  epoch,adapter,result=state(a,ref)
  if not (preflight or identify):return result
  try:
   ready_for_new_action(a,epoch,adapter,result,identify,expected_epoch)
+  if identify:require_live_guard(guard_status,epoch)
   pins=parse_pin_state(a.query("cat "+GATE+"/pin_state"))
   result["preflight"]=pins["preflight"];result["pin_state"]=pins["pads"]
   base.require(a.epoch()==epoch,"boot/framework changed while reading pin snapshot")
@@ -266,12 +304,15 @@ def report(a,preflight=False,identify=False,expected_epoch=None):
   p2=parse_pin_state(a.query("cat "+GATE+"/pin_state"))
   base.require(p2["preflight"]==PASS and compare_pin_state(pins,p2),"native cold plan changed between snapshots; stop")
   base.require(a.epoch()==epoch and note_digest(a)==NOTES,"boot/framework/notes changed after plan")
+  require_live_guard(guard_status,epoch)
   record_attempt(epoch)
   # Marker is irreversible for this boot. Recheck the real device after
   # the host filesystem operation: never let an intervening reboot link
   # this old boot's authorization to a new boot's one-shot.
   base.require(a.epoch()==epoch and note_digest(a)==NOTES,
                "boot/framework/notes changed after attempt marker; stop")
+  # Last host-side operation before the same-shell actual dispatch.
+  require_live_guard(guard_status,epoch)
  except base.Stop as e:
   result["identity_admission"]="STOP: "+str(e);result["stopped_before_pon"]=True
   return result
@@ -307,12 +348,14 @@ def main(argv=None):
  p.add_argument("--serial");p.add_argument("--preflight",action="store_true")
  p.add_argument("--identify",action="store_true");p.add_argument("--reviewed-cold",action="store_true")
  p.add_argument("--expected-epoch",help="exact fresh awake-orchestrator boot UUID / system_server PID / start ticks")
+ p.add_argument("--guard-status",type=Path,help="exact live outer runner sensor-guard/guard-status.json")
  n=p.parse_args(argv)
  try:
   base.require(n.serial is None or base.SERIAL.fullmatch(n.serial),"invalid serial")
   base.require(n.identify==n.reviewed_cold,"physical one-shot requires both --identify and --reviewed-cold")
   base.require(not n.identify or (n.expected_epoch and re.fullmatch(r"[0-9a-f-]{36}/[1-9][0-9]*/[1-9][0-9]*",n.expected_epoch)),"physical one-shot needs exact awake-orchestrator epoch")
-  r=report(base.Adb(base.locate_adb(),n.serial),n.preflight,n.identify,n.expected_epoch)
+  base.require(not n.identify or n.guard_status is not None,"physical one-shot needs live outer awake guard")
+  r=report(base.Adb(base.locate_adb(),n.serial),n.preflight,n.identify,n.expected_epoch,n.guard_status)
   print(json.dumps(r,sort_keys=True,indent=2))
   return 2 if r.get("stopped_before_pon") or (n.identify and not r.get("new_hardware_test")) else 0
  except (base.Stop,OSError,ValueError) as e:
