@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/delay.h>
+#include <linux/mm.h>
+#include <linux/sched/mm.h>
+#include <linux/dma-mapping.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/unaligned.h>
@@ -155,7 +158,16 @@ struct gen_pool *flame_ab_pool(unsigned long base, size_t len)
 /* Caller ensures the queue has drained, and holds device and pool references. */
 void flame_ab_unmap(struct ab_map *m)
 {
-	if (m->sg)
+	if (WARN_ON_ONCE(m->busy))
+		return;
+	if (m->pages) {
+		dma_unmap_sgtable(m->dev, &m->user_sg, m->direction, 0);
+		sg_free_table(&m->user_sg);
+		unpin_user_pages_dirty_lock(m->pages, m->nr, m->direction == DMA_FROM_DEVICE);
+		account_locked_vm(m->mm, m->nr, false);
+		mmdrop(m->mm);
+		kvfree(m->pages);
+	} else if (m->sg)
 		dma_buf_unmap_attachment_unlocked(m->attachment, m->sg, m->direction);
 	if (m->attachment)
 		dma_buf_detach(m->buf, m->attachment);
@@ -176,10 +188,11 @@ int flame_ab_map(struct ab_map *out, struct gen_pool *pool, struct pci_dev *pci,
 
 	if (!pci || pci->vendor != 0x1ae0 || pci->device != 0xabcd)
 		return -ENODEV;
-	if (!out || out->buf || IS_ERR_OR_NULL(pool) || !bytes ||
+	if (!out || out->pages || out->buf || IS_ERR_OR_NULL(pool) || !bytes ||
 	    bytes > SIZE_MAX - (PAGE_SIZE - 1) ||
 	    (dir != DMA_TO_DEVICE && dir != DMA_FROM_DEVICE))
 		return -EINVAL;
+	m.dev = &pci->dev;
 	m.buf = dma_buf_get(fd);
 	if (IS_ERR(m.buf))
 		return PTR_ERR(m.buf);
@@ -219,4 +232,250 @@ int flame_ab_map(struct ab_map *out, struct gen_pool *pool, struct pci_dev *pci,
 fail:
 	flame_ab_unmap(&m);
 	return err;
+}
+
+/* Process context, caller owns the mapping and serializes its lifetime. */
+int flame_ab_pin(struct ab_map *out, struct gen_pool *pool, struct pci_dev *pci,
+		 unsigned long addr, size_t bytes, enum dma_data_direction dir)
+{
+	struct ab_map m = { .pool = pool, .bytes = bytes, .direction = dir };
+	unsigned int offset, flags = FOLL_LONGTERM;
+	int pinned, err;
+
+	if (!pci || pci->vendor != 0x1ae0 || pci->device != 0xabcd)
+		return -ENODEV;
+	if (!out || out->pages || out->buf || IS_ERR_OR_NULL(pool) ||
+	    !current->mm || !bytes || bytes > INT_MAX ||
+	    (dir != DMA_TO_DEVICE && dir != DMA_FROM_DEVICE))
+		return -EINVAL;
+	addr = untagged_addr(addr);
+	if (!access_ok((void __user *)addr, bytes))
+		return -EFAULT;
+	if (dir == DMA_FROM_DEVICE)
+		flags |= FOLL_WRITE;
+	m.mm = current->mm;
+	m.dev = &pci->dev;
+	offset = offset_in_page(addr);
+	m.nr = DIV_ROUND_UP(bytes + offset, PAGE_SIZE);
+	err = account_locked_vm(m.mm, m.nr, true);
+	if (err)
+		return err;
+	m.pages = kvmalloc_array(m.nr, sizeof(*m.pages), GFP_KERNEL);
+	err = -ENOMEM;
+	if (!m.pages)
+		goto uncharge;
+	pinned = pin_user_pages_fast(addr & PAGE_MASK, m.nr, flags, m.pages);
+	if (pinned != (int)m.nr) {
+		err = pinned < 0 ? pinned : -EFAULT;
+		goto unpin;
+	}
+	err = sg_alloc_table_from_pages_segment(&m.user_sg, m.pages, m.nr,
+			offset, bytes, dma_get_max_seg_size(m.dev), GFP_KERNEL);
+	if (err)
+		goto unpin;
+	m.remote = gen_pool_alloc(pool, bytes);
+	err = -ENOSPC;
+	if (!m.remote)
+		goto free_sg;
+	err = dma_map_sgtable(m.dev, &m.user_sg, dir, 0);
+	if (err) {
+		gen_pool_free(pool, m.remote, bytes);
+		goto free_sg;
+	}
+	mmgrab(m.mm);
+	*out = m;
+	out->sg = &out->user_sg;
+	return 0;
+free_sg:
+	sg_free_table(&m.user_sg);
+unpin:
+	if (pinned > 0)
+		unpin_user_pages(m.pages, pinned);
+	kvfree(m.pages);
+uncharge:
+	account_locked_vm(m.mm, m.nr, false);
+	return err;
+}
+
+/* Count is published only when every requested byte is covered. */
+int flame_ab_plan(const struct ab_map *m, struct ab_chunk *chunks,
+		  unsigned int capacity, unsigned int limit, unsigned int *count)
+{
+	struct ab_plan p = { .chunks = chunks, .capacity = capacity, .limit = limit };
+	struct scatterlist *sg;
+	int i, err;
+
+	if (!count)
+		return -EINVAL;
+	*count = 0;
+	if (!m || !m->sg || !m->bytes || !chunks || !m->dev || !m->dev->dma_mask)
+		return -EINVAL;
+	p.mask = *m->dev->dma_mask;
+	p.left = m->bytes;
+	p.remote = m->remote;
+	for_each_sgtable_dma_sg(m->sg, sg, i) {
+		err = ab_append(&p, sg_dma_address(sg), sg_dma_len(sg));
+		if (err)
+			return err;
+		if (!p.left) {
+			*count = p.count;
+			return 0;
+		}
+	}
+	return -ERANGE;
+}
+
+/* DBI window and silicon-specific override address supplied by board owner. */
+static u32 ab_enter(struct ab_engine *e)
+{
+	u32 original = readl(e->override);
+	if (original == ~0U)
+		return original;
+
+	writel(original | 7, e->override);
+	readl(e->override);
+	return original;
+}
+
+static void ab_leave(struct ab_engine *e, u32 original)
+{
+	if (original == ~0U)
+		return;
+	writel(original, e->override);
+	readl(e->override);
+}
+
+static void ab_ring(struct ab_engine *e)
+{
+	bool read = e->map->direction == DMA_TO_DEVICE;
+	void __iomem *r = e->regs;
+	void __iomem *channel = r + (read ? 0x300 : 0x200);
+	struct ab_chunk *c = e->chunks + e->progress.index;
+	u64 src = read ? c->ap : c->remote;
+	u64 dst = read ? c->remote : c->ap;
+
+	writel(0x04000008, channel);
+	writel(c->bytes, channel + 8);
+	writel(lower_32_bits(src), channel + 12);
+	writel(upper_32_bits(src), channel + 16);
+	writel(lower_32_bits(dst), channel + 20);
+	writel(upper_32_bits(dst), channel + 24);
+	writel(0, r + (read ? 0x30 : 0x10));
+	readl(r + (read ? 0xa0 : 0x4c));
+}
+
+/* Single process owner, init_completion before first use. */
+int flame_ab_begin(struct ab_engine *e, struct ab_map *m, struct ab_chunk *chunks,
+		   unsigned int capacity, unsigned int limit)
+{
+	unsigned long flags;
+	unsigned int count;
+	u32 old, mask;
+	bool read;
+	int err;
+
+	if (!e || !e->regs || !e->override || !e->dbi_lock || !m)
+		return -EINVAL;
+	if (m->busy || e->map)
+		return -EBUSY;
+	err = flame_ab_plan(m, chunks, capacity, limit, &count);
+	if (err)
+		return err;
+	read = m->direction == DMA_TO_DEVICE;
+	spin_lock_irqsave(e->dbi_lock, flags);
+	old = ab_enter(e);
+	if (old == ~0U) {
+		err = -ENOLINK;
+		goto leave;
+	}
+	writel(1, e->regs + (read ? 0x2c : 0xc));
+	writel(0x10001, e->regs + (read ? 0xac : 0x58));
+	if (readl(e->regs + (read ? 0xa0 : 0x4c)) & 0x10001) {
+		err = -EIO;
+		goto leave;
+	}
+	mask = readl(e->regs + (read ? 0xa8 : 0x54));
+	writel(mask & ~0x10001, e->regs + (read ? 0xa8 : 0x54));
+	reinit_completion(&e->completion);
+	m->busy = true;
+	e->map = m;
+	e->chunks = chunks;
+	e->progress = (struct ab_progress){ AB_ACTIVE, 0, count, 0 };
+	ab_ring(e);
+leave:
+	ab_leave(e, old);
+	spin_unlock_irqrestore(e->dbi_lock, flags);
+	return err;
+}
+
+irqreturn_t flame_ab_irq(int irq, void *data)
+{
+	struct ab_engine *e = data;
+	irqreturn_t result = IRQ_NONE;
+	unsigned long flags;
+	u32 old, status;
+	bool read;
+
+	spin_lock_irqsave(e->dbi_lock, flags);
+	if (e->progress.phase != AB_ACTIVE)
+		goto out;
+	read = e->map->direction == DMA_TO_DEVICE;
+	old = ab_enter(e);
+	status = readl(e->regs + (read ? 0xa0 : 0x4c));
+	if (old == ~0U || status == ~0U) {
+		e->progress.phase = AB_FAULT;
+		e->progress.error = -ENOLINK;
+	} else if (ab_event(&e->progress, status)) {
+		writel(status & 0x10001, e->regs + (read ? 0xac : 0x58));
+		readl(e->regs + (read ? 0xa0 : 0x4c));
+		if (e->progress.phase == AB_ACTIVE)
+			ab_ring(e);
+		result = IRQ_HANDLED;
+	}
+	ab_leave(e, old);
+	if (e->progress.phase != AB_ACTIVE)
+		complete(&e->completion);
+out:
+	spin_unlock_irqrestore(e->dbi_lock, flags);
+	return result;
+}
+
+static void ab_release_map(struct ab_engine *e)
+{
+	e->map->busy = false;
+	e->map = NULL;
+	e->chunks = NULL;
+	e->progress.phase = AB_IDLE;
+}
+
+int flame_ab_wait(struct ab_engine *e, unsigned long timeout_jiffies)
+{
+	unsigned long flags;
+	int ret;
+
+	if (!e->map)
+		return -EINVAL;
+	wait_for_completion_timeout(&e->completion, timeout_jiffies);
+	spin_lock_irqsave(e->dbi_lock, flags);
+	ab_expire(&e->progress);
+	ret = e->progress.error;
+	if (e->progress.phase == AB_DONE)
+		ab_release_map(e);
+	spin_unlock_irqrestore(e->dbi_lock, flags);
+	return ret;
+}
+
+/* Owner must stop/reset hardware and synchronize IRQs before release. */
+int flame_ab_recover(struct ab_engine *e, bool drained)
+{
+	unsigned long flags;
+	int ret = -EBUSY;
+
+	spin_lock_irqsave(e->dbi_lock, flags);
+	if (drained && e->progress.phase == AB_FAULT) {
+		ab_release_map(e);
+		ret = 0;
+	}
+	spin_unlock_irqrestore(e->dbi_lock, flags);
+	return ret;
 }

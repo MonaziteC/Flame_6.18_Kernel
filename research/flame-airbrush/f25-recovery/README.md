@@ -9,7 +9,7 @@ Keep this directory separate from R12 vendor and boot packaging.
 ## Scope and prerequisites
 
 This is a linkable kernel component. No bus registration, init action, userspace
-entry point or DMA submission. No automatic power at boot. Include flame-ab.dtsi
+entry point or automatic DMA submission. No automatic power at boot. Include flame-ab.dtsi
 after the board DTS for offline checks only. The disabled PCIe1 controller uses
 PM8150L GPIO2 active-low and CLKREQ on TLMM103. WAKE is unconnected.
 TLMM102 stays with the camera MAX77826. Verify bootloader pin state before use.
@@ -25,9 +25,9 @@ limited to single aligned FSM reads on a trusted bus and address.
 Create the pool only for an initialized, reserved nonzero remote DRAM range.
 Keep the pool and PCI device alive. The caller must validate endpoint topology,
 DMA mask, IOMMU and fences. Map imports an AP DMA-BUF and reserves device space.
-Future descriptors must clip the last SG segment to bytes. Quiesce DMA before
-unmapping, destroy the pool after all users exit. AP user pointer pinning,
-PCIe link bring-up, IRQ, DMA completion and recovery remain open.
+The descriptor walker clips the last SG segment to bytes. Quiesce DMA before
+unmapping, destroy the pool after all users exit. Board integration,
+PCIe link bring-up, MSI routing and hardware reset remain open.
 
 ## Reproduction
 
@@ -37,7 +37,7 @@ PCIe link bring-up, IRQ, DMA completion and recovery remain open.
 
 45 transition paths including 36 repeated release failures and successful
 retry passed. ARM64 external module linked against prepared ACK
-6.18.39-4k-g3dd93d5f1d92-dirty. Verified six flame_ab functions with nm.
+6.18.39-4k-g3dd93d5f1d92-dirty. Verified twelve flame_ab functions with nm.
 Compiled the combined Flame DTS and checked disabled status and PERST in DTB.
 No device runs or R12 binary compatibility claims.
 
@@ -46,3 +46,29 @@ and Codec2 first AU (24 coded frames plus 22 legacy mock cases). Codec2 used
 the fixture generator and common headers extracted from f25-codec2-mmap/0001.
 The original complete vendor, final kernel package and device acceptance
 evidence are still required to verify the reported R12 build.
+
+## Channel zero
+
+Based on drivers/mfd/abc-pcie.c and include/linux/mfd/abc-pcie-sfr.h at
+the OEM revision above. Board owner must validate chip revision and BAR
+windows, initialize DRAM and MSI, clear stale events, and hold the link
+and power throughout. Supply the correct revision-specific DBI override
+address and shared spinlock. Initialize completion, zero all other fields.
+Use one sleepable owner and dedicated channel 0. Bind flame_ab_irq to both
+direction vectors before begin. No binding or MMIO occurs on module load.
+
+Use one fresh mapping per transfer. Pin charges locked memory, uses long
+term pins, and dirties device-written pages on release. DMA-BUF fence
+synchronization remains the caller's responsibility. Do not access the
+buffer during transfer. Keep map, chunks, engine and PCI references stable
+through wait. Use a verified hardware chunk limit. A timeout or abort
+retains the mapping. Only after hardware reset/quiescence, clearing IRQ
+status and synchronize_irq on both vectors may the owner call recover
+and unmap. No autonomous reset or retry. No on-device acceptance yet.
+
+    cc -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie data_test.c -o /tmp/ab-data
+    ASAN_OPTIONS=detect_leaks=0 /tmp/ab-data
+
+296064 split cases passed plus bounds, wrong channel, abort, timeout and
+late completion tests. These exercise shared arithmetic and state transitions.
+Actual MMIO and page pinning have compile and link coverage only.
