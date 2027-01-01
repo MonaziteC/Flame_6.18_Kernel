@@ -1,0 +1,47 @@
+Pixel 4 (flame) R13：原生 Venus + 私有 Codec2、Camera2 与 SSC 联合验收候选
+
+此包不改 system、boot 分区、persist 或 A 槽 vendor；安装阶段仅向 vendor_b 写入生成的 R13 镜像，之后从 B 槽通过原 U-Boot / RAM 引导。需要已解锁、能用的原 R11 安装及回滚包、原版 platform-tools。保留相应 R11 目录与备份。不要给 Pixel 4 XL (coral) 使用。R13 此前没有在你的手机上验收；短暂进桌面不等于已解决软重启。
+
+1. 将整个 ZIP 解压成 platform-tools\Flame-R13。在 platform-tools 的 PowerShell 中：
+Remove-Item Env:ANDROID_SERIAL -ErrorAction SilentlyContinue
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Flame-R13\Flash.ps1 -BuildOnly -OldVendor .\Flame-R11\vendor_Flame_R23-F25-Camera-SSC-R11-OPTIONAL-C2-PROOF.img
+原 R11 img 若在其他位置，只改 -OldVendor 的路径。R11 的 SHA-256 必须是 de743d2b6d080799cecf02640bd499903d28e0b7dfa2b6598604eb2786394419。生成目标 vendor_Flame_R23-F25-Camera-SSC-R13-PACED-CANDIDATE.img，SHA-256 f55df31c6665fc2de09c98ae799256a593fa5ed101ea2b7425efb8422d4165a4。BuildOnly 不会对手机做任何操作。
+
+2. 仍按以前流程。下面不是整段盲贴：每步检查当前状态，不对错误机型、槽位或断连设备继续操作。只连一部 flame：
+function Get-OneFlameFastboot {
+  $dev=@(.\fastboot.exe devices | Where-Object { $_ -match '\S' })
+  if($LASTEXITCODE -ne 0 -or $dev.Count -ne 1 -or $dev[0] -notmatch '^([A-Za-z0-9_.:-]+)\s+fastboot\s*$'){throw 'STOP: expected one fastboot device'}
+  $Matches[1]
+}
+.\adb.exe -s FLAME618 reboot bootloader
+在原始 bootloader 画面：
+$fb=Get-OneFlameFastboot
+.\fastboot.exe -s $fb getvar product
+确认是 flame，再执行：
+.\fastboot.exe -s $fb set_active a
+.\fastboot.exe -s $fb reboot fastboot
+进入 fastbootd 并稳定识别后：
+$fb=Get-OneFlameFastboot
+.\Flame-R13\01-Flash-R13.cmd -Serial $fb
+按屏幕提示核对并确认写入。只写 vendor_b，返回原始 bootloader 后：
+$fb=Get-OneFlameFastboot
+.\fastboot.exe -s $fb set_active b
+.\Flame-R13\02-Boot-R13.cmd -Serial $fb
+这是两级 RAM 引导，不是 fastboot flash boot。fastbootd 掉线或槽位不对就停，不要强刷；本包不改 recovery，也不替你自动切槽。
+
+3. 进入稳定桌面后，可在同一次开机内测试。测试不自动启动，不会开机启用公开的 Android 硬件解码器、Soli 或 Airbrush。先关闭其他占用相机或视频解码的 App，不要自行反复锁屏；脚本需要时会提示操作。
+若要在这次联合运行里顺带测试 Camera2 的 YUV 图像，先显式安装独立、仅 CAMERA 权限的 R13 诊断 App（不会替换旧 App）：
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Flame-R13\Camera\Setup-R13-YuvProbe.ps1 -Serial FLAME618 -Mode Install
+随后使用此前已授权的 adb root，等设备连接稳定：
+.\adb.exe -s FLAME618 root
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Flame-R13\Test-R13-Venus.ps1 -Serial FLAME618 -Reviewed -ProcessedCamera
+若本次不测相机，跳过安装，仅去掉 -ProcessedCamera。联合流程先验证原生 24 帧/固件 END，然后测私有 Codec2，另记录 SSC/休眠稳定性；仅在看到相机提示后按其要求打开 Flame R13 YUV Proof，允许相机并点一次。STOP 是有意义的结果，不要删除标记、强制重跑、轻易把单条成功记录当成整条通过。若一直卡在开机动画，不运行测试。测试日志 ZIP 在本机 VenusLogs；不要公开发布你的设备日志。
+
+可选只读 Airbrush 状态（Windows 需要 Python 3）：稳定桌面后在 platform-tools 运行 .\Flame-R13\Check-Airbrush-AfterBoot.cmd。该脚本没有物理操作开关；不会上电、写 GPIO/I²C、绑定驱动、启动 DMA 或读取新的芯片身份。属性存在或已有缓存均不是 Neural Core 可用证明。
+相机光照调整、原生 24 帧、私有 C2、SSC 稳定、公开 MediaCodec 以及 Airbrush 分开记结论；本包没有公开 Android Codec2 服务，不等同 GCam/HDR+、RAW、Face Unlock 或所有传感器已通过。
+
+4. 回退：保留原 R11 vendor 与 R11 RAM 套件。在 A 槽 fastbootd：
+$fb=Get-OneFlameFastboot
+.\Flame-R13\Restore-R11.cmd -Serial $fb -OldVendor .\Flame-R11\vendor_Flame_R23-F25-Camera-SSC-R11-OPTIONAL-C2-PROOF.img
+按提示确认后回原始 bootloader、选 B、只运行原 Flame-R11 的 02-Boot-R11.cmd，不混用版本。
+可选卸载此次安装的诊断 App：在 R13 稳定桌面手工运行 Setup-R13-YuvProbe.ps1 -Serial FLAME618 -Mode Remove；须再次明确确认，且安装包摘要匹配才会尝试只从 Android 所有者用户中移除。
