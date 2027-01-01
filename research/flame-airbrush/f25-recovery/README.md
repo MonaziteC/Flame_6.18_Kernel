@@ -72,3 +72,12 @@ and unmap. No autonomous reset or retry. No on-device acceptance yet.
 296064 split cases passed plus bounds, wrong channel, abort, timeout and
 late completion tests. These exercise shared arithmetic and state transitions.
 Actual MMIO and page pinning have compile and link coverage only.
+
+    cc -Wall -Wextra -Wno-unused-parameter -Werror -no-pie -fsanitize=address,undefined mmio_test.c -o /tmp/ab-mmio
+    ASAN_OPTIONS=detect_leaks=0 /tmp/ab-mmio
+
+The unchanged engine.inc body runs against fake registers in 14 host scenarios
+(two directions, seven outcomes). Checks cover 64-bit SAR/DAR, length and
+doorbell ordering, clearing only channel 0, override readback, simultaneous
+abort and done, timeout, late IRQ, stuck status, link loss and second-chunk
+abort. Mocked locks and completion do not model concurrent hardware timing.
