@@ -46,5 +46,5 @@ def test(kit):
             kernel.write_text(end+'[ 31.2] arm-smmu: fault\n');reject(window,d,30)
             log.write_text(rows.replace('bytes='+sizes[0],'bytes=1',1));reject(check_payload,d,codec)
             log.write_text(rows);es.write_bytes(es.read_bytes()+b'X');reject(check_payload,d,codec)
-            print(codec,z,result['scope'],result['frames'],'frames, 5 negatives')
+            print(codec,z,result['scope'],result['frames'],'frames, 6 negatives')
 if __name__=='__main__':test(Path(sys.argv[1]))
