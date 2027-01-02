@@ -1,0 +1,57 @@
+--- a/drivers/i2c/flame-cold-id/cold-id.c
++++ b/drivers/i2c/flame-cold-id/cold-id.c
+@@ -24,6 +24,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/flame-abc-lease.h>
+ #include "cold-seq.h"
++#include "observed.h"
+ #include <linux/flame-abc-cold-prep.h>
+ 
+ #ifdef MODULE
+@@ -40,6 +41,7 @@
+ #define PCIEPHY "/soc@0/phy@1c0e000"
+ #define PROFILE "/airbrush-profile"
+ static atomic_t spent=ATOMIC_INIT(0);
++static struct cold_trace handshake={.first="none",.release="none"};
+ static bool late_activating;
+ static struct task_struct *id_xfer_task;
+ static struct i2c_adapter *id_xfer_adapter;
+@@ -418,7 +420,8 @@
+ 	if (ret<0) goto out;
+ 	pm=true;
+ 	stage="pon-read-rollback";
+-	ret=cold_once(&ops,&x,&powered,&val);
++	ret=observed_once(&ops,&x,&powered,&val,&handshake);
++	if (ret) stage=handshake.release_error?handshake.release:handshake.first;
+ 	if (!ret) {stage="cold-restored";ret=val;}
+ out:
+ 	/* After cold_once, powered indicates rollback ambiguity. On every
+@@ -757,12 +760,27 @@
+ 	.driver={.name="flame_abc_cold_id",.of_match_table=of_ids,
+ 		.probe_type=PROBE_FORCE_SYNCHRONOUS}
+ };
++/* Read-only even in quarantine. Never re-enters the lease or initiates IO. */
++static ssize_t handshake_show(struct kobject *k,struct kobj_attribute *a,char *buf)
++{
++	ssize_t n;
++	if (!uid_eq(current_euid(),GLOBAL_ROOT_UID) || !capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	if (!mutex_trylock(&result_lock)) return -EBUSY;
++	n=sysfs_emit(buf,"spent=%d started=%u reads=%u first=%s rc=%d off=%s off_rc=%d low_checked=%u quarantine=%u\n",
++		atomic_read(&spent),handshake.started,handshake.reads,handshake.first,
++		handshake.error,handshake.release,handshake.release_error,
++		handshake.restored,fault);
++	mutex_unlock(&result_lock);
++	return n;
++}
++static struct kobj_attribute abc_handshake=__ATTR_RO_MODE(handshake,0400);
+ static struct kobj_attribute abc_preflight=__ATTR(preflight,0400,preflight_show,NULL);
+ static struct kobj_attribute abc_pin_state=__ATTR(pin_state,0400,pin_state_show,NULL);
+ static struct kobj_attribute abc_identify=__ATTR(identify,0200,NULL,identify_store);
+ static struct kobj_attribute abc_result=__ATTR(result,0444,result_show,NULL);
+ static struct attribute *abc_attrs[]={
+-	&abc_preflight.attr,&abc_pin_state.attr,&abc_identify.attr,&abc_result.attr,NULL
++	&abc_preflight.attr,&abc_pin_state.attr,&abc_identify.attr,&abc_result.attr,&abc_handshake.attr,NULL
+ };
+ static const struct attribute_group abc_group={.attrs=abc_attrs};
+ static struct kobject *abc_kobj;
