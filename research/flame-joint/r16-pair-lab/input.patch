@@ -1,0 +1,28 @@
+--- a/vendor-source/FlameEncoderBridge.cpp
++++ b/vendor-source/FlameEncoderBridge.cpp
+@@ -2,6 +2,7 @@
+  * Candidate C2 -> guarded native Venus, never imports Android dma-buf into Venus.
+  */
+ #include "FlameEncoderBridge.h"
++#include "copy_nv12.h"
+ #include <C2AllocatorGralloc.h>
+ #include <ui/GraphicBuffer.h>
+ #include <ui/GraphicBufferMapper.h>
+@@ -136,14 +137,9 @@
+   if(physical[i]==physical[j]){if(a-componentOffset[i]!=b-componentOffset[j])return false;}
+   else if(!(a+extent[i]<=b||b+extent[j]<=a))return false;
+  }
+- std::memset(dest,0,length);std::memset(dest+uv,128,need-uv);
+- for(uint32_t y=0;y<h;++y)for(uint32_t x=0;x<w;++x)
+-   dest[size_t(y)*stride+x]=data[0][size_t(y)*layout.planes[0].rowInc+size_t(x)*layout.planes[0].colInc];
+- for(uint32_t y=0;y<h/2;++y)for(uint32_t x=0;x<w/2;++x){
+-   dest[uv+size_t(y)*stride+2*x]=data[1][size_t(y)*layout.planes[1].rowInc+size_t(x)*layout.planes[1].colInc];
+-   dest[uv+size_t(y)*stride+2*x+1]=data[2][size_t(y)*layout.planes[2].rowInc+size_t(x)*layout.planes[2].colInc];
+- }
+- return true;
++ return pack420(dest,length,stride,scan,w,h,data[0],data[1],data[2],
++                layout.planes[0].rowInc,layout.planes[1].rowInc,layout.planes[2].rowInc,
++                layout.planes[1].colInc);
+ }
+ Bridge::~Bridge(){(void)close();}
+ int Bridge::xio(unsigned long op,void* p){int r;do{r=ioctl(fd_,op,p);}while(r<0&&errno==EINTR);return r;}
