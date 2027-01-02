@@ -1,6 +1,7 @@
 """Software-only ffmpeg fixtures. No device, receipt generation or registration."""
 from review import *
 import subprocess,sys,tempfile
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 def run(*args):
     return subprocess.check_output(args,timeout=60)
 def reject(f,*args):
@@ -35,6 +36,12 @@ def test(kit):
             check_payload(d,codec)
             result=ns['validate'](codec,w,h,es,log,kernel,True)
             assert result['frames']==24
+            from check import check
+            events=d/'events.txt'
+            events.write_text(f'component=c2.flame.venus.{codec}.encoder.{z}\n'+''.join(f'{1000000+33333*i} {n} {int(i==0)}\n' for i,n in enumerate(sizes))+'1800000 0 4\nCLOSED frames=24 eos=1 sha256='+digest(es)+'\n')
+            assert check(d)['frames']==24
+            events.write_text(events.read_text().replace('1800000 0 4','1800000 0 0'))
+            reject(check,d)
             reject(window,d,31);kernel.write_text(end*2);reject(window,d,30)
             kernel.write_text(end+'[ 31.2] arm-smmu: fault\n');reject(window,d,30)
             log.write_text(rows.replace('bytes='+sizes[0],'bytes=1',1));reject(check_payload,d,codec)
