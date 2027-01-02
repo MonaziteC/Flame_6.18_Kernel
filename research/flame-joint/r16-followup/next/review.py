@@ -8,6 +8,10 @@ C2_SERVICE='302323b1ccdaf42b710e11c6ec34128a30eb700c8628e33f1d48f011f52e027e'
 C2_RUNNER='2ab37f9be8743cd5f23f7b5212d81ba0c7a81edcaabf5c5af879040806289254'
 C2_WRAPPER='6bf360c7962afabe7f663386264e0c2851670ea5fa92da5d5f43be2fe2a64844'
 SERVICE='/vendor/bin/hw/android.hardware.media.c2-default-service'
+H1_PIN='4c24fb21d196e9f14f2b57f3a62032b213a626e594f0460085d30357e3355769'
+HOST_PINS={C2_PIN:(C2_RUNNER,C2_WRAPPER),
+           H1_PIN:('f570504a0e7817d86420c9269cb6692ef868e56ce44dd4df6b98e963d901c099',
+                   '4928dbb8e3038b3215e934ac5af752ce66dc73dd1163f1f7685ab804debefe95')}
 VERIFY='f2330b2d84ea942fdc08a910e92b85b2e5319168bde6a2cda9cd0eda4aa2667e'
 NOTES='0e1480586e0aa33ab4d4fec463172415d7435db7dc71b24378adf62f1ef9f645'
 END='qcom-venus aa00000.video-codec: SM8150 encoder release outcome=END status=0'
@@ -61,14 +65,14 @@ def check_payload(folder,codec):
 def identify(kit):
     lock=kit/'candidate-lock.json'
     candidate=digest(lock)
-    require(candidate in (PIN,C2_PIN),'wrong R16 kit')
+    require(candidate==PIN or candidate in HOST_PINS,'wrong R16 kit')
     pins=read(lock)
     for name,sha in pins['files'].items():
         require(digest(kit/name)==sha,'kit mismatch '+name)
-    if candidate==C2_PIN:
+    if candidate in HOST_PINS:
         require(pins['vendor_payloads'][SERVICE]==C2_SERVICE,'wrong joint service')
-        require(digest(kit/'Test-R16-Joint.ps1')==C2_RUNNER,'runner mismatch')
-        require(digest(kit/'Test-R16-Joint-ForceAwake.ps1')==C2_WRAPPER,'wrapper mismatch')
+        require(digest(kit/'Test-R16-Joint.ps1')==HOST_PINS[candidate][0],'runner mismatch')
+        require(digest(kit/'Test-R16-Joint-ForceAwake.ps1')==HOST_PINS[candidate][1],'wrapper mismatch')
     return candidate,pins
 
 def check_plan(candidate,s):
@@ -78,7 +82,7 @@ def check_plan(candidate,s):
     if mode.endswith('P'):
         require(s['public_decoder']=='PASS_EXPLICIT_PUBLIC_AVC_24' and
                 s['public_end_count']==1,'unverified public decode')
-    if candidate==C2_PIN:
+    if candidate in HOST_PINS:
         require(mode.endswith('P'),'R16C2 requires ordinary decoder regression')
 
 def review(kit,run):
