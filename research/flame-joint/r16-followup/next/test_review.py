@@ -9,6 +9,14 @@ def reject(f,*args):
     except ValueError:return
     raise AssertionError('accepted invalid evidence')
 def test(kit):
+    assert identify(kit)[0] in (PIN,C2_PIN)
+    s=dict(candidate_lock_sha256=C2_PIN,requested_plan='SDEP',
+           public_decoder='PASS_EXPLICIT_PUBLIC_AVC_24',public_end_count=1)
+    check_plan(C2_PIN,s)
+    reject(check_plan,PIN,s)
+    reject(check_plan,C2_PIN,dict(s,requested_plan='SDE'))
+    reject(check_plan,C2_PIN,dict(s,public_end_count=0))
+    reject(check_plan,C2_PIN,dict(s,requested_plan='SDP'))
     ns={'__name__':'fixture'}
     verifier=(kit/'Venus/verify_bitstream.py')
     assert digest(verifier)==VERIFY
