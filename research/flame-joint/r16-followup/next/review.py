@@ -9,7 +9,10 @@ C2_RUNNER='2ab37f9be8743cd5f23f7b5212d81ba0c7a81edcaabf5c5af879040806289254'
 C2_WRAPPER='6bf360c7962afabe7f663386264e0c2851670ea5fa92da5d5f43be2fe2a64844'
 SERVICE='/vendor/bin/hw/android.hardware.media.c2-default-service'
 H1_PIN='4c24fb21d196e9f14f2b57f3a62032b213a626e594f0460085d30357e3355769'
-HOST_PINS={C2_PIN:(C2_RUNNER,C2_WRAPPER),
+H2_PIN='5298c817dee4f798f417887dff749d1382fb0a91d314cc9d9e36534c82cf0655'
+HOST_PINS={H2_PIN:('d82c825605d26d4b005682e1cfe13d48e6d9e3b3ee5bfad3e16ac3b1f3fcde92',
+                   '5bd333a3ac915302b483b1741a68b9af33a0796c7d09c6cbcacf605b9f10ebee'),
+           C2_PIN:(C2_RUNNER,C2_WRAPPER),
            H1_PIN:('f570504a0e7817d86420c9269cb6692ef868e56ce44dd4df6b98e963d901c099',
                    '4928dbb8e3038b3215e934ac5af752ce66dc73dd1163f1f7685ab804debefe95')}
 VERIFY='f2330b2d84ea942fdc08a910e92b85b2e5319168bde6a2cda9cd0eda4aa2667e'
@@ -39,7 +42,7 @@ def window(folder,anchor):
         require(m and float(m[1])>anchor,'stale kernel row')
         msg=m[2]
         if msg==END: times.append(float(m[1]))
-        else: require(not re.search(r'SM8150 (?:encoder release|decoder release|HFI session wait failed|actual PAS stop|retaining .*MMAP)|(?:smmu|iommu).*fault|watchdog timeout|HFI_ERR_SYS_FATAL',msg,re.I),'competing release or fault')
+        else: require(not re.search(r'SM8150 (?:short HFI packet|invalid FBD|encoder release|decoder release|HFI session wait failed|actual PAS stop|retaining .*MMAP)|(?:smmu|iommu).*fault|watchdog timeout|HFI_ERR_SYS_FATAL',msg,re.I),'competing release or fault')
     require(len(times)==1,'nonunique END')
     return times[0]
 def check_payload(folder,codec):

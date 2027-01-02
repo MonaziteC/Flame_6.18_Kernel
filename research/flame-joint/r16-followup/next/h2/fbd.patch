@@ -1,0 +1,47 @@
+--- a/drivers/media/platform/qcom/venus/hfi_msgs.c
++++ b/drivers/media/platform/qcom/venus/hfi_msgs.c
+@@ -1023,10 +1023,17 @@
+ 		return hdr->pkt_type;
+ 
+ 	if (IS_IRIS1(core)) {
+-		/* Only full decoded-frame packets; no alternate encoder packet. */
+-		if (hdr->size < handler->pkt_sz) {
++		u32 minimum = handler->pkt_sz;
++
++		/* Both FBD layouts include a session header. Check the shorter
++		 * fixed prefix here, then the actual layout after session lookup.
++		 * SM8150 returns 76-byte compressed FBDs for AVC.
++		 */
++		if (hdr->pkt_type == HFI_MSG_SESSION_FILL_BUFFER)
++			minimum = handler->pkt_sz2;
++		if (hdr->size < minimum) {
+ 			dev_err_ratelimited(dev, "SM8150 short HFI packet %#x size=%u expected>=%u\n",
+-					    hdr->pkt_type, hdr->size, handler->pkt_sz);
++					    hdr->pkt_type, hdr->size, minimum);
+ 			if (hdr->pkt_type == HFI_MSG_SYS_INIT) {
+ 				WRITE_ONCE(core->flame_sys_init_error,
+ 					   HFI_ERR_SYS_INVALID_PARAMETER);
+@@ -1082,6 +1089,23 @@
+ 					     hdr->pkt_type);
+ 			return 0;
+ 		}
++		if (IS_IRIS1(core) && hdr->pkt_type == HFI_MSG_SESSION_FILL_BUFFER) {
++			u32 minimum;
++
++			if (inst->session_type == VIDC_SESSION_TYPE_ENC)
++				minimum = handler->pkt_sz2;
++			else if (inst->session_type == VIDC_SESSION_TYPE_DEC)
++				minimum = handler->pkt_sz;
++			else
++				return 0;
++
++			if (hdr->size < minimum || !IS_ALIGNED(hdr->size, sizeof(u32))) {
++				dev_err_ratelimited(dev,
++					"SM8150 invalid FBD type=%u size=%u minimum=%u\n",
++					inst->session_type, hdr->size, minimum);
++				return 0;
++			}
++		}
+ 		if (!inst && hdr->pkt_type != HFI_MSG_EVENT_NOTIFY) {
+ 			dev_err(dev, "got invalid session id:%x\n",
+ 				pkt->shdr.session_id);

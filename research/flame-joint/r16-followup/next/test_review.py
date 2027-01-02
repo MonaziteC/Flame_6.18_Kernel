@@ -9,12 +9,14 @@ def reject(f,*args):
     except ValueError:return
     raise AssertionError('accepted invalid evidence')
 def test(kit):
-    assert identify(kit)[0] in (PIN,C2_PIN,H1_PIN)
+    assert identify(kit)[0] in (PIN,C2_PIN,H1_PIN,H2_PIN)
     s=dict(candidate_lock_sha256=C2_PIN,requested_plan='SDEP',
            public_decoder='PASS_EXPLICIT_PUBLIC_AVC_24',public_end_count=1)
     check_plan(C2_PIN,s)
     reject(check_plan,PIN,s)
     reject(check_plan,H1_PIN,s)
+    reject(check_plan,H2_PIN,s)
+    check_plan(H2_PIN,dict(s,candidate_lock_sha256=H2_PIN))
     check_plan(H1_PIN,dict(s,candidate_lock_sha256=H1_PIN))
     reject(check_plan,C2_PIN,dict(s,requested_plan='SDE'))
     reject(check_plan,C2_PIN,dict(s,public_end_count=0))
