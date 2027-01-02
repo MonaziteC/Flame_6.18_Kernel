@@ -1,0 +1,62 @@
+--- a/FlameEncoderFactory.cpp
++++ b/FlameEncoderFactory.cpp
+@@ -2,6 +2,7 @@
+  * C2 encoder qualification source. Not registered in current R15 vendor.
+  * Fixed measured tuples, ordinary C2 graphic input -> native Venus -> linear output.
+  */
++#include "Endpoint.h"
+ #include "FlameEncoderFactory.h"
+ #include "Finish.h"
+ #include <C2PlatformSupport.h>
+@@ -58,9 +59,8 @@
+  const std::string d=prop(kDecision),end=":"+token;
+  if(d.rfind("ready:",0)!=0||!d.ends_with(end)||d.size()<=6+end.size())return {};
+  auto node=d.substr(6,d.size()-6-end.size());
+- if(node.rfind("video",0)!=0||node.size()<6||node.size()>8||
+-    !std::all_of(node.begin()+5,node.end(),[](char c){return c>='0'&&c<='9';}))return {};
+- return "/dev/"+node;
++ auto key="/dev/"+node;
++ return endpointMinor(key)<0?std::string{}:key;
+ }
+ class FixedInterface final:public C2InterfaceHelper {
+ public:
+@@ -254,7 +254,7 @@
+    if(authorizedNode(p_)!=node_){ok=false;break;}
+    if(flush){
+     const bool clean=dev.close();failAll(active,C2_NOT_FOUND,false);
+-    ok=clean&&dev.openExact(node_,p_.geometry);
++    ok=clean&&authorizedNode(p_)==node_&&dev.openExact(node_,p_.geometry);
+     eosSent=eosSeen=csdDone=drainComplete=false;lastPts=-1;
+     {std::lock_guard<std::mutex> l(mu_);flushing_=false;failed_|=!ok;drain_=eosQueued_=false;cv_.notify_all();}
+     continue;
+--- a/FlameEncoderBridge.cpp
++++ b/FlameEncoderBridge.cpp
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: BSD-3-Clause
+  * Candidate C2 -> guarded native Venus, never imports Android dma-buf into Venus.
+  */
++#include "Endpoint.h"
+ #include "FlameEncoderBridge.h"
+ #include "copy_nv12.h"
+ #include <C2AllocatorGralloc.h>
+@@ -178,7 +179,10 @@
+  }
+  return true;
+ }
+-bool Bridge::openExact(const std::string& node,const Geometry& g){
++bool Bridge::openExact(const std::string& key,const Geometry& g){
++ const int expected=endpointMinor(key);
++ if(expected<0)return false;
++ const auto node=key.substr(0,key.find(':'));
+  // The owner of this bridge MUST already validate the immutable native and
+  // late-public process evidence. No auto-discovery or legacy-QTI fallback.
+  if(fd_>=0||fault_||!validNode(node)||!isQualificationGeometry(g))return false;
+@@ -186,7 +190,7 @@
+  fd_=::open(node.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+  if(fd_<0)return false;
+  v4l2_capability caps{};struct stat st{};
+- bool ok=!fstat(fd_,&st)&&S_ISCHR(st.st_mode)&&major(st.st_rdev)==81&&minor(st.st_rdev)==unsigned(std::strtoul(node.c_str()+10,nullptr,10))&&!xio(VIDIOC_QUERYCAP,&caps)&&capString(caps.driver,sizeof(caps.driver),"qcom-venus")&&capString(caps.card,sizeof(caps.card),"Qualcomm Venus video encoder")&&
++ bool ok=!fstat(fd_,&st)&&S_ISCHR(st.st_mode)&&major(st.st_rdev)==81&&minor(st.st_rdev)==unsigned(expected)&&!xio(VIDIOC_QUERYCAP,&caps)&&capString(caps.driver,sizeof(caps.driver),"qcom-venus")&&capString(caps.card,sizeof(caps.card),"Qualcomm Venus video encoder")&&
+    (caps.device_caps&(V4L2_CAP_VIDEO_M2M_MPLANE|V4L2_CAP_STREAMING))==(V4L2_CAP_VIDEO_M2M_MPLANE|V4L2_CAP_STREAMING)&&configure()&&allocate(in_,IN)&&allocate(out_,OUT);
+  v4l2_format f{};f.type=IN;
+  if(ok)ok=!xio(VIDIOC_G_FMT,&f)&&f.fmt.pix_mp.width==g.width&&f.fmt.pix_mp.height==g.height&&f.fmt.pix_mp.pixelformat==V4L2_PIX_FMT_NV12&&f.fmt.pix_mp.num_planes==1;

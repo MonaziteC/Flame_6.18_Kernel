@@ -1,0 +1,84 @@
+--- a/PublicService.cpp
++++ b/PublicService.cpp
+@@ -3,6 +3,7 @@
+ #define LOG_TAG "FlamePublicCodec2"
+ #include "PublicEvidenceLock.h"
+ #include "PublicCapabilities.h"
++#include "JointStore.h"
+ #include <v4l2_codec2/common/FlameVenusVerified.h>
+ #include <v4l2_codec2/components/ComponentStore.h>
+ #include <v4l2_codec2/v4l2/V4L2ComponentFactory.h>
+@@ -116,13 +117,26 @@
+     }
+     return nullptr;
+ }
+-Store buildStaticStore(bool approved){
+-    auto b=android::ComponentStore::Builder(approved?"android.componentStore.flame_venus":"android.componentStore.flame.empty");
++Store buildStaticStore(bool approved,bool qualify=false){
++    auto b=android::ComponentStore::Builder(qualify?"android.componentStore.flame_venus.qualifier":approved?"android.componentStore.flame_venus":"android.componentStore.flame.empty");
+     if(approved)b.decoder(android::V4L2ComponentName::kH264Decoder,android::VideoCodec::H264,&android::V4L2ComponentFactory::create);
++    if(approved&&qualify)joint::enc::appendNativeQualifiedPrivateEncoders(b);
+     return std::move(b).build();
+ }
+-bool exactMetadata(const Store& s){
+-    auto list=s->listComponents();if(list.size()!=1||!list[0]||list[0]->name!=kComponent||list[0]->kind!=C2Component::KIND_DECODER||list[0]->mediaType!="video/avc")return false;
++bool exactMetadata(const Store& s,bool qualify){
++    if(!s)return false;
++    std::set<std::string> expected{kComponent};
++    if(qualify)for(auto& n:joint::enc::approvedNativeEncoderNames())expected.insert(n);
++    auto list=s->listComponents();
++    if(list.size()!=expected.size())return false;
++    for(const auto& t:list){
++        if(!t||!expected.erase(t->name))return false;
++        if(t->name==kComponent){
++            if(t->kind!=C2Component::KIND_DECODER||t->mediaType!="video/avc")return false;
++        }else if(!qualify||t->kind!=C2Component::KIND_ENCODER||
++                 !joint::encoderMetadata(s,t->name,t->mediaType))return false;
++    }
++    if(!expected.empty())return false;
+     std::shared_ptr<C2ComponentInterface> i;
+     if(s->createInterface(kComponent,&i)!=C2_OK||!i||i->getName()!=kComponent)return false;
+     C2StreamPictureSizeInfo::output size(0u,0u,0u);
+@@ -145,8 +159,16 @@
+     signal(SIGPIPE,SIG_IGN);android::SetUpMinijail(kPolicy,kExtPolicy);
+     android::hardware::configureRpcThreadpool(8,true);
+     selfToken=serviceStartToken();
+-    bool approved=matchingEvidence()&&!selfToken.empty();auto chosen=buildStaticStore(approved);
+-    if(approved&&!exactMetadata(chosen)){approved=false;chosen=buildStaticStore(false);terminal("static_metadata_contract");}
++    bool approved=matchingEvidence()&&!selfToken.empty();
++    bool qualify=approved&&joint::eligible();
++    auto chosen=buildStaticStore(approved,qualify);
++    if(qualify&&!exactMetadata(chosen,true)){
++        ALOGE("FLAME_C2_ENCODER_REJECTED static_metadata");
++        qualify=false;
++        chosen=buildStaticStore(approved);
++    }
++    ALOGI("FLAME_C2_QUALIFICATION encoder_traits=%zu",qualify?joint::enc::approvedNativeProofs().size():size_t(0));
++    if(approved&&!qualify&&!exactMetadata(chosen,false)){approved=false;chosen=buildStaticStore(false);terminal("static_metadata_contract");}
+     auto wrapper=android::sp<LoggedStore>::make(chosen);
+     if(!wrapper||wrapper->status()!=C2_OK||wrapper->registerAsService(kInstance)!=android::OK){ALOGE("FLAME_PUBLIC_C2_REGISTER_FAILED");return 1;}
+     ALOGI("FLAME_PUBLIC_C2_REGISTERED status=%s boot_ms=%lld process=%s",approved?"STATIC_NARROW_PENDING":"EMPTY_NOT_AUTHORIZED",bootMs(),selfToken.c_str());
+--- a/build_public.py
++++ b/build_public.py
+@@ -13,9 +13,10 @@
+ for inc in incs:assert inc.is_dir(),inc
+ flags=[str(c),'--driver-mode=g++','--target=aarch64-linux-android35','--sysroot='+str(n/'sysroot'),'-resource-dir='+str(d/'exact-clang/resdir'),'-nostdinc++','-isystem',str(plat),'-isystem',str(d/'exact-clang/common-headers'),'-std=c++20','-DNDEBUG','-fPIC','-fno-exceptions','-fno-rtti','-O1','-Wall','-Werror','-Wno-unused-parameter','-Wno-sign-compare','-Wno-invalid-specialization','-Wno-inconsistent-missing-override','-Wno-deprecated-enum-enum-conversion','-Wno-deprecated-anon-enum-enum-conversion','-D__ANDROID_VNDK__','-DANDROID_API_LEVEL=37']+['-I'+str(i) for i in incs]
+ lock=a.evidence_lock.resolve() if a.evidence_lock else P/'PublicEvidenceLock.cpp';assert lock.is_file() and lock.name=='PublicEvidenceLock.cpp'
+-files=[P/f for f in ('PublicService.cpp','PublicCapabilities.cpp','FlameVenusVerified-public.cpp')]+[lock]+list(g.glob('*.cpp'))
++files=[P/f for f in ('PublicService.cpp','PublicCapabilities.cpp','FlameVenusVerified-public.cpp','EncoderStoreIntegration.cpp','FlameEncoderFactory.cpp','FlameEncoderBridge.cpp','FlameEncoderEvidence.cpp')]+[lock]+list(g.glob('*.cpp'))
+ for f in 'v4l2/V4L2ComponentCommon v4l2/V4L2DecodeComponent v4l2/V4L2DevicePoller components/VideoDecoder components/VideoFramePool components/ComponentStore components/DecodeComponent common/Common common/Fourcc common/H264 common/H264NalParser common/HEVCNalParser common/NalParser common/VideoPixelFormat common/VideoTypes components/VideoFrame'.split():
+  files.append(next(k/(f+'.cpp') for k in [j/'decoder',u] if (k/(f+'.cpp')).is_file()))
++if len({x.stem for x in files})!=len(files):raise RuntimeError('duplicate object')
+ def compile(x):
+  dst=out/(x.stem+'.o');sp.run(flags+[f'-ffile-prefix-map={P}=/flame-public-c2',f'-ffile-prefix-map={b}=/flame-proven-r13',f'-ffile-prefix-map={d}=/flame-deps','-c',str(x),'-o',str(dst)],check=True)
+  h=dst.read_bytes()[:20];assert h[:6]==b'\x7fELF\x02\x01' and h[16:20]==bytes([1,0,183,0]);return dst.name,sha(dst)
+@@ -27,6 +28,9 @@
+ outputs={}
+ for name,sel in [('android.hardware.media.c2-default-service',[out/k for k in objs])]:
+  dst=out/name;sp.run([ld,*hard,'-o',dst,*sel,'-Wl,--start-group',*(ars if name.startswith('android.hardware') else []),'-Wl,--end-group',*libs,lg,'-ldl','-lm','-lc'],check=True)
++ symbols=sp.check_output(['readelf','-Ws','--demangle',dst],text=True)
++ for fn in ('appendNativeQualifiedPrivateEncoders','createQualificationEncoderFactory','Bridge::openExact','V4L2ComponentFactory::create'):
++  if not any(' FUNC ' in l and ' UND ' not in l and fn+'(' in l for l in symbols.splitlines()):raise RuntimeError('missing implementation '+fn)
+  dyn=sp.check_output(['readelf','-Wd',dst],text=True);ph=sp.check_output(['readelf','-Wl',dst],text=True);assert not re.search(r'RPATH|RUNPATH|TEXTREL',dyn) and 'BIND_NOW' in dyn and 'GNU_RELRO' in ph and 'Requesting program interpreter: /system/bin/linker64' in ph and re.search(r'GNU_STACK.* RW ',ph)
+  outputs[name]={'sha256':sha(dst),'size':dst.stat().st_size,'needed':re.findall(r'\(NEEDED\).*\[(.*)\]',dyn)}
+ print(json.dumps(outputs,indent=2),flush=True);(out/'build-receipt.json').write_text(json.dumps({'compiler':version,'objects':objs,'outputs':outputs,'registration_tested':False,'runtime_tested':False,'default_enabled':False,'historical_qualification_traits_authorized':bool(a.evidence_lock),'current_kernel_frame_proof':False,'evidence_lock_sha256':sha(lock)},indent=2)+'\n')

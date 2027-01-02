@@ -1,0 +1,57 @@
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -23,6 +23,7 @@
+ #include "core.h"
+ #include "helpers.h"
+ #include "venc.h"
++#include "flame-c2-owner.h"
+ #include "pm_helpers.h"
+ 
+ #define NUM_B_FRAMES_MAX	4
+@@ -1871,8 +1872,9 @@
+ 	struct venus_inst *inst;
+ 	int ret;
+ 
+-	if (IS_IRIS1(core) && (!capable(CAP_SYS_ADMIN) || !READ_ONCE(core->flame_ready) ||
+-	    !core->flame_encode_optin || !core->enc_codecs || test_bit(0, &core->sys_error))) return -EPERM;
++	if (IS_IRIS1(core) && (!READ_ONCE(core->flame_ready) || READ_ONCE(core->flame_quarantined) ||
++	    !core->flame_encode_optin || !core->flame_enc_mask_valid || !core->enc_codecs ||
++	    test_bit(0, &core->sys_error) || !flame_c2_is_owner())) return -EPERM;
+ 	inst = kzalloc(sizeof(*inst), GFP_KERNEL);
+ 	if (!inst)
+ 		return -ENOMEM;
+@@ -1947,16 +1949,24 @@
+ 
+ 	if (IS_IRIS1(inst->core)) {
+ 		int ret;
++		bool clean;
+ 		flame_enc_release(inst);
+ 		venus_close_common(inst, file);
+ 		flame_mmap_reap(inst);
++		clean = list_empty(&inst->flame_mmaps) &&
++			READ_ONCE(inst->flame_release_outcome) == FLAME_SESSION_END &&
++			!READ_ONCE(inst->session_error);
+ 		if (!list_empty(&inst->flame_mmaps)) {
+ 			struct flame_mmap *m;
+ 			list_for_each_entry(m, &inst->flame_mmaps, list) m->inst = NULL;
+ 			list_splice_tail_init(&inst->flame_mmaps, &inst->core->flame_retained_mmaps);
+ 		}
+ 		mutex_destroy(&inst->flame_dma_lock); ida_destroy(&inst->dpb_ids);
+-		ret = READ_ONCE(inst->flame_first_error); kfree(inst); return ret;
++		ret = READ_ONCE(inst->flame_first_error);
++		kfree(inst);
++		if (flame_c2_selected() && clean && !ret)
++			atomic_set_release(&flame_c2_taken, 0);
++		return ret;
+ 	}
+ 	venc_pm_get(inst);
+ 	venus_close_common(inst, file);
+@@ -1978,7 +1988,7 @@
+ 
+ static bool flame_native_encode;
+ module_param(flame_native_encode, bool, 0444);
+-MODULE_PARM_DESC(flame_native_encode, "Root-only guarded encode qualification; never automatic public Codec2");
++MODULE_PARM_DESC(flame_native_encode, "Guarded native or explicitly bound single-session C2 qualification");
+ static int venc_probe_body(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
