@@ -1,0 +1,11 @@
+   # The one-shot is spent. Only re-read passive state, never request a second PON.
+   require_live_guard(guard_status,epoch)
+   e4,a4,r4=state(a,ref)
+   result["post_restore"]={k:r4[k] for k in ("previous_result","cold_i2c_owner","pci_endpoint","native_se18","late_identity_gate")}
+   base.require((e4,a4)==(epoch,adapter) and r4["kernel_matches"] and r4["selinux"]=="Enforcing" and
+                r4["dt"].get("approved_exact_after_root_serial_only") and r4["previous_result"]==outcome and
+                r4["cold_i2c_owner"]=="absent" and r4["native_se18"]=="late-fifo" and
+                r4["late_identity_gate"]=="present" and r4["pci_endpoint"]=="not_enumerated",
+                "late owner, PCI or PMIC changed after restore")
+   require_live_guard(guard_status,epoch)
+   result["restoration_rechecked"]=True

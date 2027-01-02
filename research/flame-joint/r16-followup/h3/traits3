@@ -1,0 +1,16 @@
+function Test-R15LiveStoreDump([string]$Text) {
+ $rows=@(($Text -split '\r?\n')|ForEach-Object{$_.Trim()}|Where-Object{$_})
+ $tag='C2ComponentStore: android.componentStore.flame_venus.qualifier'
+ Need ($rows.Count -eq 35 -and $rows[0] -ceq ('Beginning of dump -- '+$tag) -and $rows[1] -ceq 'Supported components:' -and $rows[32] -ceq 'Active components:' -and $rows[33] -ceq 'NONE' -and $rows[34] -ceq ('End of dump -- '+$tag)) 'Expected inert five-component store'
+ $names=@('c2.flame.venus.avc.decoder')
+ foreach($codec in @('avc','hevc')){foreach($size in @('640x480','1280x720')){$names+=("c2.flame.venus."+$codec+".encoder."+$size)}}
+ for($i=2;$i -lt 32;$i+=6){
+  Need ($rows[$i].StartsWith('name: ')) 'Bad component name field'
+  $n=$rows[$i].Substring(6)
+  Need ($names -ccontains $n) 'Duplicate or unknown C2 component'
+  $names=@($names|Where-Object{$_ -cne $n})
+  $kind=if($n.EndsWith('.decoder')){1}else{2}
+  $wanted=@("name: $n",'domain: 1',"kind: $kind",'rank: 65536',('mediaType: video/'+$n.Split('.')[3]),'aliases:')
+  Need (($rows[$i..($i+5)] -join '|') -ceq ($wanted -join '|')) 'Bad C2 traits'
+ }
+}

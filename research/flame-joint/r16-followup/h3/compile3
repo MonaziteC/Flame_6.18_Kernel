@@ -1,0 +1,2 @@
+n=$PWD/dep/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64
+python -B service3/build_public.py dep/c2src dep/inputs "$n" new/archives dep/vlib dep/liblog.so dep/out --jobs 5 --evidence-lock $PWD/dep/PublicEvidenceLock.cpp

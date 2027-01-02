@@ -1,0 +1,23 @@
+ def test_late_rebind(self):
+  class Rebind(A):
+   reads=0
+   def query(self,q):
+    if q==ab.ADAPTER_QUERY and self.writes:
+     self.reads+=1
+     if self.reads==2:self.post_owner="bound"
+    return super().query(q)
+  a=Rebind();r=self.call(a)
+  self.assertFalse(r["new_hardware_test"]);self.assertEqual(a.writes,1)
+  self.assertEqual(r["post_restore"]["cold_i2c_owner"],"bound")
+ def test_changed_revision(self):
+  class Changed(A):
+   reads=0
+   def query(self,q):
+    if q=="cat "+ab.GATE+"/result" and self.writes:
+     self.reads+=1
+     if self.reads==2:return self.outcome.replace("42","41")
+    return super().query(q)
+  a=Changed();r=self.call(a)
+  self.assertFalse(r["new_hardware_test"]);self.assertEqual(a.writes,1)
+ def test_recheck_accepted(self):
+  a=A();r=self.call(a);self.assertTrue(r["restoration_rechecked"]);self.assertEqual(a.writes,1)

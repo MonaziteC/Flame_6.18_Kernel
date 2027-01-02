@@ -1,0 +1,43 @@
+{
+  "compiler": "Android (14054843, +pgo, +bolt, +lto, +mlgo, based on r574158) clang version 21.0.0 (https://android.googlesource.com/toolchain/llvm-project 9f872551d3c681d06fd303b36f16ed5c274735eb)",
+  "service": {
+    "sha256": "57f884c6ec803c5b9d385af27f03af29b15941f0697d023244cfb6194ee78ebd",
+    "size": 1161568,
+    "needed": [
+      "android.hardware.media.c2@1.0.so",
+      "libavservices_minijail.so",
+      "libc++.so",
+      "libcodec2_hidl@1.0.so",
+      "libcodec2_vndk.so",
+      "libcutils.so",
+      "libhidlbase.so",
+      "libsfplugin_ccodec_utils.so",
+      "libstagefright_foundation.so",
+      "libui.so",
+      "libutils.so",
+      "liblog.so",
+      "libdl.so",
+      "libm.so",
+      "libc.so"
+    ]
+  },
+  "changed_objects": [
+    "FlameEncoderEvidence.o",
+    "FlameEncoderFactory.o",
+    "PublicEvidenceLock.o",
+    "PublicService.o"
+  ],
+  "modules": {
+    "modules/flame_venus_gate.ko": "63518de2ada273af3296c1689efc1d52151c36ec04c57ecbe3fc7549ae96b89d",
+    "modules/venus-core.ko": "a49ecc76470362ebef42a2b8babeeb7ab4a6469cea65f839c28bf4804b3759d6",
+    "modules/venus-dec.ko": "74bb03e9d0031302addc38523b01f136b2e98863227dbb915ab17392c04907f7",
+    "modules/venus-enc.ko": "f7c0759fcd607f61f65e2123a8bc45fe8a8cbe0ed3dc977c6debea00f306a779"
+  },
+  "crc_matches": 487,
+  "airbrush_mock_cases": 28,
+  "app_encoding_verified": false,
+  "boot_verified": false,
+  "airbrush_hardware_verified": false,
+  "qualification_only": true,
+  "vendor_sha256": "ce5c454d34d3f36fddff3f47dbbda6916b9873ac33dccb57507eefd4972803c7"
+}
